@@ -1,0 +1,4 @@
+interface:
+  display_name: "实验项目工作流"
+  short_description: "规划研发实验、核对基线与证据、判断取舍并完成交接和复现验收"
+  default_prompt: "请用 $experiment-workflow 读取现有资料，用一张任务单写清待决问题、对照、验收依据、最小验证和停止条件。"
