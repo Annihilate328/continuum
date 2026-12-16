@@ -1,18 +1,43 @@
-# 实验项目工作流 · experiment-workflow
+# 个人 AI 工作流
 
-一个中文 Codex Skill，用于算法竞赛、科研实验与工程优化。它围绕一次具体选择组织工作，帮助你判断下一轮实验是否值得跑、哪些结果足以采纳、接手时该从哪里继续。
+两个可以独立使用的中文 Codex Skill。仓库沿用原名，已有实验工作流的路径、用法和便携包保持不变。
+
+| 你现在要做什么 | 入口 |
+|---|---|
+| 新开项目、推进任务或更换 Agent | [personal-workflow](skills/personal-workflow/SKILL.md) |
+| 选基线、设计实验、比较候选或验证复现 | [experiment-workflow](skills/experiment-workflow/SKILL.md) |
+
+## 在目标项目中使用
+
+把下方示例改成实际路径后贴到目标项目的聊天里。两个 Skill 都可按路径使用，无需全局安装。使用 ZIP 时先解压，再指向其中的 `SKILL.md`。把实际任务和限制补在提示词前后即可。
+
+**开始或继续工作**
+
+> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前任务。先看已有成果和本轮要求，能直接完成就直接交付。复杂工作按需调研和分工，先做最能改变结果的一步，再完成和验收。只维护一处当前状态，需要换会话时提前准备接手信息。
+
+**当前聊天变长，准备交出**
+
+> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 在安全点准备换人。保存当前成果，更新现有记录，写明未完成动作、写入权、持续限制和证据位置。给我可直接贴到新聊天的接手提示词，交出后停止相关写入。
+
+**接手已有项目**
+
+> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 接手当前项目。先核对最新要求、进度记录、实际成果和在途任务。确认写入权后，简报核验依据并继续完成下一步。状态不明的外部动作不要重做。
+
+交接时应附上当前项目记录的位置或旧会话生成的提示词。新会话拿不到旧文件时，改用可移交的必要事实和正文。Skill 提供[交接步骤](skills/personal-workflow/references/handoff.md)，需要宿主支持才能自动创建会话或调度子 Agent。它没有常驻进程，也不会自行获取上下文占用率。
+
+简单任务可只用对话。跨阶段协作可复用已有记录，或选用[项目主页](skills/personal-workflow/assets/PROJECT.md)和[任务单](skills/personal-workflow/assets/TASK.md)。[记忆管理](skills/personal-workflow/references/memory.md)区分长期偏好、项目状态、任务状态和原件，避免把某次特例当成长期要求。
+
+## 实验专项工作流
 
 [Skill 入口](skills/experiment-workflow/SKILL.md) · [工作流手册](skills/experiment-workflow/references/WORKFLOW.md) · [一页任务单](skills/experiment-workflow/assets/TASK.md) · [模拟场景](tests/cases/requests.md)
 
-## 直接开始
-
-将仓库克隆到本机即可按路径使用，无需全局安装。在目标项目里打开 Codex，把下面的路径换成实际路径。如果已经把便携包解压到项目旁，直接指向解压目录里的 `SKILL.md`。
+### 实验启动提示词
 
 > 请按 `E:/experiment-workflow/skills/experiment-workflow/SKILL.md` 处理当前项目。先读现有需求、代码和最近结果，复用已有记录。用一张任务单写明待决问题、主指标、必过条件及来源、对照和停止条件。没有基线就先跑通最简对照。先做授权范围内最能改变决定的低成本验证，核对改动是否实际生效，再给出保留版本、证据入口、结论边界和下一步。未授权的付费、外发和清理先不执行。
 
 如果只需判断，直接在对话里填任务单。多轮协作时再用[项目主页](skills/experiment-workflow/assets/PROJECT.md)维护共用约定和当前状态。发布或验收时用[交付单](skills/experiment-workflow/assets/DELIVERY.md)区分实测、发送、接收、回读与复现。
 
-## 选对第一步
+### 选对第一步
 
 | 眼下的难题 | 先判断什么 | 可能的决定 |
 |---|---|---|
@@ -20,7 +45,7 @@
 | 科研候选在验证集上更好 | 独立样本是否跨集合，验证集是否参与调参 | 只报告探索结果，冻结方案后用独立数据复核 |
 | 局部更快，端到端更慢 | 真实请求是否命中，正式结果是否触发预先约定的否决条件 | 关闭这版候选，保留诊断发现，写明重开依据 |
 
-## 本地工具
+### 实验记录工具
 
 模板可以手填。需要自动创建记录或校验制品时，在仓库根目录使用 Python 3.9 及以上版本，只需标准库。将 `../my-project` 换成已有项目目录。
 
@@ -32,13 +57,16 @@ python -B skills/experiment-workflow/scripts/workflow.py task ../my-project T01 
 
 ## 维护与打包
 
-修改 `skills/experiment-workflow/` 后，在仓库根目录执行以下命令。
+在仓库根目录使用 Python 3.9+ 标准库。以下命令分别运行自动化测试、生成个人包和实验包。
 
 ```sh
 python -B -m unittest discover -s tests
+python -B tools/package.py personal-workflow
 python -B tools/package.py
 ```
 
-第一条在临时目录验证脚本和打包行为。第二条生成 `dist/experiment-workflow.zip`，输出字节数和 SHA-256。压缩包只包含 Skill 入口、界面元数据、手册、三份模板和本地脚本。新增运行必需的文件时同步检查打包清单。
+生成的 `dist/personal-workflow.zip` 和 `dist/experiment-workflow.zip` 各含对应技能的运行文件。打包工具输出字节数和 SHA-256，排除测试数据与项目记录。新增运行必需的文件时同步检查打包清单。
+
+**通用性和 Agent 交接复测**　按[请求与模拟材料](tests/personal/requests.md)安排独立会话，再对照[行为复核要点](tests/personal/expected.md)检查实际结果。自动化测试覆盖输入准备、链接、打包和脚本，无法代替独立会话。
 
 行为复测时，给新的会话提供 Skill 路径、[一个模拟请求](tests/cases/requests.md)和对应 CSV，保留[判断依据](tests/cases/expected.md)用于事后复核。解压后可用 `python -B tests/test_workflow.py <解压后的技能目录>` 对便携版单独跑命令行测试。
