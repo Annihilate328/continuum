@@ -97,7 +97,7 @@ def main():
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="backslashreplace")
-    parser = argparse.ArgumentParser(description="建立实验记录、生成或复核交付文件校验单")
+    parser = argparse.ArgumentParser(description="为 Continuum 项目建立记录、生成或复核交付文件校验单")
     cmds = parser.add_subparsers(dest="command", required=True)
     for name, description in (("init", "新建项目主页"), ("task", "新建任务单"),
                               ("delivery", "新建交付单")):

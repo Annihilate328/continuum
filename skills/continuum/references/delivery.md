@@ -16,3 +16,31 @@
 用户要求同步多个仓库时，逐个确认目标、可见范围和允许分享的内容。首次向团队共享时检查可达历史和本机配置。推送后分别回读目标分支的提交号。某一处失败就保留已成功的结果，核实远端再补缺，不强推覆盖他人的改动。
 
 用户要求清理测试聊天时，按测试记录、项目和会话标识核实来源。跳过当前聊天、仍在执行或后来被用户继续使用的会话。仅要求清理时优先可恢复的归档，回查普通历史和归档清单。清理会话不等于删除项目文件或撤销在途操作。
+
+## 需要落盘或校验文件时
+
+[记录工具](../scripts/workflow.py)适用于普通项目和实验。填[任务单](../assets/TASK.md)时只保留适用字段。跨阶段可用[项目主页](../assets/PROJECT.md)，有接收、复现或发布要求时用[交付单](../assets/DELIVERY.md)。
+
+脚本只用 Python 3.9+ 标准库。以下从技能目录执行，把 `../demo` 换成目标项目目录。对已有目录直接创建一张任务单，不需要运行 `init`。
+
+```powershell
+python -B ./scripts/workflow.py task ../demo T01 "核实活动人数并整理物料清单"
+```
+
+生成 `records/T01.md`。如需项目主页或交付单，再分别选用下列命令。`init` 也能新建项目目录。`task` 和 `delivery` 需要目录已存在。已有文件不会覆盖。
+
+```powershell
+python -B ./scripts/workflow.py init ../demo --name "社区活动筹备"
+python -B ./scripts/workflow.py delivery ../demo v1
+```
+
+分别生成 `PROJECT.md` 和 `delivery/v1.md`。
+
+准备好真实的待发文件后，再使用下面两条命令。第一条在发布前执行，第二条针对从目标位置重新取得的文件执行。
+
+```powershell
+python -B ./scripts/workflow.py seal ../demo/submit.zip ../demo/delivery/v1.json
+python -B ./scripts/workflow.py verify ../demo/downloaded.zip ../demo/delivery/v1.json
+```
+
+将校验单保存在可信位置。退出码 0 表示命令完成，1 表示文件内容不匹配，2 表示输入或操作错误。文件改名会提示。字节一致只验证文件内容，实际提交、接收、可运行和独立复现仍需相应回执。脚本不会自动推送、联网、开机或删除文件。

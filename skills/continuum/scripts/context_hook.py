@@ -64,7 +64,7 @@ def project_notice(event, project, threshold, audit):
     if code is None:
         return
     message = f"上下文最近一次约 {data['percent']:.2f}%，已达项目阈值 {threshold}%。请在安全点保存进度。"
-    hint = ("仅在用户已明确授权本次自动换聊、尚有待办且可安全交接时，按 personal-workflow "
+    hint = ("仅在用户已明确授权本次自动换聊、尚有待办且可安全交接时，按 Continuum "
             f"用 handoff.py reserve --at {threshold} --from-hook {code} 登记。"
             "不主动采样，仅 create_once 可新建一次。提醒本身不授予权限。")
     return {"systemMessage": message, "hookSpecificOutput": {
@@ -75,11 +75,11 @@ def first_notice(session, level):
     """Share empty markers across processes. Never use input as a filename."""
     key = hashlib.sha256(session.encode("utf-8")).hexdigest()
     root = Path(tempfile.gettempdir())
-    marker = root / f"personal-workflow-{key}-{level}"
+    marker = root / f"continuum-{key}-{level}"
     cutoff = time.time() - COOLDOWN
     if level == 75:
         try:
-            if marker.with_name(f"personal-workflow-{key}-80").lstat().st_mtime > cutoff:
+            if marker.with_name(f"continuum-{key}-80").lstat().st_mtime > cutoff:
                 return False
         except FileNotFoundError:
             pass
@@ -110,13 +110,13 @@ def notice(event):
             return
         level = 80 if percent >= 80 else 75
         message = f"最近一次上下文用量约 {int(percent)}%。"
-        hint = ("按 personal-workflow 收束长输出，核对当前成果和在途操作。" if level == 75 else
-                "仅当任务未完成且用户已明确授权时，按 personal-workflow 在安全点交接。提醒不构成授权。")
+        hint = ("按 Continuum 收束长输出，核对当前成果和在途操作。" if level == 75 else
+                "仅当任务未完成且用户已明确授权时，按 Continuum 在安全点交接。提醒不构成授权。")
     elif name == "PreCompact" and event.get("trigger") == "auto":
         level, message = "before", "即将自动压缩上下文，压缩后请复核当前任务。"
     elif name == "SessionStart" and event.get("source") == "compact":
         level, message = "after", "上下文已压缩，请复核当前任务。"
-        hint = "按 personal-workflow 复核最新要求、成果、写入权和在途动作。状态未明时不要重试。"
+        hint = "按 Continuum 复核最新要求、成果、写入权和在途动作。状态未明时不要重试。"
     else:
         return
     if not first_notice(session, level):

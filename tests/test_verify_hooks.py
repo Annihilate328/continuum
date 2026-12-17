@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import uuid
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/verify_hooks.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/continuum/scripts/verify_hooks.py"
 SPEC = importlib.util.spec_from_file_location("verify_hooks", SCRIPT)
 drill = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(drill)

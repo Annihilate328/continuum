@@ -10,7 +10,7 @@ import tempfile
 import unittest
 
 
-SKILL = Path(__file__).resolve().parents[1] / "skills" / "experiment-workflow"
+SKILL = Path(__file__).resolve().parents[1] / "skills" / "continuum"
 
 
 class WorkflowTests(unittest.TestCase):

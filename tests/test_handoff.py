@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/handoff.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/continuum/scripts/handoff.py"
 spec = importlib.util.spec_from_file_location("handoff", SCRIPT)
 handoff = importlib.util.module_from_spec(spec)
 with patch.dict(sys.modules, context_meter=SimpleNamespace(sample=Mock(side_effect=AssertionError))):

@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/context_meter.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/continuum/scripts/context_meter.py"
 spec = importlib.util.spec_from_file_location("context_meter", SCRIPT)
 meter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(meter)

@@ -15,7 +15,7 @@ else:
     from fixture_paths import shell_workspace
 
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/context_hook.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/continuum/scripts/context_hook.py"
 FAKE = """
 from datetime import datetime, timezone
 import os

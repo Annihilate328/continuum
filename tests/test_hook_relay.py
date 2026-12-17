@@ -18,7 +18,7 @@ if __package__:
 else:
     from fixture_paths import shell_workspace
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "skills/continuum/scripts"
 HOOK, RELAY = SCRIPTS / "context_hook.py", SCRIPTS / "handoff.py"
 A = "00000000-0000-7000-8000-000000000011"
 B = "00000000-0000-7000-8000-000000000022"

@@ -21,8 +21,7 @@ class GettingStartedTests(unittest.TestCase):
         self.project = base / "下个项目"
         self.project.mkdir()
         self.tool = self.checkout / "tools/start.py"
-        for name in ("tools/start.py", "skills/personal-workflow/SKILL.md",
-                     "skills/experiment-workflow/SKILL.md"):
+        for name in ("tools/start.py", "skills/continuum/SKILL.md"):
             target = self.checkout / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
@@ -43,7 +42,7 @@ class GettingStartedTests(unittest.TestCase):
 
     def test_default_is_general_and_desktop_requires_an_explicit_choice(self):
         text = self.invoke()
-        self.assertEqual(text, self.invoke("personal"))
+        self.assertEqual(text, self.invoke("start"))
         self.assertNotIn("PermissionRequest", text)
         self.assertNotIn("PostToolUse", text)
         self.assertIn("实际成果", text)
@@ -51,11 +50,10 @@ class GettingStartedTests(unittest.TestCase):
         self.assertIn("停止条件", self.invoke("experiment"))
 
     def test_all_prompts_use_the_checkout_location(self):
-        for mode in ("personal", "resume", "experiment", "desktop"):
+        for mode in ("start", "resume", "experiment", "desktop"):
             with self.subTest(mode=mode):
                 text = self.invoke(mode)
-                name = "experiment" if mode == "experiment" else "personal"
-                file = self.checkout / "skills" / (name + "-workflow") / "SKILL.md"
+                file = self.checkout / "skills/continuum/SKILL.md"
                 self.assertIn("`" + file.as_posix() + "`", text)
                 self.assertNotIn(self.project.as_posix(), text)
                 if mode == "desktop":
@@ -65,16 +63,32 @@ class GettingStartedTests(unittest.TestCase):
 
     def test_invalid_choice_and_missing_skill_do_not_print_an_unusable_prompt(self):
         self.invoke("unknown", ok=False)
-        (self.checkout / "skills/personal-workflow/SKILL.md").unlink()
-        self.invoke("personal", ok=False)
-        self.assertIn("experiment-workflow", self.invoke("experiment"))
+        (self.checkout / "skills/continuum/SKILL.md").unlink()
+        for mode in ("start", "experiment", "resume", "desktop"):
+            with self.subTest(mode=mode):
+                self.invoke(mode, ok=False)
+
+    def test_discovery_has_one_skill_and_one_agent_descriptor(self):
+        skills = ROOT / "skills"
+        entries = [p for p in skills.iterdir() if not p.name.startswith(".")]
+        self.assertEqual(entries, [skills / "continuum"])
+        folder, = entries
+        self.assertFalse(folder.is_symlink())
+        entry = (folder / "SKILL.md").read_text("utf-8")
+        self.assertIn("\nname: continuum\n", entry)
+        descriptor = (folder / "agents/openai.yaml").read_text("utf-8")
+        self.assertEqual(re.findall(r"\$([a-z-]+)", descriptor), ["continuum"])
+        links = set(re.findall(r"\]\(([^)]+)\)", entry))
+        self.assertTrue({"references/experiments.md", "references/handoff.md",
+                         "references/codex.md", "assets/TASK.md"} <= links)
 
     def test_readme_links_use_portable_case_correct_paths(self):
         body = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertNotRegex(body, r"(?i)[a-z]:[/\\]experiment-workflow")
+        self.assertNotRegex(body, r"(?i)[a-z]:[/\\][^\n]+[/\\]SKILL\.md")
         links = re.findall(r"\]\(([^)]+)\)", body)
-        for name in ("personal", "experiment"):
-            self.assertIn(f"skills/{name}-workflow/SKILL.md", links)
+        self.assertEqual({f for f in links if f.endswith("SKILL.md")}, {"skills/continuum/SKILL.md"})
+        headings = {s.lower().replace(" ", "-") for s in re.findall(r"^#{2,4} (.+)$", body, re.M)}
+        self.assertTrue({link[1:] for link in links if link.startswith("#")} <= headings)
         for link in links:
             if "://" in link or link.startswith("#"):
                 continue

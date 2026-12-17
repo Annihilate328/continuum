@@ -1,4 +1,4 @@
-"""Build one installable skill archive with Python 3.9+ and no dependencies."""
+"""Build the self-contained Continuum archive with Python 3.9+ and no dependencies."""
 
 import argparse
 import hashlib
@@ -10,34 +10,26 @@ from zipfile import BadZipFile, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_SKILL = "experiment-workflow"
-FILES = {
-    "experiment-workflow": (
-        "SKILL.md",
-        "agents/openai.yaml",
-        "assets/DELIVERY.md",
-        "assets/PROJECT.md",
-        "assets/TASK.md",
-        "references/WORKFLOW.md",
-        "scripts/workflow.py",
-    ),
-    "personal-workflow": (
-        "SKILL.md",
-        "agents/openai.yaml",
-        "assets/PROJECT.md",
-        "assets/TASK.md",
-        "references/delivery.md",
-        "references/handoff.md",
-        "references/memory.md",
-        "references/planning.md",
-        "references/codex.md",
-        "scripts/context_meter.py",
-        "scripts/context_hook.py",
-        "scripts/handoff.py",
-        "scripts/verify_hooks.py",
-        "scripts/desktop.py",
-    ),
-}
+SKILL = "continuum"
+FILES = (
+    "SKILL.md",
+    "agents/openai.yaml",
+    "assets/PROJECT.md",
+    "assets/TASK.md",
+    "assets/DELIVERY.md",
+    "references/planning.md",
+    "references/memory.md",
+    "references/experiments.md",
+    "references/handoff.md",
+    "references/delivery.md",
+    "references/codex.md",
+    "scripts/workflow.py",
+    "scripts/context_meter.py",
+    "scripts/context_hook.py",
+    "scripts/handoff.py",
+    "scripts/verify_hooks.py",
+    "scripts/desktop.py",
+)
 
 
 def check_path(path, *, directory=False):
@@ -50,14 +42,14 @@ def check_path(path, *, directory=False):
         raise ValueError(f"Unexpected file type or link at {path}")
 
 
-def read_inputs(skill):
+def read_inputs():
     files = {}
-    for relative in FILES[skill]:
-        path = ROOT / "skills" / skill / relative
+    for relative in FILES:
+        path = ROOT / "skills" / SKILL / relative
         for parent in reversed(path.relative_to(ROOT).parents):
             check_path(ROOT / parent, directory=True)
         check_path(path)
-        files[f"{skill}/{relative}"] = path.read_bytes()
+        files[f"{SKILL}/{relative}"] = path.read_bytes()
     return files
 
 
@@ -67,19 +59,14 @@ def check_destination(output, marker, files):
     except FileNotFoundError:
         return
     with ZipFile(output) as old:
-        names = list(files)
-        recognized = [names]
-        if output.name == "personal-workflow.zip":
-            # Previous releases end after documents, handoff or hook verification.
-            recognized.extend([names[:8], names[:12], names[:13]])
-        if old.comment != marker or old.namelist() not in recognized:
+        if old.comment != marker or old.namelist() != list(files):
             raise ValueError(f"Refusing to overwrite an unrecognized archive at {output}")
 
 
-def main(skill=DEFAULT_SKILL):
-    files = read_inputs(skill)
-    output = ROOT / "dist" / (skill + ".zip")
-    marker = f"{skill}/tools/package.py/v1".encode("ascii")
+def main():
+    files = read_inputs()
+    output = ROOT / "dist" / (SKILL + ".zip")
+    marker = f"{SKILL}/tools/package.py/v1".encode("ascii")
     try:
         output.parent.mkdir()
     except FileExistsError:
@@ -112,9 +99,9 @@ def main(skill=DEFAULT_SKILL):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("skill", choices=FILES, nargs="?", default=DEFAULT_SKILL)
-    args = parser.parse_args()
+    parser.add_argument("skill", nargs="?", choices=[SKILL], default=SKILL)
+    parser.parse_args()
     try:
-        main(args.skill)
+        main()
     except (OSError, ValueError, BadZipFile) as error:
         raise SystemExit(f"Packaging failed: {error}") from error

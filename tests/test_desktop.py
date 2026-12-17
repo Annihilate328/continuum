@@ -20,7 +20,7 @@ if __package__:
 else:
     from fixture_paths import shell_workspace
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/desktop.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/continuum/scripts/desktop.py"
 spec = importlib.util.spec_from_file_location("desktop", SCRIPT)
 desktop = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(desktop)

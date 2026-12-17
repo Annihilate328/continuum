@@ -6,7 +6,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPTS = {
-    "personal": (
+    "start": (
         "推进当前任务。先核对已有成果和本轮目标，能直接完成就直接交付。"
         "复杂工作先验证最可能影响结果的假设，复用一处进度记录，完成后用实际成果验收。"
     ),
@@ -30,8 +30,7 @@ PROMPTS = {
 
 
 def prompt(mode):
-    skill = "experiment-workflow" if mode == "experiment" else "personal-workflow"
-    entry = ROOT / "skills" / skill / "SKILL.md"
+    entry = ROOT / "skills" / "continuum" / "SKILL.md"
     if (any(part.rstrip(" .").lower() == ".private" for part in entry.parts)
             or any(c in entry.as_posix() for c in "\r\n`")
             or not entry.is_file() or entry.resolve(strict=True) != entry):
@@ -41,7 +40,7 @@ def prompt(mode):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", nargs="?", choices=tuple(PROMPTS), default="personal",
+    parser.add_argument("mode", nargs="?", choices=tuple(PROMPTS), default="start",
                         help="desktop prints an opt-in prompt for one verified local project")
     args = parser.parse_args()
     try:
