@@ -85,7 +85,9 @@ def find_project(rpc, root):
             break
         require(cursor not in visited, "project pagination stalled")
         visited.add(cursor)
-    require(len(matches) == 1, "expected a single matching local project, check --project-id")
+    require(matches, "no exact App Server root, do not use a desktop sidebar ID")
+    require(len(matches) == 1,
+            "multiple App Server projects for this root, pass a verified App Server --project-id")
     return matches[0]
 
 
@@ -307,7 +309,7 @@ class Drill:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--project-id", help="omit to resolve a unique exact, single-root project")
+    parser.add_argument("--project-id", help="App Server project/list ID only, not a desktop list_projects ID")
     parser.add_argument("--codex", help="path to the installed Codex executable")
     parser.add_argument("--at", type=int, required=True, help="must match the approved lab hook")
     parser.add_argument("--live", action="store_true", help="start a real two-chat drill using model quota")

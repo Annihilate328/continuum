@@ -76,9 +76,11 @@ class VerificationTests(unittest.TestCase):
         other = {"id": "parent", "roots": [{"path": str(self.root.parent)}, *item["roots"]]}
         rpc = Mock(side_effect=[{"data": [other], "nextCursor": "more"}, {"data": [item]}])
         self.assertEqual(drill.find_project(rpc, self.root), "lab")
-        for wrong in [[], [other], [item, item]]:
-            with self.assertRaises(ValueError):
+        for wrong in [[], [other]]:
+            with self.assertRaisesRegex(ValueError, "no exact App Server root"):
                 drill.find_project(Mock(return_value={"data": wrong}), self.root)
+        with self.assertRaisesRegex(ValueError, "multiple App Server projects"):
+            drill.find_project(Mock(return_value={"data": [item, dict(item, id="second")]}), self.root)
         with self.assertRaises(ValueError):
             drill.find_project(Mock(return_value={"data": [], "nextCursor": "same"}), self.root)
 

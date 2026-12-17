@@ -16,6 +16,9 @@ import sys
 import time
 import uuid
 
+# The desktop recipient can use the same isolated interpreter flags as both hooks.
+if sys.flags.isolated:
+    sys.path.append(str(Path(__file__).resolve().parent))
 from context_meter import sample
 
 

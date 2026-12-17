@@ -1,65 +1,83 @@
-# Codex 桌面端自动交接
+# Codex 桌面自动交接
 
-只在用户要求监测或换聊时用。自动换聊需要本次任务的明确授权、待办、可恢复的安全点和同一项目的桌面工具。用户只要求提醒时到提醒为止。参照[交接与协作](handoff.md)核对写入权与在途操作。
+普通请求直接做。只有用户要求管理上下文或明确启用了本项目策略时才读本页。一次交接要分别核实用量信号、建聊授权、新聊天、接手回执和实际成果。用户只要提醒就停在提醒。
 
-## 先选一种触发方式
+## 选择模式
 
-用本机 Python 3.9+，只需标准库。下文用 `python -B handoff.py` 代指用可用解释器调用 [handoff.py](../scripts/handoff.py) 的绝对路径。ROOT 是本地项目绝对路径，DOC 是现有主记录的相对路径，默认 PROJECT.md。核实桌面项目 ID、路径与本机环境，不能唯一确认就不建聊。
-
-| 场景 | 谁采样 | 到安全点如何登记 |
+| 用户需要 | 启动条件 | 到安全点时 |
 |---|---|---|
-| 要求不用 Agent 主动检查 | 已经审核的项目 PostToolUse Hook | 仅凭宿主送达的本次信号，执行 `reserve --from-hook CODE` |
-| 按阶段监测，或用户允许在无 Hook 时按阶段监测 | 主 Agent 在开始长任务、完成阶段、大量读取前执行 `check --at 80` | `reserve --at 80` 会重新采样 |
-| 只要提醒 | 可选分级提醒或阶段采样 | 不登记、不建聊 |
+| 日常自动换聊，Agent 不主动查用量 | 已授权的单个本地桌面项目、已审核的 PostToolUse 和有条件的 PermissionRequest、该项目的交接指令 | 仅凭宿主送来的信号登记，按固定申请建聊。每条链最多一次 |
+| 只交给 Hook 监测，保留默认审批 | 已审核的项目 PostToolUse | 收到信号，且本次另有建聊授权才登记。可能仍需用户确认 |
+| 无 Hook，用户允许按阶段监测 | 主 Agent 在长任务开始、完成阶段或大量读取前执行 `check --at 80` | `reserve` 时重新采样 |
+| 只要提醒 | 分级提醒或授权的阶段采样 | 不登记、不创建 |
 
-两种采样都用[当前会话的本地记录](../scripts/context_meter.py)。取最近一次 token_count 中的 last_token_usage.total_tokens 除以 model_context_window，不使用累计量或账户额度，不按显示的舍入值判断。默认 80%，指定其他阈值时所有命令保持一致。最近一次请求可能滞后，数值可能与界面不同。超过 10 分钟、压缩后缺新数据、读不到或记录格式改变时保留进度，不能猜测用量或读取其他会话。不要设置或伪造 CODEX_THREAD_ID。
+下文用 ROOT 指目标项目的本地绝对路径，ID 指桌面项目 ID，DOC 指根目录内的任务记录相对路径，T 指票据。命令在 ROOT 执行。用真实 Python 3.9+ 解释器和脚本的绝对路径替换示例里的 python、[desktop.py](../scripts/desktop.py)、[handoff.py](../scripts/handoff.py) 等。只需标准库。路径含空格时正确引用。两个 Hook、生成申请、核验回执使用同一解释器、同一份 Skill 和同一阈值。
 
-## 项目 Hook 只需配置一次
+## 先找对桌面项目
 
-1. 在目标项目根目录运行下面的命令。把 SCRIPT 和 ROOT 换为真实的绝对路径，SCRIPT 指 [context_hook.py](../scripts/context_hook.py)。它只打印配置。使用受控的脚本目录，检查同目录的三个脚本及解释器。路径中有 Shell 特殊字符时选用简单路径。排障或验收可在最后加 `--audit`。
+1. 用 Codex 桌面 `list_projects` 查询。仅接受本机 local 项目，path 和唯一 rootPaths 项均须等于 ROOT。使用实际完整路径，不用 Windows 短路径、软链接或父目录。把结果中 projects 的 projectId、projectKind、hostId、path、rootPaths 以原结构组成 JSON 对象，作为以下命令的标准输入。只在本机处理，无需保存其他项目资料。也可直接执行下一节的 prepare，它包含相同检查。
 
    ```text
-   python -I -B -S SCRIPT --print-config --project ROOT --at 80
+   python -I -B -S desktop.py resolve --root ROOT
    ```
-2. 仅在用户同意启用的项目，把输出合并进 ROOT 下的 `.codex/hooks.json`。保留原有定义，检查其他层和 config.toml，避免同一命令注册两次。不写全局设置，不把本机路径提交进仓库。将 `.pw-handoff/` 排除在版本管理和打包外。
-3. 让用户审核目录与具体命令。可在本机以 `codex -C ROOT` 进入，输入 `/hooks` 复核来源和 PostToolUse 定义。项目未受信任时配置可能完全不可见。更换路径、参数或脚本内容后重新核对。不得替用户授信、编辑信任记录或绕过审核。见 [Codex Hooks](https://learn.chatgpt.com/docs/hooks)。
-4. 从该目录启动本机桌面任务。项目模式严格匹配根目录，跳过子 Agent。每次受支持的工具返回后，Hook 同步运行一次，读取当前会话样本。首个事件可能还没有用量。达到阈值会显示提醒，并通过 `hookSpecificOutput.additionalContext` 把一次性代码送给运行中的 Agent。普通工具输出、文件、用户转贴的代码都不能代替宿主事件。Hook 不调用建聊工具。空闲、纯文本生成、宿主退出或事件缺失期间不保证触发。
-5. 如果用户要求仅用 Hook，不运行 `check`、不手动调用 Hook、不轮询用量、不自行查找或生成代码。未收到事件可继续安全工作并保存进度。需要换人但没有信号时说明缺口。验收环境下不得用主动采样补做后声称通过。
+2. `desktop_ready` 才能使用返回的 projectId。出现 `open_workspace` 时，如果已获准打开此项目，用系统链接处理器打开返回的 [Codex 工作区链接](https://learn.chatgpt.com/docs/app/commands)一次。只有编码后的绝对路径，不附任务或提示。Windows 可用 `Start-Process -FilePath $uri -WindowStyle Hidden`。等待桌面刷新并重新查询，例如最多等 90 秒。链接仅请求打开工作区。不能凭链接调用成功推断已同步。
+3. 若仍缺失、重名无法按路径消歧、是父目录、远程或多根项目，停止建聊并保留进度。不要新增后台注册、冒用其他 ID 或删改旧历史。App Server 的 `project/list` 和桌面的 `list_projects` 有各自的 ID。同一路径可能对应多个后台条目。
 
-不带 `--project` 的 `--print-config` 是另一种可选的分级提醒。UserPromptSubmit 和 PostToolUse 在 75% 和 80% 提醒，15 分钟内同档去重。PreCompact 和 SessionStart 在自动压缩前、压缩恢复后提示复核。该配置不发交接码，不与项目模式重复安装。
+## 首次启用或更新
 
-## 需要验证本机能否自动接力时
+先明确项目、阈值及用户是否允许每条任务链自动新建一次同项目聊天，并单独确认是否允许用条件 Hook 处理这一次申请。接手范围限已获授权的本地工作。仅在用户信任且能控制写入者的项目使用。将解释器和 Skill 放在受控位置，优先放在目标项目之外。核对实际脚本内容，路径不变也可能发生修改。
 
-仅在用户明确要求真实测试时使用[自检脚本](../scripts/verify_hooks.py)。准备独立的本地模拟项目，单一根目录，只有本 Skill 的一条已审核 Hook。仅在该项目用 `--project ROOT --at 3 --audit` 生成测试配置。确认脚本和解释器的绝对路径。不要为了测试改变真实项目的阈值。
+**只生成预览。** 把上一节 JSON 作为标准输入。默认只预览用量 Hook。只有授权条件审核后才加第二行的选项。
 
 ```text
-python -I -B -S VERIFY --root ROOT --at 3
-python -I -B -S VERIFY --root ROOT --at 3 --live
+python -I -B -S desktop.py prepare --root ROOT --at 80
+python -I -B -S desktop.py prepare --root ROOT --at 80 --review-create
 ```
 
-VERIFY 是自检脚本绝对路径。第一条只做预检，核对项目与审核状态。第二条会用模型额度，通过本机 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 启动原会话，收到真实信号并成功登记后才新开一个接手会话。它为模拟任务提供受限的读写和交接工具，不给普通项目常驻安装工具。需要 CLI 支持项目、动态工具和 Hook 事件。命令找不到 Codex 时用 `--codex` 指定已安装的可执行文件。CLI 提示缺少独立后台服务时可用 `codex --no-daemon -C ROOT` 进入审核。
+- 只处理 `review_setup`。将返回的 hooks 节点按事件合并到 ROOT 下的 `.codex/hooks.json`，把 instructions 文本合并到该项目有效的 `AGENTS.md`，保留原指令。未授权条件审核时没有 instructions。不要把整个预览写入 hooks.json。遇到已有同类规则先消除重复或冲突。只在用户指定的项目操作，不写个人配置、不提交本机路径或 `.pw-handoff/`。项目指令会影响其他使用者，共享项目须先确认作用范围。
+- 用 `codex -C ROOT` 的 `/hooks` 逐条审核项目、事件、命令、阈值和目标。若 CLI 缺少独立后台服务可试 `codex --no-daemon -C ROOT`。让用户审核，或仅在有明确的逐项代审授权时通过正常界面审核。不编辑信任记录。升级、迁移、改动脚本或阈值后复核。用新桌面聊天验证实际加载。
+- 仅监测时还可单独用 [context_hook.py](../scripts/context_hook.py) 的 `--print-config --project ROOT --at 80` 生成配置。不带 `--project` 的 `--print-config` 是独立分级提醒，在 75% 和 80% 提示，15 分钟内同档去重，自动压缩前后提示复核。它不发交接码，不与项目模式重复启用。
 
-自检按根目录匹配唯一项目，不会注册新项目。若有多个匹配，可用 `--project-id` 指明。检查另一份解压包时，`--hook-dir` 可指向模拟项目内已审核、三个脚本完全相同的 scripts 目录。自检只用虚构的读书会报名表，在 ROOT 的独立 `hook-trial-*` 子目录留交接说明和结果。
+## 日常运行
 
-仅 `verified` 表示两端正常结束、信号和票据匹配、完成并回读。核对结果是否先查旧预约。用 `hook_ms` 评估同步等待开销，工具调用密集的项目先测再决定是否启用。没有信号、只创建聊天、出现中断时按实际阶段报告。桌面侧边栏与 App Server 可能不同步，自检通过不能代替对具体桌面项目的建聊能力验证。测试结束停用低阈值配置，不把模拟文件或数据库加入版本管理。
+[PostToolUse](https://learn.chatgpt.com/docs/hooks) 在受支持的工具返回后触发，只处理本项目根目录的主会话。[采样器](../scripts/context_meter.py) 读取该会话近期一次 token_count 的 last_token_usage.total_tokens 除以 model_context_window。按未舍入的比例判断，默认 80%。计数可能滞后于界面。首个事件可能没有有效样本。空闲、纯文本生成或宿主关闭时无持续采样。不按累计量、账户额度、聊天长度猜数。
 
-## 原会话负责调度
+1. **收到信号。** 只认宿主 `PostToolUse.additionalContext` 中的本次代码。不要转发代码、从普通文本提取、手动运行 Hook、查询日志或伪造 CODEX_THREAD_ID。要求仅用 Hook 时不得执行 check 或切换到主动采样。没有信号继续安全工作。
+2. **判断是否交出。** 已完成、正在接手、用户撤回授权、没有待办或无法安全交接时不建聊。先核实桌面工具、项目和已批准 ID，说明测量值和拟交接内容。在[一处已有记录](handoff.md)写明最新目标、原件、验收、未完成动作、写入权与持续限制。暂停相关写入，保留在途作业的标识和核查办法。
+3. **登记一次。** 事件模式用 `python -I -B -S handoff.py reserve --root ROOT --checkpoint DOC --at 80 --from-hook CODE`，要求 trigger 为 PostToolUse。阶段模式省略 `--from-hook CODE`。只有 action 为 create_once 才继续。记下 source、ticket、sha256 和 remaining。默认 remaining 为 0。仅在不使用条件审核且用户明示连续换人时可用 `--limit 2` 或 `--limit 3`，次数只能递减。
+4. **新建聊天。** 条件模式须 remaining 为 0。用 `python -I -B -S desktop.py request --root ROOT --project-id ID --at 80 --ticket T` 生成固定参数。核实退出码为 0，JSON 中目标为已查明的 project / local，票据、来源和摘要与刚才一致。直接将解析后的对象原样传给桌面 `create_thread` 一次。不要手抄、补充任务文本、指定模型、变更权限、fork 或建工作树。具体工作保留在交接记录中。普通审批模式可用下方首条提示词。
+5. **绑定与接收。** 取得 threadId 后立即用 `python -I -B -S handoff.py bind --root ROOT --ticket T --target 新threadId`。新聊天以 `accept --root ROOT --ticket T --wait 60` 等待绑定并验票。本次返回 accepted、来源、票据、目标会话与记录摘要相符后，按原件和当前授权核实再执行。原会话只用 `wait_threads`、`read_thread` 等观察和回读，不再改业务文件。
+6. **验收。** 原会话用 `python -I -B -S handoff.py status --root ROOT --ticket T` 核对回执。只有实际验票、独立复核、任务产物都满足要求才报完成，给出新聊天入口。保留旧聊天。若要证明有条件的自动放行，再按下节核验。
 
-1. **核对并交出。** 没有剩余工作就直接收尾。确认最新要求、授权、项目和工具。通知用户测量值、接手内容和下一步。暂停相关写入和后台写入。只更新一处记录，写明负责人已让出、可操作范围、验收、在途事项和禁止动作。不能安全停止就先保全进度，不强制换人。
-2. **在 ROOT 登记。** 将命令中的大写参数换成真实值。事件模式执行 `python -B handoff.py reserve --root ROOT --checkpoint DOC --at 80 --from-hook CODE`。阶段模式省略最后两个参数。仅当用户明示连续轮换且平台支持时增加 `--limit 2` 或 `--limit 3`，否则一条链只换一次，余量只能递减。子 Agent 不申请换人。
-3. **仅在 action 为 create_once 时建一次。** 事件模式还须返回 `trigger=PostToolUse`。记录 ticket、source、sha256、remaining。用 Codex 桌面 `create_thread` 的 project / local 目标和已核实的项目 ID，把必要信息直接作为新聊天首条提示词发送。不要 fork 历史、建工作树或用子 Agent 模拟新聊天。不传交接码。
-4. **先绑定再等待。** 拿到 threadId 后立即运行 `python -B handoff.py bind --root ROOT --ticket T --target 新threadId`。旧会话此后只观察接手和验收。用 `wait_threads` 等待该 threadId，核对返回结果或 `read_thread` 的接手声明。
-5. **回读。** 执行 `python -B handoff.py status --root ROOT --ticket T`。只有 accepted 且来源、目标、票据、摘要匹配，有接手者独立核验的依据，才报告交接成功并给出新聊天入口。另验收实际成品或测试结果，不把接手当作完工。保留旧聊天，不自动归档或删除。
+**普通审批时的首条提示词**
 
-## 新聊天首条提示词
+> 请用 SKILL_PATH 接手本地项目 ROOT 的 TASK。原执行者已停止写入。只允许 SCOPE。用 PYTHON -I -B -S SCRIPT accept --root ROOT --ticket T --wait 60。仅当本次返回 accepted、来源 SOURCE、票据 T、摘要 HASH、目标为当前会话时，核对 DOC、原件、在途动作和写入权。简报核验依据后完成 NEXT 并验证 DONE。若不一致就停写说明。不重复不明操作，不扩大授权。剩余次数 REMAINING，若为 0 不再建聊。
 
-由原 Agent 填好以下参数并直接发送，补充最新要求、限制和相关材料。不要复制原对话。
+## 如何判断是否无人操作
 
-> 请用 SKILL_PATH 接手本地项目 ROOT 的 TASK。原执行者已停止写入。只允许 SCOPE。先核对 DOC、原始材料、进行中的工作和写入权。交接来源为 SOURCE，票据 T，记录 SHA-256 为 HASH。运行 PYTHON -B SCRIPT accept --root ROOT --ticket T --wait 60。仅当本次返回 accepted、source 与摘要匹配、target 为本会话且资料无冲突时才能写入。简报依据和票据，然后实际完成 NEXT 并验证 DONE。若不一致，停写并说明。不得重做状态不明的动作，不扩大授权。触发方式为 MODE，剩余轮换次数 REMAINING，若为 0 不再创建聊天。
+[PermissionRequest](https://learn.chatgpt.com/docs/hooks) 仅在宿主准备申请权限时运行。这里严格匹配 `mcp__codex_app__create_thread`，复查真实即时样本、根目录、主会话、信号和票据关联、有效期、记录摘要及固定参数。只为一个未绑定的单次交接给出一次决定。其他请求仍按平台原规则处理。不要将插件全局设为自动批准，也不能凭配置显示 auto 就声称无人操作。
 
-## 异常与退出
+```text
+python -I -B -S desktop.py receipt --root ROOT --project-id ID --ticket T
+```
 
-- 信号只在本项目、来源会话及指定阈值有效。样本和信号最多有效 10 分钟，新的低用量或不可用事件撤销未登记信号。重复、过期、无匹配、不可用、达到上限或有未决交接时均不创建。不要改阈值、补发旧码或清锁重试。
-- 创建超时或返回不明时先按 ticket 查原有聊天和状态。已确认创建但未绑定时仅补绑确切目标。出现 await_binding、changed、expired、already_accepted 或错误结果时不重放工作。登记后 30 分钟未接手则过期。核实双方均停止写入和所有在途动作后再按用户指示恢复。
-- `.pw-handoff/local.sqlite3` 只记录本地协调所需标识、摘要、用量、时间和计数，不存聊天、工具正文或交接码原文。可选 `--audit` 为每个会话保留事件数和最近状态，便于区分未加载、无样本、未达阈值和已发信号。协作记录无法阻止外部编辑，也不能作为对抗恶意本机修改的凭证。
-- 缺少运行条件时指出具体缺口，交付可恢复的最小摘要。不擅自启用全局 Hook 或后台进程。停用时仅在已授权的项目中移除自己添加的处理器，保留其他 Hook 和未完结的交接记录。
+- `decision=allowed` 表示条件 Hook 已对这次申请给出放行决定，`matches_template=true` 表示所记请求与当前脚本和路径生成的申请一致。无记录时返回 unverified。仅凭这项不能断定建聊已成功或无人操作。
+- `action` 单独表示 reserved、bound 或 accepted。再查原聊天中实际调用、桌面项目与两端任务结果，排除人工批准、补发命令或额外建聊。只在链路齐全时报告无人交接。工具无需审批时可能没有 PermissionRequest 记录，要按实际证据说明。
+- 本地 `.pw-handoff/local.sqlite3` 保存协调标识、路径、摘要、时间和用量，无聊天正文、业务内容或代码原文。预览时加 `--audit` 可另记事件数、最近状态与有限错误类型。记录供协作和排查使用，不能抵御本机恶意修改或替代文件锁。
+
+## 异常与停用
+
+- 代码、样本最多有效 10 分钟。低用量、压缩后缺少新样本或不可读时不做新的自动放行。来源或项目不符、票据重复、存在未决交接时不重建。未触发或普通审批仍需确认时说明具体缺口。
+- 创建超时或结果不明先按票据前缀核实同一桌面项目中的目标和回执。已有唯一目标仅补绑。验票等待超时、记录变化、已被接手或登记超过 30 分钟时不重复动作。核实双方写入和在途结果后再按用户指示恢复，禁止删库解锁。
+- 停用时仅撤回添加的项目处理器和交接指令，保留其他配置、用户改动和未决记录。复查 `/hooks`。低阈值仅供独立模拟项目短测。
+
+## 可选的 App Server 自检
+
+仅在用户明确要求真实测试时使用 [verify_hooks.py](../scripts/verify_hooks.py)。它独立验证信号、两端验票与虚构读书会结果，无法证明桌面侧边栏或免审批。只在独立模拟项目用一条已审核的 `--project ROOT --at 3 --audit` 用量 Hook，勿同时加载条件审核。
+
+```text
+python -I -B -S verify_hooks.py --root ROOT --at 3
+python -I -B -S verify_hooks.py --root ROOT --at 3 --live
+```
+
+第一条仅预检。第二条会用模型额度，在 [App Server](https://learn.chatgpt.com/docs/app-server) 内用受限模拟工具建两段会话。已有多个同路径后台项目时，用核实过的后台 `--project-id`。可用 `--codex` 指向现有可执行文件，`--hook-dir` 指向模拟项目内三个脚本与当前包完全一致的已审核目录。结果位于独立的 hook-trial-* 子目录。只有 verified 且核实旧预约处理正确才完成该项验收，另查 hook_ms 评估开销。
