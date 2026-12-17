@@ -23,6 +23,7 @@ FILES = (
     "references/handoff.md",
     "references/dispatch.md",
     "references/coordination.md",
+    "references/app-server.md",
     "references/delivery.md",
     "references/codex.md",
     "scripts/workflow.py",
@@ -31,11 +32,14 @@ FILES = (
     "scripts/handoff.py",
     "scripts/dispatch.py",
     "scripts/feedback.py",
+    "scripts/usage.py",
+    "scripts/app_server.py",
     "scripts/desktop.py",
 )
 
 # Replace older member lists only for exact, previously released builds.
 PRIOR_BUILDS = {
+    157677: "0e02375712641683767adc6cbb9efc56ee07fa6638b71ebd3daad07d637e9a41",
     126084: "f06fafe43702aefbb8acc8580e70579d22129ec19971b8bd3f073e0a671600e4",
     96949: "22b636c8a5fc206bdd15a949569d9a81f8b0d522cdf579c7e85436e8cdad413d",
     120486: "c71e7dffec14a89de30fbcfee8bfa1a8fa2e172f0f4642bcbe781e7a90325f0b",

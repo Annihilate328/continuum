@@ -27,9 +27,10 @@ FILES = (
     "assets/PROJECT.md", "assets/TASK.md", "assets/DELIVERY.md",
     "references/planning.md", "references/memory.md", "references/experiments.md",
     "references/handoff.md", "references/dispatch.md", "references/coordination.md",
-    "references/delivery.md", "references/codex.md",
+    "references/app-server.md", "references/delivery.md", "references/codex.md",
     "scripts/workflow.py", "scripts/context_meter.py", "scripts/context_hook.py",
-    "scripts/handoff.py", "scripts/dispatch.py", "scripts/feedback.py", "scripts/desktop.py",
+    "scripts/handoff.py", "scripts/dispatch.py", "scripts/feedback.py", "scripts/usage.py",
+    "scripts/app_server.py", "scripts/desktop.py",
 )
 
 
@@ -96,7 +97,8 @@ class PackageTests(unittest.TestCase):
     def test_no_embedded_demonstrations_or_test_inputs(self):
         # Check the published content, launcher and separate protocol checker.
         # A reviewer still verifies the meaning of unmarked prose.
-        files = [ROOT / "README.md", ROOT / "tools/start.py", ROOT / "tests/verify_hooks.py"]
+        files = [ROOT / "README.md", ROOT / "tools/start.py", ROOT / "tests/verify_hooks.py",
+                 ROOT / "tests/verify_takeover.py"]
         files.extend(self.source / name for name in FILES)
         markers = re.compile(r"举例|示例|样例|例如|比如|例子|案例|虚构|示范|演示|"
                              r"\b(?:examples?|demos?|scenarios?|fixtures?|roster)\b", re.I)
@@ -104,7 +106,7 @@ class PackageTests(unittest.TestCase):
             with self.subTest(file=path.name):
                 body = path.read_text("utf-8")
                 self.assertNotRegex(body, markers)
-                self.assertNotRegex(body, r"(?i)\btests[/\\]|\.csv\b|\bverify_hooks\.py\b")
+                self.assertNotRegex(body, r"(?i)\btests[/\\]|\.csv\b|\bverify_(hooks|takeover)\.py\b")
                 if path.suffix == ".md":
                     self.assertNotRegex(body, r"(?m)^\s*(?:>|~~~)")
                     if path.name != "README.md":

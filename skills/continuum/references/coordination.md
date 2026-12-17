@@ -11,6 +11,8 @@
 
 ## 资源和派发
 
+使用 [App Server](app-server.md) 时，通过适配器发起 `channel=server` 的 `launch`、`reconnect` 和 `wake`。该通道从宿主核对身份、回执和实际用量，不手动 `bind`、`ack`、`observe` 或 `--post`。`wakeable` 只表示状态允许核查续办，`waking` 表示须先核实上次操作。其他通道按下表执行。
+
 | 操作 | 字段与条件 |
 |---|---|
 | `configure` | 可选。主控规则 `lead`、分工通用规则 `policy`、依据 `proof`。有主控选择时传 `candidates`。当前无全局等待且无活动派发时设置 |

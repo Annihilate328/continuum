@@ -17,6 +17,7 @@ if sys.flags.isolated:
     sys.path.append(str(Path(__file__).resolve().parent))
 import handoff
 import feedback
+import usage
 
 LIVE = {"launching", "sent", "running"}
 FINAL = {"accepted", "cancelled"}
@@ -237,7 +238,8 @@ def obstacles(jobs, key, resources):
     parents = set(ancestors(jobs, key))
     for p in sorted(parents):
         manager = jobs[p]
-        if (manager["state"] != "running" or "stop_requested" in manager or
+        if (manager["state"] != "running" or "stop_requested" in manager or pending_wake(manager)
+                or "unverified_turn" in manager["run"] or
                 "hold" in manager or "query" in manager or needs_review(manager, epoch)):
             reasons.append("parent:" + p)
         if used.get(p, 0) >= manager["delegations"]:
@@ -259,13 +261,21 @@ def launch(board, key, data, sid):
     rules = [jobs[k].get("policy", {}) for k in [key, *ancestors(jobs, key)]] + [board.get("policy", {})]
     route = select_route(data, rules)
     channel = data.get("channel")
-    require(channel in ("native", "desktop", "self"), "unknown channel")
+    require(channel in ("native", "desktop", "server", "self"), "unknown channel")
+    server = {}
+    if channel == "server":
+        budget = data.pop("wakes")
+        require(type(budget) is int and budget > 0 and route and not job["writes"]
+                and data.get("route") != "continue",
+                "check server route and wake allowance")
+        server = dict(project=handoff.thread_id(data.pop("project")), wakes=budget)
     prior = job.get("run", {})
-    fields(data, "channel" + (" authority" if channel == "desktop" else "")
+    fields(data, "channel" + (" authority" if channel in ("desktop", "server") else "")
            + (" route reason" if prior else "") + (" grant manager_token" if "parent" in job else ""))
     reasons = obstacles(jobs, key, allocations(board))
     require(not reasons, ", ".join(reasons))
-    run = dict(data, token=uuid.uuid4().hex, sender=sid, issued=datetime.now(timezone.utc).isoformat())
+    run = dict(data, token=uuid.uuid4().hex, sender=sid, issued=datetime.now(timezone.utc).isoformat(),
+               **server)
     if route:
         run["requested"] = route
     if "parent" in job:
@@ -298,6 +308,11 @@ def report(jobs, key, op, data, epoch):
     state, run = job["state"], job["run"]
     require(state in LIVE and data.get("token") == run["token"], "inactive or stale attempt")
     if op == "submit":
+        if run["channel"] == "server":
+            require(not pending_wake(job) and "stop_requested" not in job and "unverified_turn" not in run
+                    and run.get("reply", {}).get("verified") and run["reply"]["proof"] == data["proof"]
+                    and run["reply"]["cause"] == run.get("guidance", {}).get("reply_id"),
+                    "verify the original worker response first")
         require("query" not in job and not needs_review(job, epoch), "await a decision")
         if "guidance" in run:
             reply = run["guidance"]
@@ -316,7 +331,7 @@ def report(jobs, key, op, data, epoch):
         fields(data, "token worker")
         worker = data["worker"]
         require(state == "launching" and worker != run["sender"])
-        if run["channel"] == "desktop":
+        if run["channel"] in ("desktop", "server"):
             handoff.thread_id(worker)
         require(not any(j["state"] not in FINAL and j.get("run", {}).get("worker") == worker
                         for j in jobs.values()), "worker already assigned")
@@ -328,7 +343,7 @@ def report(jobs, key, op, data, epoch):
                 "wrong worker or missing binding")
         if op == "ack":
             fields(data, "token worker proof")
-            require(state == "sent")
+            require(state == "sent" and run["channel"] != "server")
             run["ack"] = data["proof"]
             job.update(state="running")
             return
@@ -419,7 +434,8 @@ def decision(jobs, key, op, data):
             require(state == before)
             if op == "accept":
                 run = job["run"]
-                require("drift" not in run and (not run.get("verify_route") or "observed" in run),
+                require("drift" not in run and "unverified_turn" not in run
+                        and (not run.get("verify_route") or "observed" in run),
                         "verify the requested model and effort before acceptance")
             job.update(state=after)
     job.setdefault("decisions", []).append(dict(data, op=op, attempt=job["attempts"],
@@ -434,8 +450,9 @@ def connected(jobs):
 def held(board, key):
     jobs = board["jobs"]
     return ("target" in board or lead_blocked(board) or global_hold(jobs)
-            or any("hold" in jobs[p] or "stop_requested" in jobs[p]
-                   or (p != key and needs_review(jobs[p], board.get("epoch", 0)))
+            or any("hold" in jobs[p] or "stop_requested" in jobs[p] or pending_wake(jobs[p])
+                   or "unverified_turn" in jobs[p].get("run", {})
+                   or (p != key and ("query" in jobs[p] or needs_review(jobs[p], board.get("epoch", 0))))
                    for p in (key, *ancestors(jobs, key))))
 
 
@@ -447,7 +464,7 @@ def link(board, key, data):
     thread = handoff.thread_id(data["thread"])
     require(job["state"] == "running" and run["channel"] != "self" and "thread" not in run
             and not held(board, key) and thread not in (board["owner"], run["sender"])
-            and (run["channel"] != "desktop" or thread == run["worker"])
+            and (run["channel"] not in ("desktop", "server") or thread == run["worker"])
             and run["token"] == data["token"] and run["worker"] == data["worker"]
             and all(r["thread"] != thread for r in connected(jobs).values()),
             "verify worker, scope and feedback permissions")
@@ -535,6 +552,8 @@ def send_feedback(board, sid, request, root, record, digest):
     event["thread"] = sid
 
     def validate(current):
+        require(current["jobs"][event["id"]]["run"]["channel"] != "server",
+                "server replies use the host connection")
         view = worker_view(current, sid, event["id"])
         require(event["epoch"] == view["epoch"], "refresh controller identity")
         require(event["op"] != "query" or not view["stopping"], "confirm stop first")
@@ -552,13 +571,13 @@ def send_feedback(board, sid, request, root, record, digest):
 
 def affected_runs(jobs, request):
     op = request["op"]
-    if op not in ("plan", "launch", "guide", "reconnect", "issue", "submit", "stopped"):
+    if op not in ("plan", "launch", "guide", "reconnect", "wake", "question", "issue", "submit", "stopped"):
         return []
     key = request.get("parent") if op == "plan" else request["id"]
     if key is None:
         return []
     concerned = {key}
-    if op in ("plan", "launch", "guide", "reconnect"):
+    if op in ("plan", "launch", "guide", "reconnect", "wake"):
         concerned.update(ancestors(jobs, key))
     return [run for k, run in connected(jobs).items() if k in concerned]
 
@@ -569,6 +588,112 @@ def check_successor(board, target):
             "active worker cannot take control")
 
 
+def pending_wake(job):
+    return job["state"] in LIVE and job["run"].get("wake", {}).get("status") == "pending"
+
+
+def can_wake(board, key):
+    job = board["jobs"][key]
+    run = job.get("run", {})
+    epoch = board.get("epoch", 0)
+    reply = run.get("reply", {})
+    return (job["state"] == "running" and run["channel"] == "server" and run["wakes"] > 0
+            and reply.get("verified") and "query" not in job and not needs_review(job, epoch)
+            and not held(board, key) and (reply["epoch"] != epoch
+                or reply["cause"] != run.get("guidance", {}).get("reply_id")))
+
+
+def server_question(board, key, data):
+    fields(data, "token worker proof problem tried proposal")
+    job = board["jobs"][key]
+    run = job["run"]
+    reply = run["reply"]
+    require(job["state"] == "running" and run["channel"] == "server" and not held(board, key)
+            and "query" not in job and not needs_review(job, board.get("epoch", 0))
+            and reply["verified"] and reply["proof"] == data["proof"] and data["token"] == run["token"]
+            and data.pop("worker") == run["worker"] and reply["cause"] == run.get("guidance", {}).get("reply_id"),
+            "check original server question")
+    job["query"] = dict(data, question_id=uuid.uuid4().hex)
+    return dict(action="saved", question_id=job["query"]["question_id"])
+
+
+def server_change(board, key, op, data):
+    """Persist the one-shot send intent before starting a new turn on an existing thread."""
+    jobs = board["jobs"]
+    job = jobs[key]
+    run = job["run"]
+    epoch = board.get("epoch", 0)
+    require(run["channel"] == "server" and data["token"] == run["token"]
+            and data["worker"] == run["worker"], "wrong server assignment")
+    if op == "usage":
+        require(job["state"] == "running" and not pending_wake(job) and data["turn"] == run["meter"]["turn"])
+        sample = run["last_usage"]
+        replaces = sample["comparison"]
+        usage.settle(run["meter"], sample, data["billing"])
+        sample["comparison"] = usage.compare(run["requested"], sample)
+        record_usage(board, key, sample, replaces=replaces)
+        return dict(action="measured", usage=sample)
+    if op == "wake":
+        fields(data, "token worker prior authority message_hash")
+        cause = run.get("guidance", {}).get("reply_id")
+        require(can_wake(board, key) and data["prior"] == run["meter"]["turn"],
+                "check wake allowance, prior turn, authority and open questions")
+        for parent in ancestors(jobs, key):
+            manager = jobs[parent]
+            require(manager["state"] == "running" and "query" not in manager
+                    and not pending_wake(manager), "check parent before waking")
+        run["wakes"] -= 1
+        run["wake"] = dict(data, status="pending", owner=board["owner"], epoch=epoch,
+                           cause=cause, nonce=uuid.uuid4().hex)
+        return dict(action="wake_once", nonce=run["wake"]["nonce"])
+
+    meter, sample = data["meter"], data["sample"]
+    require(meter["thread"] == run["worker"] and meter["turn"] == sample["turn"]
+            and usage.label(meter["turn"]) and usage.label(data["proof"])
+            and usage.label(data["provider"]) and run.get("provider", data["provider"]) == data["provider"])
+    if op == "park":
+        require(job["state"] == "sent" and "meter" not in run and data["nonce"] == run["token"])
+        run["ack"] = data["proof"]
+        job["state"] = "running"
+        link(board, key, dict(token=run["token"], worker=run["worker"],
+                              thread=run["worker"], proof=data["proof"]))
+    else:
+        wake = run["wake"]
+        require(job["state"] == "running" and pending_wake(job) and wake["epoch"] == epoch
+                and wake["owner"] == board["owner"] and wake["nonce"] == data["nonce"]
+                and meter["turn"] != wake["prior"], "unmatched return")
+        wake.update(status="returned" if data["verified"] else "unverified",
+                    turn=meter["turn"], proof=data["proof"])
+    run.update(provider=data["provider"], meter=meter, last_usage=sample,
+               reply=dict(proof=data["proof"], verified=data["verified"],
+               epoch=epoch, cause=run.get("guidance", {}).get("reply_id")))
+    record_usage(board, key, sample)
+
+
+def record_usage(board, key, sample, *, replaces=None):
+    jobs = board["jobs"]
+    job = jobs[key]
+    run = job["run"]
+    usage.accumulate(job.setdefault("usage", {}), sample, replaces=replaces)
+    usage.accumulate(board.setdefault("usage", {}), sample, replaces=replaces)
+    actual, rerouted = sample["route"], sample["rerouted"]
+    requested = run["requested"]
+    run.pop("observed", None)
+    if actual and actual.get("effort"):
+        run["observed"] = dict(actual, turn=sample["turn"])
+    changed = usage.compare(requested, sample) == "different" or sample.get("config_changed")
+    if changed:
+        run.setdefault("drift", dict(turn=sample["turn"], route=actual, rerouted=rerouted,
+                                     configured=sample.get("configured")))
+    if run.get("verify_route") and (not actual or not actual.get("effort")):
+        run["unverified_turn"] = sample["turn"]
+    elif run.get("unverified_turn") == sample["turn"]:
+        run.pop("unverified_turn")
+    if not run["reply"]["verified"] or sample["status"] != "completed" or changed:
+        job.setdefault("stop_requested", "check host response and actual model")
+        pause_branch(jobs, key, "parent needs verification")
+
+
 def ownership(board, sid, op, data, root, record, digest):
     owner, target = board["owner"], board.get("target")
     if op == "freeze":
@@ -577,6 +702,8 @@ def ownership(board, sid, op, data, root, record, digest):
         if data["target"] != "ticket":
             handoff.thread_id(data["target"])
             check_successor(board, data["target"])
+        require(not any(pending_wake(j) for j in board["jobs"].values()),
+                "resolve pending wake before transfer")
         linked = connected(board["jobs"])
         require(all(j["state"] not in LIVE or "stop_requested" in j or k in linked
                     for k, j in board["jobs"].items()), "request stops before transfer")
@@ -609,7 +736,7 @@ def ownership(board, sid, op, data, root, record, digest):
                             target=sid, transfer=board.pop("transfer"))
 
 
-def change(board, sid, request, root, record, digest):
+def change(board, sid, request, root, record, digest, *, host=False):
     handoff.thread_id(sid)
     data = request.copy()
     op = data.pop("op")
@@ -630,19 +757,28 @@ def change(board, sid, request, root, record, digest):
         return
     if op == "check_lead":
         return check_lead(board, data)
-    if op in ("launch", "guide", "reconnect", "accept", "resume", "decide", "rework"):
+    if op in ("launch", "guide", "reconnect", "wake", "accept", "resume", "decide", "rework"):
         require(not lead_blocked(board), "check current controller model and effort")
     key = data.pop("id")
     if op == "plan":
         require(not global_hold(jobs), "human decision required")
         return plan(jobs, key, data, record)
     require(key in jobs, "unknown task")
+    if op in ("bind", "reconnect") and jobs[key]["run"]["channel"] == "server":
+        require(host, "verify identity with the App Server adapter")
+    if op in ("park", "wake", "woke", "usage"):
+        require(host, "use the App Server adapter")
+        return server_change(board, key, op, data)
+    if op == "question":
+        return server_question(board, key, data)
     if op == "launch":
+        require(host or data.get("channel") != "server", "use the App Server adapter")
         result = launch(board, key, data, sid)
         if result["channel"] == "self" and "actual_lead" in board and "requested" in result:
             require(verified_route(result["requested"], board["actual_lead"]), "check controller")
         return result
     if op == "observe":
+        require(jobs[key]["run"]["channel"] != "server", "use the original server evidence")
         return observe(jobs, key, data)
     if op == "link":
         return link(board, key, data)
@@ -688,9 +824,15 @@ def summary(board):
     jobs = board["jobs"]
     resources = allocations(board)
     blocked = {key: obstacles(jobs, key, resources) for key, j in jobs.items() if j["state"] == "planned"}
+    server = {}
+    if "usage" in board:
+        server = dict(waking=[k for k, j in jobs.items() if pending_wake(j)],
+                      wakeable=[k for k in jobs if can_wake(board, k)],
+                      unverified=[k for k, j in jobs.items() if j["state"] in LIVE
+                                  and "unverified_turn" in j["run"]])
     return dict(ready=[] if "target" in board or lead_blocked(board)
                 else [k for k, v in blocked.items() if not v],
-                check_lead=lead_blocked(board),
+                check_lead=lead_blocked(board), **server,
                 recheck=[k for k, j in jobs.items() if needs_review(j, board.get("epoch", 0))],
                 questions=[k for k, j in jobs.items() if "query" in j],
                 lost=[k for k, j in jobs.items() if j["state"] in LIVE and j["run"].get("lost")],
@@ -729,7 +871,7 @@ def publish(root, record, digest, pending, path):
             time.sleep(delay)
 
 
-def process(root, name, sid=None, expect=None, request=None, *, worker=None, post=False):
+def process(root, name, sid=None, expect=None, request=None, *, worker=None, post=False, host=False):
     scope(name)
     require(name.endswith(".md") and not any(
         part.rstrip(" .").casefold() == ".private" for part in root.parts), "invalid record")
@@ -758,7 +900,7 @@ def process(root, name, sid=None, expect=None, request=None, *, worker=None, pos
         require(not handoff.checkpoint_locked(root, record, sid), "check existing handoff")
         board = dict(owner=sid, jobs={})
     runs = affected_runs(board["jobs"], request)
-    result = change(board, sid, request, root, record, digest) or {"action": "saved"}
+    result = change(board, sid, request, root, record, digest, host=host) or {"action": "saved"}
     board["updated"] = datetime.now(timezone.utc).isoformat()
     payload = (prefix + encode(board, root, record) + suffix).encode("utf-8")
     require(len(payload) <= MAX_RECORD, "record too large")

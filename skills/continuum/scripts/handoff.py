@@ -235,7 +235,7 @@ def health(root, sid):
     return result
 
 
-def hook_measurement(db, root, sid, threshold, code):
+def hook_measurement(db, root, sid, threshold, code, turn=None):
     """Validate the event inside the reservation transaction. Never resample here."""
     if len(code) != 32 or uuid.UUID(hex=code).hex != code:
         raise ValueError("invalid hook code")
@@ -243,6 +243,10 @@ def hook_measurement(db, root, sid, threshold, code):
                      WHERE source=? AND ticket IS NULL""", (sid,)).fetchone()
     if not row or not hmac.compare_digest(row[0], hook_digest(root, sid, code)):
         raise ValueError("unmatched hook")
+    if turn is not None:
+        actual = db.execute("SELECT turn_hash FROM hook_signal WHERE source=?", (sid,)).fetchone()
+        if not actual or actual[0] != turn_digest(root, sid, turn):
+            raise ValueError("different hook turn")
     _, at, used, window, observed, issued = row
     if (at != threshold or type(used) is not int or type(window) is not int or window <= 0
             or used > window or used * 100 < at * window or type(issued) is not int
@@ -252,7 +256,7 @@ def hook_measurement(db, root, sid, threshold, code):
                 observed_at=observed, threshold=at)
 
 
-def reserve(root, sid, name, limit, measurement, hook_code=None):
+def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=None):
     if hook_code is None and measurement["action"] != "handoff":
         return measurement
     name, data = read_checkpoint(root, name)
@@ -280,7 +284,7 @@ def reserve(root, sid, name, limit, measurement, hook_code=None):
         if db.execute(f"SELECT 1 FROM relay WHERE {outstanding(db)}").fetchone():
             return {"action": "pending"}
         if hook_code is not None:
-            measurement = hook_measurement(db, root, sid, measurement["threshold"], hook_code)
+            measurement = hook_measurement(db, root, sid, measurement["threshold"], hook_code, hook_turn)
         columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
         if "scope" not in columns:
             db.execute("ALTER TABLE relay ADD COLUMN scope TEXT")
