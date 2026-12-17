@@ -27,9 +27,15 @@ FILES = (
     "scripts/context_meter.py",
     "scripts/context_hook.py",
     "scripts/handoff.py",
-    "scripts/verify_hooks.py",
     "scripts/desktop.py",
 )
+
+# Archives released before the test driver was separated have a different
+# member list. Only replace those builds when the entire file is identical.
+PRIOR_BUILDS = {
+    120486: "c71e7dffec14a89de30fbcfee8bfa1a8fa2e172f0f4642bcbe781e7a90325f0b",
+    121341: "037aa47bba31097db74bcc100d6b5b13128018deaf2fd7cede33c21976d78058",
+}
 
 
 def check_path(path, *, directory=False):
@@ -59,8 +65,13 @@ def check_destination(output, marker, files):
     except FileNotFoundError:
         return
     with ZipFile(output) as old:
-        if old.comment != marker or old.namelist() != list(files):
-            raise ValueError(f"Refusing to overwrite an unrecognized archive at {output}")
+        if old.comment == marker:
+            if old.namelist() == list(files):
+                return
+            digest = PRIOR_BUILDS.get(output.stat().st_size)
+            if digest and hashlib.sha256(output.read_bytes()).hexdigest() == digest:
+                return
+    raise ValueError(f"Refusing to overwrite an unrecognized archive at {output}")
 
 
 def main():

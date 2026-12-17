@@ -18,7 +18,7 @@ class WorkflowTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.project = self.root / "实验 A"
+        self.project = self.root / "项目 目录"
         self.project.mkdir()
         self.file = self.project / "原件.bin"
         self.receipt = self.root / "校验" / "记录.json"
@@ -40,8 +40,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("项目名", (self.root / "新建/项目名/PROJECT.md").read_text("utf-8"))
 
     def test_custom_project_name(self):
-        self.cli("init", self.project, "--name", "缓存策略")
-        self.assertIn("缓存策略", (self.project / "PROJECT.md").read_text("utf-8"))
+        name = "项目" + os.urandom(8).hex()
+        self.cli("init", self.project, "--name", name)
+        self.assertIn(name, (self.project / "PROJECT.md").read_text("utf-8"))
 
     def test_empty_project_name(self):
         self.cli("init", self.project, "--name", "", code=2)
@@ -52,10 +53,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("实验🧪", (self.root / "实验🧪/PROJECT.md").read_text("utf-8"))
 
     def test_task_without_init(self):
-        self.cli("task", self.project, "方案-1", "整机更快吗？")
-        text = (self.project / "records/方案-1.md").read_text("utf-8")
-        self.assertIn("方案-1", text)
-        self.assertIn("整机更快吗？", text)
+        task_id, title = "任务-" + os.urandom(6).hex(), "标题" + os.urandom(8).hex()
+        self.cli("task", self.project, task_id, title)
+        text = (self.project / "records" / (task_id + ".md")).read_text("utf-8")
+        self.assertIn(task_id, text)
+        self.assertIn(title, text)
         self.assertFalse((self.project / "PROJECT.md").exists())
 
     def test_delivery(self):

@@ -31,7 +31,7 @@ class DesktopTests(unittest.TestCase):
     def setUp(self):
         tmp = shell_workspace()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve() / "模拟 项目"
+        self.root = Path(tmp.name).resolve() / "项目 目录"
         self.root.mkdir()
         self.doc = self.root / "STATE.md"
         self.doc.write_bytes(b"private note must not reach initial prompt")
@@ -196,7 +196,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertIn(part, command)
         self.assertIn("83%", preview["instructions"])
         for part in (str(self.root), PROJECT, "PostToolUse", "create_once", "remaining=0",
-                     "--from-hook", "list_projects", "wait_threads", "JSON.parse", "create_thread"):
+                     "--checkpoint", "--from-hook", "list_projects", "wait_threads", "JSON.parse", "create_thread"):
             self.assertIn(part, preview["instructions"])
         self.assertNotIn("private note", preview["instructions"])
         self.assertFalse((self.root / ".codex").exists() or (self.root / "AGENTS.md").exists())

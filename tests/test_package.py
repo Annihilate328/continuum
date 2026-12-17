@@ -28,7 +28,7 @@ FILES = (
     "references/planning.md", "references/memory.md", "references/experiments.md",
     "references/handoff.md", "references/delivery.md", "references/codex.md",
     "scripts/workflow.py", "scripts/context_meter.py", "scripts/context_hook.py",
-    "scripts/handoff.py", "scripts/verify_hooks.py", "scripts/desktop.py",
+    "scripts/handoff.py", "scripts/desktop.py",
 )
 
 
@@ -68,29 +68,65 @@ class PackageTests(unittest.TestCase):
                         target = (member.parent / link.split("#")[0]).resolve()
                         self.assertTrue(target.is_relative_to(skill) and target.is_file(), link)
 
+    def test_excludes_the_repository_check_even_if_a_stale_copy_is_present(self):
+        source = ROOT / "tests/verify_hooks.py"
+        stale = self.source / "scripts" / source.name
+        shutil.copyfile(source, stale)
+        self.build()
+        with ZipFile(self.zip) as archive:
+            self.assertEqual(archive.namelist(), [f"{SKILL}/{name}" for name in FILES])
+            self.assertNotIn(stale.read_bytes(), (archive.read(f) for f in archive.namelist()))
+        self.assertEqual(stale.read_bytes(), source.read_bytes())
+
+    def test_no_embedded_demonstrations_or_test_inputs(self):
+        # Check the published content, launcher and separate protocol checker.
+        # A reviewer still verifies the meaning of unmarked prose.
+        files = [ROOT / "README.md", ROOT / "tools/start.py", ROOT / "tests/verify_hooks.py"]
+        files.extend(self.source / name for name in FILES)
+        markers = re.compile(r"举例|示例|样例|例如|比如|例子|案例|虚构|示范|演示|"
+                             r"\b(?:examples?|demos?|scenarios?|fixtures?|roster)\b", re.I)
+        for path in files:
+            with self.subTest(file=path.name):
+                body = path.read_text("utf-8")
+                self.assertNotRegex(body, markers)
+                self.assertNotRegex(body, r"(?i)\btests[/\\]|\.csv\b|\bverify_hooks\.py\b")
+                if path.suffix == ".md":
+                    self.assertNotRegex(body, r"(?m)^\s*(?:>|~~~)")
+                    if path.name != "README.md":
+                        self.assertNotIn("```", body)
+
+    def test_readme_blocks_only_contain_maintenance_commands(self):
+        text = (ROOT / "README.md").read_text("utf-8")
+        blocks = re.findall(r"(?m)^```sh\n([^\n]+)\n```$", text)
+        self.assertEqual(text.count("```"), len(blocks) * 2)
+        self.assertCountEqual([shlex.split(line) for line in blocks], [
+            ["python", "-B", "tools/start.py"],
+            ["python", "-B", "-m", "unittest", "discover", "-s", "tests"],
+            ["python", "-B", "tools/package.py"],
+        ])
+
     def test_portable_desktop_flow_from_threshold_to_receipt(self):
         """Simulated events only. No Codex registration, trust or network access."""
         self.build()
         # Windows TEMP may contain an 8.3 alias. Desktop roots use the full physical path.
-        base = self.repo.resolve() / "离线 试用"
+        base = self.repo.resolve() / "离线 核验"
         with ZipFile(self.zip) as archive:
             archive.extractall(base)
         scripts = base / SKILL / "scripts"
         desktop, relay = scripts / "desktop.py", scripts / "handoff.py"
-        root = base / "工作坊 项目"
+        root = base / "项目 目录"
         root.mkdir()
         def workflow(*args):
             proc = subprocess.run([sys.executable, "-I", "-B", "-S", scripts / "workflow.py", *args],
                                   cwd=root, capture_output=True, timeout=15)
             self.assertEqual((proc.returncode, proc.stderr), (0, b""))
 
-        workflow("task", root, "T01", "比较候选并交接")
-        doc = root / "records/T01.md"
+        task_id, title = uuid.uuid4().hex, uuid.uuid4().hex
+        workflow("task", root, task_id, title)
+        doc = root / "records" / (task_id + ".md")
         text = doc.read_text("utf-8")
-        for key in ("比较候选并交接", "验收", "实验比较", "交接"):
+        for key in (task_id, title, "验收", "实验比较", "交接"):
             self.assertIn(key, text)
-        with doc.open("ab") as handle:
-            handle.write(b"\noffline fixture: r2 vs r3. Current writer stopped.\n")
         src, dst, project = (str(uuid.uuid4()) for _ in range(3))
         home = base / "synthetic"
         file = home / f"sessions/2025/03/15/rollout-2025-03-15T09-00-00-{src}.jsonl"
@@ -106,7 +142,7 @@ class PackageTests(unittest.TestCase):
                                   env=dict(os.environ, CODEX_HOME=str(home), CODEX_THREAD_ID=sid),
                                   capture_output=True)
             self.assertEqual((proc.returncode, proc.stderr), (0, b""))
-            self.assertNotIn(b"offline fixture", proc.stdout)
+            self.assertNotIn(title.encode(), proc.stdout)
             return json.loads(proc.stdout) if proc.stdout else None
 
         setup = run(desktop, "prepare", "--root", root, "--review-create", event=listing)
@@ -124,8 +160,11 @@ class PackageTests(unittest.TestCase):
             if used < 8000:
                 self.assertIsNone(signal)
         context = signal["hookSpecificOutput"]["additionalContext"]
+        for instructions in (setup["instructions"], context):
+            self.assertIn("--checkpoint", instructions)
+            self.assertNotIn("PROJECT.md", instructions)
         code = re.search(r"--from-hook ([0-9a-f]{32})\b", context)[1]
-        booking = run(relay, "reserve", "--checkpoint", "records/T01.md", "--from-hook", code)
+        booking = run(relay, "reserve", "--checkpoint", doc.relative_to(root), "--from-hook", code)
         self.assertEqual((booking["action"], booking["trigger"], booking["remaining"]),
                          ("create_once", "PostToolUse", 0))
         ticket = booking["ticket"]
@@ -153,8 +192,8 @@ class PackageTests(unittest.TestCase):
         self.assertFalse((root / "PROJECT.md").exists())
         # The new owner uses the same portable package to seal and verify a local result.
         report = root / "结果.md"
-        report.write_text("保留 r2，证据见 records/T01.md", encoding="utf-8")
-        manifest = root / "delivery/v1.json"
+        report.write_text(accepted["sha256"], encoding="utf-8")
+        manifest = root / "delivery" / (task_id + ".json")
         workflow("seal", report, manifest)
         copy = root / "回读.md"
         shutil.copyfile(report, copy)

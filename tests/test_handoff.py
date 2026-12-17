@@ -33,7 +33,7 @@ class HandoffTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name).resolve() / "模拟 项目"
+        self.root = Path(temp.name).resolve() / "项目 目录"
         self.root.mkdir()
         self.checkpoint = self.root / "PROJECT.md"
         self.checkpoint.write_bytes(b"saved")

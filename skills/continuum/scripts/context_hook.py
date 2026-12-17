@@ -18,9 +18,8 @@ SAMPLES = ("PostToolUse", "UserPromptSubmit")
 COOLDOWN = 15 * 60
 
 
-def config(project=None, threshold=80, audit=False):
-    python, script = str(Path(sys.executable).absolute()), str(Path(__file__).resolve())
-    args = [python, "-I", "-B", "-S", script]
+def config(project=None, threshold=80, audit=False, *, script=Path(__file__)):
+    args = [str(Path(sys.executable).absolute()), "-I", "-B", "-S", str(script.resolve(strict=True))]
     events = (*SAMPLES, "PreCompact", "SessionStart")
     if project is not None:
         project = project.resolve(strict=True)
@@ -64,9 +63,10 @@ def project_notice(event, project, threshold, audit):
     if code is None:
         return
     message = f"上下文最近一次约 {data['percent']:.2f}%，已达项目阈值 {threshold}%。请在安全点保存进度。"
-    hint = ("仅在用户已明确授权本次自动换聊、尚有待办且可安全交接时，按 Continuum "
-            f"用 handoff.py reserve --at {threshold} --from-hook {code} 登记。"
-            "不主动采样，仅 create_once 可新建一次。提醒本身不授予权限。")
+    hint = ("仅在用户已明确授权本次自动换聊、尚有待办且可安全交接时，按 Continuum 保存当前记录并停写。"
+            f"在项目根目录用 handoff.py reserve --at {threshold} --from-hook {code} 登记，"
+            "须用 --checkpoint 指定当前记录相对项目根目录的路径。"
+            "不主动采样，不显示或转交交接码。仅 create_once 可新建一次。提醒本身不授予权限。")
     return {"systemMessage": message, "hookSpecificOutput": {
         "hookEventName": "PostToolUse", "additionalContext": message + hint}}
 

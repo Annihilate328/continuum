@@ -61,9 +61,8 @@ class GettingStartedTests(unittest.TestCase):
 
     def test_same_start_for_new_and_existing_projects(self):
         first = self.invoke()
-        (self.project / "PROJECT.md").write_text("待办见旧记录。", encoding="utf-8")
-        (self.project / "service.csv").write_bytes(b"build,requests_per_s\nr2,1000\n")
-        (self.project / "AGENTS.md").write_text("干扰内容，不能写入提示词。", encoding="utf-8")
+        for name in ("PROJECT.md", "AGENTS.md", "state.txt"):
+            (self.project / name).write_text(os.urandom(32).hex(), encoding="utf-8")
         self.assertEqual(self.invoke(), first)
 
     def test_removed_modes_and_unexpected_arguments_cannot_issue_a_prompt(self):
@@ -76,7 +75,7 @@ class GettingStartedTests(unittest.TestCase):
         (self.checkout / "skills/continuum/SKILL.md").unlink()
         self.invoke(status=2)
 
-    def test_readme_launch_example_works_without_other_files_or_dependencies(self):
+    def test_documented_launcher_works_without_other_files_or_dependencies(self):
         body = (ROOT / "README.md").read_text("utf-8")
         commands = [shlex.split(line) for line in body.splitlines()
                     if line.startswith("python ") and "tools/start.py" in line]
@@ -111,7 +110,7 @@ class GettingStartedTests(unittest.TestCase):
             href, _, anchor = link.partition("#")
             current = ROOT if href else ROOT / "README.md"
             for part in Path(href).parts:
-                self.assertNotIn(part.lower(), ("..", ".private", ".pw-handoff"))
+                self.assertNotIn(part.lower(), ("..", ".private", ".pw-handoff", "tests"))
                 self.assertIn(part, os.listdir(current), link)
                 current = current / part
                 self.assertFalse(current.is_symlink())

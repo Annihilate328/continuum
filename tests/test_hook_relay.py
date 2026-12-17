@@ -29,7 +29,7 @@ class EventRelayTests(unittest.TestCase):
         temp = shell_workspace()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
-        self.project = self.root / "模拟 项目"
+        self.project = self.root / "项目 目录"
         self.project.mkdir()
         self.checkpoint = self.project / "PROJECT.md"
         self.checkpoint.write_bytes(b"ready")

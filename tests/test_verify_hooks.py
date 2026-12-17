@@ -1,30 +1,45 @@
-"""The portable drill's failure cases, without Codex, network or a real project."""
+"""Test protocol verification in isolation without using Codex or the network."""
 from contextlib import redirect_stdout
 from datetime import datetime, timezone
 import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 from types import SimpleNamespace
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
 import uuid
 
+if __package__:
+    from .fixture_paths import shell_workspace
+else:
+    from fixture_paths import shell_workspace
 
-SCRIPT = Path(__file__).resolve().parents[1] / "skills/continuum/scripts/verify_hooks.py"
+
+SCRIPT = Path(__file__).resolve().parent / "verify_hooks.py"
 SPEC = importlib.util.spec_from_file_location("verify_hooks", SCRIPT)
-drill = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(drill)
+verifier = importlib.util.module_from_spec(SPEC)
+with patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+    SPEC.loader.exec_module(verifier)
 A, B = (str(uuid.uuid4()) for _ in range(2))
 
 
 class VerificationTests(unittest.TestCase):
+    def test_repository_driver_checks_the_actual_skill_scripts(self):
+        expected = SCRIPT.parents[1] / "skills/continuum/scripts"
+        self.assertEqual(Path(verifier.context_hook.__file__), expected / "context_hook.py")
+        self.assertEqual(Path(verifier.handoff.__file__), expected / "handoff.py")
+        self.assertFalse((expected / SCRIPT.name).exists())
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.host = drill.Drill(None, self.root, "demo", "approved", 3)
+        self.host = verifier.HookCheck(None, self.root, str(uuid.uuid4()), "approved", 3)
         self.entry = dict(source="project", enabled=True, eventName="postToolUse",
                           sourcePath=str(self.root / ".codex/hooks.json"), command="approved",
                           trustStatus="trusted")
@@ -32,19 +47,17 @@ class VerificationTests(unittest.TestCase):
         output = redirect_stdout(self.log)
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
-        never = patch.object(drill.handoff, "sample", side_effect=AssertionError("active sample"))
+        never = patch.object(verifier.handoff, "sample", side_effect=AssertionError("active sample"))
         never.start()
         self.addCleanup(never.stop)
 
     def initial(self):
         self.host.source = A
         self.host.seen[A] = set()
-        for action in ("rules", "roster"):
-            self.host.act(A, action, "")
-        self.host.act(A, "checkpoint", "规则已复核，交出写入权。")
+        self.host.act(A, "checkpoint", "")
 
     def signal(self):
-        return drill.handoff.record_hook(self.root, A, 3, {
+        return verifier.handoff.record_hook(self.root, A, 3, {
             "action": "handoff", "used": 300, "window": 10000,
             "observed_at": datetime.now(timezone.utc).isoformat(),
         })
@@ -62,27 +75,95 @@ class VerificationTests(unittest.TestCase):
                          ["initialize", "hooks/list", "project/read"])
         self.assertFalse(list(self.root.iterdir()))
 
+    def test_controller_checks_both_receipts_and_ledger_offline(self):
+        host = self.host
+        ids = iter((A, B))
+        scope = dict(projectId=host.project, cwd=str(self.root), forkedFromId=None)
+
+        def rpc(method, **params):
+            if method in ("initialize", "thread/name/set"):
+                return {}
+            if method == "hooks/list":
+                return {"data": [dict(hooks=[self.entry], errors=[])]}
+            if method == "project/read":
+                self.assertEqual(params["projectId"], host.project)
+                return {"project": {"roots": [{"path": str(self.root)}]}}
+            if method == "thread/start":
+                sid = next(ids)
+                self.assertEqual(params["sandbox"], "read-only")
+                self.assertEqual(params["approvalPolicy"], "on-request")
+                self.assertEqual(params["dynamicTools"], [verifier.tool_spec(sid == B)])
+                return {"thread": dict(scope, id=sid, turns=[])}
+            if method == "thread/read":
+                self.assertFalse(params["includeTurns"])
+                return {"thread": dict(scope, id=params["threadId"])}
+            self.fail(method)
+
+        def turn(sid, protocol):
+            if sid == B:
+                self.assertTrue(protocol.startswith(verifier.RECEIVER_PROTOCOL + "\n"))
+                return self.accept_and_confirm(sid, protocol)
+            self.assertEqual((sid, protocol), (A, verifier.SENDER_PROTOCOL))
+            host.act(A, "checkpoint", "")
+            code = self.signal()
+            host.observe(A, self.event(code))
+            host.act(A, "reserve", code)
+            for action in ("create_next", "receipt", "result"):
+                host.act(A, action, "")
+            host.done[A] = "completed"
+            self.assertNotIn(code, self.log.getvalue())
+
+        host.send = Mock()
+        host.rpc = Mock(side_effect=rpc)
+        host.turn = turn
+        with patch.object(verifier.subprocess, "Popen", side_effect=AssertionError("external process")):
+            host.run(True)
+        self.assertEqual([c.kwargs["threadId"] for c in host.rpc.call_args_list
+                          if c.args[0] == "thread/read"], [A, B])
+        final = json.loads(self.log.getvalue().splitlines()[-1])
+        self.assertEqual((final["event"], final["signals"]), ("verified", 1))
+        self.assertNotIn(host.reservation["ticket"], self.log.getvalue())
+
     def test_require_exact_scope_and_single_enabled_command(self):
         for override in [dict(enabled=False), dict(command="changed"), dict(trustStatus="modified"),
                          dict(source="user"), dict(eventName="stop"), dict(sourcePath="elsewhere")]:
             with self.assertRaises(ValueError):
-                drill.check_hook(dict(hooks=[dict(self.entry, **override)], errors=[]), self.root, "approved")
+                verifier.check_hook(dict(hooks=[dict(self.entry, **override)], errors=[]), self.root, "approved")
         for entry in [dict(hooks=[self.entry]*2, errors=[]), dict(hooks=[self.entry], errors=["bad"])]:
             with self.assertRaises(ValueError):
-                drill.check_hook(entry, self.root, "approved")
+                verifier.check_hook(entry, self.root, "approved")
+
+    def test_reviewed_path_uses_the_same_quoting_as_the_installed_script(self):
+        with shell_workspace() as home:
+            root = Path(home).resolve()
+            with self.assertRaises(ValueError):
+                verifier.checked_command(root, self.host.at, root.parent)
+            for name in (uuid.uuid4().hex, "运行 脚本"):
+                folder = root / name
+                folder.mkdir()
+                for member in ("context_hook.py", "context_meter.py", "handoff.py"):
+                    shutil.copyfile(verifier.SCRIPTS / member, folder / member)
+                actual = verifier.checked_command(root, self.host.at, folder)
+                emitted = subprocess.check_output(
+                    [sys.executable, "-I", "-B", "-S", folder / "context_hook.py", "--print-config",
+                     "--project", root, "--at", str(self.host.at), "--audit"], cwd=root, timeout=10)
+                self.assertEqual(actual, json.loads(emitted)["hooks"]["PostToolUse"][0]["hooks"][0]["command"])
+                (folder / "handoff.py").write_bytes(uuid.uuid4().bytes)
+                with self.assertRaisesRegex(ValueError, "different scripts"):
+                    verifier.checked_command(root, self.host.at, folder)
 
     def test_unique_project_can_be_discovered_without_a_sidebar_id(self):
         item = {"id": "lab", "roots": [{"path": str(self.root)}]}
         other = {"id": "parent", "roots": [{"path": str(self.root.parent)}, *item["roots"]]}
         rpc = Mock(side_effect=[{"data": [other], "nextCursor": "more"}, {"data": [item]}])
-        self.assertEqual(drill.find_project(rpc, self.root), "lab")
+        self.assertEqual(verifier.find_project(rpc, self.root), "lab")
         for wrong in [[], [other]]:
             with self.assertRaisesRegex(ValueError, "no exact App Server root"):
-                drill.find_project(Mock(return_value={"data": wrong}), self.root)
+                verifier.find_project(Mock(return_value={"data": wrong}), self.root)
         with self.assertRaisesRegex(ValueError, "multiple App Server projects"):
-            drill.find_project(Mock(return_value={"data": [item, dict(item, id="second")]}), self.root)
+            verifier.find_project(Mock(return_value={"data": [item, dict(item, id="second")]}), self.root)
         with self.assertRaises(ValueError):
-            drill.find_project(Mock(return_value={"data": [], "nextCursor": "same"}), self.root)
+            verifier.find_project(Mock(return_value={"data": [], "nextCursor": "same"}), self.root)
 
     def test_missing_warning_only_wrong_code_and_repeat(self):
         self.initial()
@@ -109,46 +190,92 @@ class VerificationTests(unittest.TestCase):
             self.host.step()
         self.assertIn("error", json.loads(self.host.cli.stdin.getvalue()))
         with self.assertRaises(ValueError):
-            self.host.act(A, "create_next", "no permission")
+            self.host.act(A, "create_next", "")
         with self.assertRaises(ValueError):
-            self.host.act(A, "deliver", "{}")
+            self.host.act(A, "confirm", "")
         with self.assertRaises(ValueError):
             self.host.observe(A, dict(eventName="postToolUse", status="failed"))
 
-    def test_one_child_bind_before_accept_and_readback(self):
+    def reserve(self):
         self.initial()
         code = self.signal()
         self.host.observe(A, self.event(code))
-        ticket = self.host.act(A, "reserve", code)["ticket"]
-        data = dict(ticket=ticket, attendees=4, seats=6, room="中厅", next="先查旧预约")
-        def accept(sid, task):
-            self.assertEqual(sid, B)
-            self.assertNotIn(code, task)
-            self.assertEqual(drill.handoff.update(self.root, A, ticket, "status")["action"], "bound")
-            self.host.seen[B] = set()
-            with self.assertRaises(ValueError):
-                self.host.act(B, "accept", ticket)
-            for action in ("rules", "roster", "checkpoint"):
-                self.host.act(B, action, "")
-            self.assertEqual(self.host.act(B, "accept", ticket)["action"], "accepted")
-            self.host.act(B, "deliver", json.dumps(data))
-            with self.assertRaises(ValueError):
-                self.host.act(B, "deliver", json.dumps(data))
-            self.host.done[B] = "completed"
-        self.host.new_thread = Mock(return_value=B)
-        self.host.turn = accept
-        self.host.act(A, "create_next", "核对名单，仅写建议")
+        self.assertEqual(self.host.act(A, "reserve", code)["action"], "create_once")
+        return self.host.reservation["ticket"], code
+
+    def accept_and_confirm(self, sid, task):
+        ticket = json.loads(task.splitlines()[-1])["ticket"]
+        self.assertEqual(sid, B)
+        self.assertEqual(verifier.handoff.update(self.root, A, ticket, "status")["action"], "bound")
+        self.host.seen[B] = set()
         with self.assertRaises(ValueError):
-            self.host.act(A, "create_next", "again")
+            self.host.act(B, "confirm", "")
+        with self.assertRaises(ValueError):
+            self.host.act(B, "accept", uuid.uuid4().hex)
+        self.assertEqual(self.host.act(B, "accept", ticket)["action"], "accepted")
+        self.host.act(B, "confirm", "")
+        with self.assertRaises(ValueError):
+            self.host.act(B, "confirm", "")
+        self.host.done[B] = "completed"
+
+    def bound(self):
+        ticket, code = self.reserve()
+        self.host.new_thread = Mock(return_value=B)
+        self.host.turn = Mock(side_effect=self.accept_and_confirm)
+        self.host.act(A, "create_next", "")
+        self.assertNotIn(code, self.host.turn.call_args.args[1])
+        return ticket, code
+
+    def test_one_child_bind_before_accept_and_readback(self):
+        ticket, code = self.bound()
+        with self.assertRaises(ValueError):
+            self.host.act(A, "create_next", "")
         self.host.new_thread.assert_called_once_with(True)
-        self.assertEqual(self.host.act(A, "receipt", "")["action"], "accepted")
-        self.assertEqual(self.host.act(A, "result", ""), data)
-        for key in data:
-            with self.assertRaises(ValueError):
-                drill.check_result({**data, key: None}, ticket)
+        with self.assertRaises(ValueError):
+            self.host.act(A, "result", "")
+        status = self.host.act(A, "receipt", "")
+        self.assertEqual(status["action"], "accepted")
+        self.assertEqual(status["sha256"], self.host.verify_record())
+        self.assertTrue(self.host.act(A, "result", "")["verified"])
+        actual = verifier.handoff.update(self.root, A, ticket, "status")
+        self.assertEqual(json.loads(self.host.result.read_bytes()), actual)
+        for value in (code, ticket):
+            self.assertNotIn(value, self.log.getvalue())
+        self.assertNotIn(code, self.host.record.read_text("utf-8"))
+
+    def test_cannot_supply_free_form_contents(self):
+        self.host.source = A
+        self.host.seen[A] = set()
+        with self.assertRaises(ValueError):
+            self.host.act(A, "checkpoint", uuid.uuid4().hex)
+        self.assertFalse(list(self.root.iterdir()))
+        self.reserve()
+        with self.assertRaises(ValueError):
+            self.host.act(A, "create_next", uuid.uuid4().hex)
+        self.assertFalse(self.host.attempted)
+
+    def test_check_detects_changed_checkpoint_before_creation(self):
+        self.reserve()
+        self.host.record.write_bytes(uuid.uuid4().bytes)
+        self.host.new_thread = Mock()
+        with self.assertRaises(ValueError):
+            self.host.act(A, "create_next", "")
+        self.host.new_thread.assert_not_called()
+
+    def test_result_requires_matching_receipt_and_unchanged_checkpoint(self):
+        self.bound()
+        self.host.act(A, "receipt", "")
+        for member in (self.host.result, self.host.record):
+            with self.subTest(member=member.name):
+                original = member.read_bytes()
+                member.write_bytes(original + b" ")
+                with self.assertRaises(ValueError):
+                    self.host.act(A, "result", "")
+                member.write_bytes(original)
+        self.assertTrue(self.host.act(A, "result", "")["verified"])
 
     def test_ascii_only_status_is_portable(self):
-        drill.log("test", text="降幅 −37.5%，下一步")
+        verifier.log("test", text="核验 − 状态")
         self.log.getvalue().encode("ascii")
         self.assertIn("−", json.loads(self.log.getvalue())["text"])
 
