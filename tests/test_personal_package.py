@@ -17,7 +17,7 @@ FILES = (
     "references/delivery.md", "references/handoff.md", "references/memory.md",
     "references/planning.md",
     "references/codex.md", "scripts/context_meter.py", "scripts/context_hook.py",
-    "scripts/handoff.py",
+    "scripts/handoff.py", "scripts/verify_hooks.py",
 )
 
 
@@ -93,6 +93,16 @@ class PersonalPackageTests(unittest.TestCase):
         original = self.zip.read_bytes()
         self.build(success=False)
         self.assertEqual(original, self.zip.read_bytes())
+
+    def test_upgrade_from_previous_meter_release(self):
+        self.zip.parent.mkdir()
+        with ZipFile(self.zip, "w") as old:
+            old.comment = b"personal-workflow/tools/package.py/v1"
+            for name in FILES[:12]:
+                old.writestr(f"{SKILL}/{name}", b"previous version")
+        self.build()
+        with ZipFile(self.zip) as new:
+            self.assertEqual(new.namelist(), [f"{SKILL}/{name}" for name in FILES])
 
     def test_unknown_skill_rejected_before_writing(self):
         result = self.build("unknown-workflow", success=False)

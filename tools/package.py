@@ -34,6 +34,7 @@ FILES = {
         "scripts/context_meter.py",
         "scripts/context_hook.py",
         "scripts/handoff.py",
+        "scripts/verify_hooks.py",
     ),
 }
 
@@ -68,8 +69,8 @@ def check_destination(output, marker, files):
         names = list(files)
         recognized = [names]
         if output.name == "personal-workflow.zip":
-            # The original portable release contained only the eight documents.
-            recognized.append(names[:8])
+            # Earlier portable releases: documents only, then local sampling and handoff.
+            recognized.extend([names[:8], names[:12]])
         if old.comment != marker or old.namelist() not in recognized:
             raise ValueError(f"Refusing to overwrite an unrecognized archive at {output}")
 

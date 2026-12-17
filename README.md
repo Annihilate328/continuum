@@ -15,7 +15,21 @@
 
 > 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前任务。先看已有成果和本轮要求，能直接完成就直接交付。复杂工作按需调研和分工，先做最能改变结果的一步，再完成和验收。只维护一处当前状态，需要换会话时提前准备接手信息。
 
-**在 Codex 桌面端自动监测和换聊**
+**在 Codex 桌面端使用项目 Hook 自动监测和换聊**
+
+首次启用时，把 ROOT 换成目标桌面项目根目录的绝对路径，执行下面的命令生成配置建议。先核对解释器和脚本，按[项目 Hook 设置](skills/personal-workflow/references/codex.md)合并到项目内的 `.codex/hooks.json`，由本人在 `codex -C ROOT` 的 `/hooks` 中审核。不要覆盖已有设置。部署需信任该项目与命令，无需全局安装。
+
+```text
+python -I -B -S E:/experiment-workflow/skills/personal-workflow/scripts/context_hook.py --print-config --project ROOT --at 80
+```
+
+> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前项目，仅用已审核的项目 Hook 监测上下文。收到真实信号、达到 80% 且仍有待办时，在安全点保存状态，允许在本机同一项目自动新建一次独立聊天接手。使用信号登记，核实接手回执和实际成果。不要主动检查用量、重复外部动作或归档旧聊天。未触发时如实说明。
+
+Hook 在受支持的工具返回后采样，触发时把一次性代码交给正在运行的主 Agent。主 Agent 按本次授权决定是否建聊。没有运行中的会话、没有工具事件或缺少桌面建聊能力时，不能靠该脚本自行创建聊天。用户只要提醒时不用授予建聊权限。
+
+首次配置或升级后，可在独立模拟项目按[自检步骤](skills/personal-workflow/references/codex.md)检查真实触发、换聊、验票和成品。自检默认不建聊。只有显式运行 `--live` 才通过 Codex App Server 发起两阶段读书会任务，消耗模型额度。它在模拟项目内写测试文件，返回每次同步 Hook 耗时。单独核实桌面客户端能否识别目标项目。
+
+**没有配置 Hook 时按阶段监测**
 
 > 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前项目并监控本会话上下文。在安全点检查实际用量，达到 80% 且还有工作时，允许在本机同一项目内自动新建一次独立聊天并传递必要任务。保存当前状态、交出写入权，核对新聊天的接手回执。无需我手工建聊或复制。不要重复外部操作，不要删除或归档原聊天。
 
@@ -23,7 +37,7 @@
 
 - **使用条件**　Python 3.9+、可读的本机 Codex 当前会话记录、同项目可写目录，以及桌面建聊和回读工具。占用率取最近一次请求总量除以模型窗口，是近似值。无法采样时不猜测。
 - **本机记录**　登记回执保存在目标项目的 `.pw-handoff/local.sqlite3`，不含对话正文。请排除该目录，不把数据库提交或打包。只接收一次，文件变更、重复回执或超时均停止自动重试。记录不能代替文件锁。
-- **可选提醒**　用 `python -B skills/personal-workflow/scripts/context_hook.py --print-config` 生成项目级配置建议。命令不写配置。[Codex Hooks](https://learn.chatgpt.com/docs/hooks) 需要信任审核。使用阶段采样无需安装 Hook。脚本不会常驻或在 Codex 退出后调度聊天。
+- **只要分级提醒**　用 `python -B skills/personal-workflow/scripts/context_hook.py --print-config` 生成提醒配置。它和项目换聊模式二选一。[Codex Hooks](https://learn.chatgpt.com/docs/hooks) 需要信任审核。阶段采样无此依赖。
 
 **当前聊天变长，准备手动交出**
 

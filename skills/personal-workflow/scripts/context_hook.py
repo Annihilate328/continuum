@@ -1,5 +1,6 @@
-"""Optional, advisory Codex hook. --print-config prints a suggestion only."""
+"""Optional local Codex signals. --print-config prints a suggestion only."""
 
+import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -7,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 import tempfile
 import time
@@ -16,17 +18,57 @@ SAMPLES = ("PostToolUse", "UserPromptSubmit")
 COOLDOWN = 15 * 60
 
 
-def config():
+def config(project=None, threshold=80, audit=False):
     python, script = str(Path(sys.executable).absolute()), str(Path(__file__).resolve())
+    args = [python, "-I", "-B", "-S", script]
+    events = (*SAMPLES, "PreCompact", "SessionStart")
+    if project is not None:
+        project = project.resolve(strict=True)
+        if not valid_project(project):
+            raise ValueError("请选择独立项目的根目录。")
+        args.extend(["--project", str(project), "--at", str(threshold)])
+        if audit:
+            args.append("--audit")
+        events = ("PostToolUse",)
     if os.name == "nt":
-        if any(c in python + script for c in '"%!&|<>^`$\r\n'):
+        if any(c in "".join(args) for c in '"%!&|<>^`$;()\r\n'):
             raise ValueError("路径含 Shell 特殊字符，请改用简单路径。")
-        command = f'"{python}" -I -B -S "{script}"'
+        command = subprocess.list2cmdline(args)
     else:
-        command = shlex.join([python, "-I", "-B", "-S", script])
+        command = shlex.join(args)
     hook = {"type": "command", "command": command, "timeout": 5}
-    return {"hooks": {name: [{"hooks": [hook]}]
-                      for name in (*SAMPLES, "PreCompact", "SessionStart")}}
+    return {"hooks": {name: [{"hooks": [hook]}] for name in events}}
+
+
+def valid_project(root):
+    return (root.is_dir() and root not in (Path(root.anchor), Path.home().resolve())
+            and not any(part.rstrip(" .").lower() == ".private" for part in root.parts))
+
+
+def project_notice(event, project, threshold, audit):
+    """Only a reviewed project, a root thread and a real tool event can emit a code."""
+    if event.get("hook_event_name") != "PostToolUse" or event.get("agent_id") is not None:
+        return
+    cwd = Path(event["cwd"])
+    if (not project.is_absolute() or not cwd.is_absolute() or project.resolve(strict=True) != project
+            or cwd.resolve(strict=True) != project or Path.cwd().resolve() != project
+            or not valid_project(project)):
+        return
+    from handoff import check, record_hook, thread_id
+    session = thread_id(event["session_id"])
+    transcript = event.get("transcript_path")
+    data = {"action": "unavailable"}
+    if transcript is None or (isinstance(transcript, str) and Path(transcript).is_absolute()):
+        data = check(session, threshold, transcript)
+    code = record_hook(project, session, threshold, data, audit)
+    if code is None:
+        return
+    message = f"上下文最近一次约 {data['percent']:.2f}%，已达项目阈值 {threshold}%。请在安全点保存进度。"
+    hint = ("仅在用户已明确授权本次自动换聊、尚有待办且可安全交接时，按 personal-workflow "
+            f"用 handoff.py reserve --at {threshold} --from-hook {code} 登记。"
+            "不主动采样，仅 create_once 可新建一次。提醒本身不授予权限。")
+    return {"systemMessage": message, "hookSpecificOutput": {
+        "hookEventName": "PostToolUse", "additionalContext": message + hint}}
 
 
 def first_notice(session, level):
@@ -87,16 +129,29 @@ def notice(event):
 
 
 def main():
-    if sys.argv[1:] == ["--print-config"]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--print-config", action="store_true")
+    parser.add_argument("--project", type=Path, help="enable scoped event handoff for this root")
+    parser.add_argument("--at", type=int, metavar="PERCENT")
+    parser.add_argument("--audit", action="store_true", help="keep one local health row per thread")
+    args = parser.parse_args()
+    if args.project is None and (args.at is not None or args.audit):
+        parser.error("--at and --audit require --project")
+    if args.at is not None and not 1 <= args.at <= 100:
+        parser.error("expected --at 1..100")
+    threshold = args.at or 80
+    if args.print_config:
         try:
-            print(json.dumps(config(), indent=2))
-        except ValueError as exc:
+            print(json.dumps(config(args.project, threshold, args.audit), indent=2))
+        except (OSError, ValueError) as exc:
             sys.exit(str(exc))
-    elif not sys.argv[1:]:
+    else:
         try:
             # Isolated Python (-I) omits the script directory.
-            sys.path.insert(0, str(Path(__file__).resolve().parent))
-            result = notice(json.load(sys.stdin.buffer))
+            sys.path.append(str(Path(__file__).resolve().parent))
+            event = json.load(sys.stdin.buffer)
+            result = (project_notice(event, args.project, threshold, args.audit)
+                      if args.project is not None else notice(event))
             if result:
                 print(json.dumps(result))
         except Exception:
