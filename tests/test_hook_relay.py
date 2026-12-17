@@ -11,8 +11,12 @@ import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
+
+if __package__:
+    from .fixture_paths import shell_workspace
+else:
+    from fixture_paths import shell_workspace
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts"
 HOOK, RELAY = SCRIPTS / "context_hook.py", SCRIPTS / "handoff.py"
@@ -22,7 +26,7 @@ B = "00000000-0000-7000-8000-000000000022"
 
 class EventRelayTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="hook project ", dir=SCRIPTS.parents[2])
+        temp = shell_workspace()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.project = self.root / "模拟 项目"

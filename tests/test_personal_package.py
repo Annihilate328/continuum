@@ -9,10 +9,14 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
 import uuid
 from zipfile import ZipFile
+
+if __package__:
+    from .fixture_paths import shell_workspace
+else:
+    from fixture_paths import shell_workspace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +32,7 @@ FILES = (
 
 class PersonalPackageTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = shell_workspace()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
         self.source = self.repo / "skills" / SKILL
@@ -111,6 +115,8 @@ class PersonalPackageTests(unittest.TestCase):
         self.assertEqual((booking["action"], booking["trigger"], booking["remaining"]),
                          ("create_once", "PostToolUse", 0))
         ticket = booking["ticket"]
+        self.assertEqual(run(relay, "pending"), dict(action="pending", stage="reserved",
+                                                     ticket_prefix=ticket[:8], expired=False))
         opts = ("--root", root, "--ticket", ticket, "--project-id", project)
         request = run(desktop, "request", *opts)
         self.assertNotIn(code, request["prompt"])
@@ -120,10 +126,12 @@ class PersonalPackageTests(unittest.TestCase):
         self.assertEqual(decision["hookSpecificOutput"]["decision"]["behavior"], "allow")
         self.assertIsNone(run(command=commands["PermissionRequest"], event=event))
         self.assertEqual(run(relay, "bind", "--ticket", ticket, "--target", dst)["action"], "bound")
+        self.assertEqual(run(relay, "pending")["stage"], "bound")
         accepted = run(relay, "accept", "--ticket", ticket, sid=dst)
         self.assertEqual((accepted["source"], accepted["target"], accepted["sha256"]),
                          (src, dst, booking["sha256"]))
         result = run(desktop, "receipt", *opts)
+        self.assertEqual(run(relay, "pending"), {"action": "clear"})
         self.assertEqual((result["decision"], result["action"], result["matches_template"]),
                          ("allowed", "accepted", True))
         self.assertFalse((root / ".codex").exists() or (root / "AGENTS.md").exists())

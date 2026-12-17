@@ -4,18 +4,21 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 import uuid
+
+if __package__:
+    from .fixture_paths import shell_workspace
+else:
+    from fixture_paths import shell_workspace
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/desktop.py"
 spec = importlib.util.spec_from_file_location("desktop", SCRIPT)
@@ -26,7 +29,7 @@ A, B, PROJECT = (str(uuid.uuid4()) for _ in range(3))
 
 class DesktopTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(prefix="desktop project ", dir=SCRIPT.parents[3])
+        tmp = shell_workspace()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve() / "模拟 项目"
         self.root.mkdir()
@@ -64,6 +67,15 @@ class DesktopTests(unittest.TestCase):
         res = subprocess.run(cmd, input=data, capture_output=True, cwd=cwd or self.root, timeout=10)
         self.assertEqual((res.returncode, res.stderr), (code, b""))
         return json.loads(res.stdout) if res.stdout else None
+
+    def test_shell_unsafe_windows_temp_has_an_ignored_fallback(self):
+        unsafe = self.root / "!sandbox"
+        unsafe.mkdir()
+        with patch("tempfile.gettempdir", return_value=str(unsafe)), shell_workspace() as folder:
+            expected = SCRIPT.parents[3] if os.name == "nt" else unsafe
+            self.assertEqual(Path(folder).parent, expected)
+            self.assertTrue(Path(folder).name.startswith(".workflow-test-"))
+        self.assertFalse(Path(folder).exists())
 
     def test_url_and_path_resolution_do_not_accept_a_parent_or_backend_id(self):
         url = urlsplit(desktop.workspace_url(self.root))

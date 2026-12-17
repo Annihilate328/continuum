@@ -21,6 +21,8 @@ if sys.flags.isolated:
     sys.path.append(str(Path(__file__).resolve().parent))
 from context_meter import sample
 
+ACCEPT_TTL = 30 * 60
+
 
 def thread_id(value):
     if not value or value != str(uuid.UUID(value)):
@@ -60,7 +62,7 @@ def fingerprint(root, name):
     return path.relative_to(root).as_posix(), hashlib.sha256(data).hexdigest()
 
 
-def ledger(root, create=False, timeout=3):
+def ledger_path(root, create=False):
     if (not root.is_dir() or root == Path(root.anchor)
             or any(part.rstrip(" .").lower() == ".private" for part in root.parts)):
         raise ValueError("invalid project root")
@@ -69,12 +71,49 @@ def ledger(root, create=False, timeout=3):
         path.mkdir(mode=0o700, exist_ok=True)
     db = path / "local.sqlite3"
     if (db.resolve() != db or path.is_symlink() or db.is_symlink()
+            or (path.exists() and not path.is_dir())
             or (db.exists() and (not db.is_file() or db.stat().st_nlink != 1))):
         raise ValueError("unexpected ledger path")
+    return db
+
+
+def ledger(root, create=False, timeout=3):
+    db = ledger_path(root, create)
     if not create and not db.is_file():
         raise ValueError("missing ledger")
     return sqlite3.connect(db.as_uri() + ("?mode=rwc" if create else "?mode=rw"),
                            uri=True, isolation_level=None, timeout=timeout)
+
+
+def pending(root):
+    """Inspect outstanding work without a session, sampling, or a write transaction."""
+    path = ledger_path(root)
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return {"action": "clear"}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.execute("BEGIN")
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "relay" not in tables:
+            # A monitored project may have received events but never reserved a ticket.
+            if "hook_signal" in tables:
+                return {"action": "clear"}
+            raise ValueError("unrecognized ledger")
+        rows = db.execute("""SELECT ticket, target, created FROM relay
+                             WHERE accepted IS NULL LIMIT 2""").fetchall()
+    if not rows:
+        return {"action": "clear"}
+    (ticket, target, created), = rows
+    now = time.time()
+    if (type(created) is not int or created <= 0 or created > now + 30
+            or not isinstance(ticket, str) or uuid.UUID(hex=ticket).hex != ticket):
+        raise ValueError("unexpected reservation")
+    if target is not None:
+        thread_id(target)
+    return {"action": "pending", "stage": "reserved" if target is None else "bound",
+            "ticket_prefix": ticket[:8], "expired": now - created > ACCEPT_TTL}
 
 
 def hook_digest(root, sid, code):
@@ -197,7 +236,7 @@ def update(root, sid, ticket, command, target=None):
                 raise ValueError("not the assigned recipient")
             if accepted:
                 return {"action": "already_accepted", "ticket": ticket}
-            if time.time() - row["created"] > 1800:
+            if time.time() - row["created"] > ACCEPT_TTL:
                 return {"action": "expired"}
             if fingerprint(root, row["checkpoint"])[1] != row["digest"]:
                 return {"action": "changed"}
@@ -213,7 +252,8 @@ def update(root, sid, ticket, command, target=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "reserve", "bind", "accept", "status"))
+    parser.add_argument("command", choices=("check", "reserve", "bind", "accept", "status", "pending"),
+                        help="pending inspects unresolved reservations locally without a chat or token check")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--at", type=int, default=80, metavar="PERCENT")
     parser.add_argument("--from-hook", metavar="CODE", help="reserve using a PostToolUse signal only")
@@ -225,8 +265,12 @@ def main():
     args = parser.parse_args()
     if not (1 <= args.at <= 100 and 1 <= args.limit <= 3 and 0 <= args.wait <= 120):
         parser.error("expected --at 1..100, --limit 1..3 and --wait 0..120")
-    sid = thread_id(os.environ.get("CODEX_THREAD_ID"))
     root = args.root.resolve(strict=True)
+    if args.command == "pending":
+        if args.from_hook is not None or args.ticket is not None or args.target is not None:
+            parser.error("pending only inspects the project, omit ticket, code and target")
+        return pending(root)
+    sid = thread_id(os.environ.get("CODEX_THREAD_ID"))
     if args.from_hook is not None:
         if args.command != "reserve" or root != Path.cwd().resolve():
             raise ValueError("run hook reservation from the approved project root")

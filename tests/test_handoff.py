@@ -47,6 +47,45 @@ class HandoffTests(unittest.TestCase):
         return handoff.reserve(self.root, sid, self.checkpoint.name, limit,
                                dict(reading(80), action="handoff"))
 
+    def test_pending_without_session_does_not_create_or_sample(self):
+        with patch.dict(os.environ, {}, clear=True), \
+                patch.object(sys, "argv", [str(SCRIPT), "pending", "--root", str(self.root)]):
+            self.assertEqual(handoff.main(), {"action": "clear"})
+        self.assertEqual(list(self.root.iterdir()), [self.checkpoint])
+        handoff.record_hook(self.root, A, 80, dict(reading(50), action="monitor"), audit=True)
+        self.assertEqual(handoff.pending(self.root), {"action": "clear"})
+
+    def test_pending_checks_reserved_bound_and_accepted_without_revealing_content(self):
+        ticket = self.reserve()["ticket"]
+        path = self.root / ".pw-handoff/local.sqlite3"
+        before = path.read_bytes()
+        expected = dict(action="pending", stage="reserved", ticket_prefix=ticket[:8], expired=False)
+        self.assertEqual(handoff.pending(self.root), expected)
+        self.assertEqual(path.read_bytes(), before)
+        handoff.update(self.root, A, ticket, "bind", B)
+        expected.update(stage="bound")
+        self.assertEqual(handoff.pending(self.root), expected)
+        handoff.update(self.root, B, ticket, "accept")
+        self.assertEqual(handoff.pending(self.root), {"action": "clear"})
+
+    def test_expired_inspection_never_releases_the_reservation(self):
+        ticket = self.reserve()["ticket"]
+        with patch.object(handoff.time, "time", return_value=time.time()+1900):
+            self.assertEqual(handoff.pending(self.root),
+                             dict(action="pending", stage="reserved", ticket_prefix=ticket[:8],
+                                  expired=True))
+        self.assertEqual(self.reserve(sid=C), {"action": "pending"})
+        self.assertEqual(handoff.update(self.root, A, ticket, "status")["action"], "reserved")
+
+    def test_unrecognized_ledger_is_not_treated_as_clear(self):
+        directory = self.root / ".pw-handoff"
+        directory.mkdir()
+        path = directory / "local.sqlite3"
+        path.write_bytes(b"")
+        with self.assertRaises(ValueError):
+            handoff.pending(self.root)
+        self.assertEqual(path.read_bytes(), b"")
+
     def test_threshold_uses_current_unrounded_reading(self):
         samples = [reading(79.99), reading(80), reading(80)]
         with patch.object(handoff, "sample", side_effect=samples) as sample:

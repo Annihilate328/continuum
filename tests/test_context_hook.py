@@ -7,8 +7,12 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import unittest
+
+if __package__:
+    from .fixture_paths import shell_workspace
+else:
+    from fixture_paths import shell_workspace
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/context_hook.py"
@@ -28,8 +32,7 @@ def sample(session, path):
 
 class HookTests(unittest.TestCase):
     def setUp(self):
-        # Windows app sandboxes may use a !sandbox temp path, unsafe in cmd.exe.
-        tmp = tempfile.TemporaryDirectory(prefix="hook test ", dir=SCRIPT.parents[3])
+        tmp = shell_workspace()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.script = self.root / SCRIPT.name

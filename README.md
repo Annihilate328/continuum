@@ -1,96 +1,99 @@
-# 个人 AI 工作流
+# Codex 项目工作流
 
-两个可以独立使用的中文 Codex Skill。仓库沿用原名，已有实验工作流的路径、用法和便携包保持不变。
+这里有两个可以独立使用的中文 Skill。一个负责把任务从需求推进到交付，另一个帮助你判断实验结果是否足以支持换版。两者可以共用一张任务单。
 
-| 你现在要做什么 | 入口 |
-|---|---|
-| 新开项目、推进任务或更换 Agent | [personal-workflow](skills/personal-workflow/SKILL.md) |
-| 选基线、设计实验、比较候选或验证复现 | [experiment-workflow](skills/experiment-workflow/SKILL.md) |
-
-## 在目标项目中使用
-
-把下方示例改成实际路径后贴到目标项目的聊天里。两个 Skill 都可按路径使用，无需全局安装。使用 ZIP 时先解压，再指向其中的 `SKILL.md`。把实际任务和限制补在提示词前后即可。
-
-**开始或继续工作**
-
-> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前任务。先看已有成果和本轮要求，能直接完成就直接交付。复杂工作按需调研和分工，先做最能改变结果的一步，再完成和验收。只维护一处当前状态，需要换会话时提前准备接手信息。
-
-### 让 Codex 桌面端在一个项目里自动交接
-
-**首次启用时**，在目标项目的新聊天中使用下面这段话。按需修改 Skill 路径和阈值。只在自己信任且能控制写入者的项目使用。
-
-> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 为当前本机桌面项目配置自动交接。先核实桌面项目 ID 和唯一根目录，只在这个项目设置。允许 PostToolUse 在工具返回后监测上下文，用量达到 80%、仍有待办且到了安全点时，每条任务链自动新建一次同项目独立聊天。允许用 PermissionRequest 仅审核匹配本次真实信号、来源、项目、票据和固定接手指令的建聊申请。其他请求保留原审批。按手册用 `desktop.py prepare --review-create` 生成预览，保留已有配置并说明需审核的具体命令。不要改个人配置、全局安装或代我授信。
-
-按[设置与验收步骤](skills/personal-workflow/references/codex.md)完成初次审核。若只需要提醒，直接说“仅提醒，不建聊”，无需开启条件审核。项目指令和 Hook 不随便携包自动安装。
-
-**日常使用时**，在已启用项目的新聊天里直接描述任务。收到信号后主 Agent 保存一处状态，通过桌面工具建聊并绑定，新聊天验票接手，原聊天回读结果。无需手动复制提示。用户临时要求本次不要换聊时遵从该要求。配置或审批条件不符时会停留在原来的审批流程。
-
-**监测边界**　Python 3.9+ 标准库读取本机当前会话最近一次用量，首个工具事件可能没有样本。无工具事件、没有运行中的 Agent 或宿主不提供桌面建聊工具时，无法靠 Hook 自行启动聊天。占用率是近似值。用量监测、条件放行、接手与完工分别验收，只有最后两项不能证明无人操作。
-
-**排查与停用**　桌面列表缺项先打开对应工作区并重新匹配，勿借用后台项目 ID。可用 [desktop.py](skills/personal-workflow/scripts/desktop.py) 的 `receipt` 查看决定和接手状态。停用时只撤回本项目新增的处理器及交接指令，保留用户设置与未决记录。[独立验收说明](tests/personal/desktop.md)区分真实桌面测试和可选的 App Server 自检。
-
-### 没有配置 Hook 时按阶段监测
-
-> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前项目并监控本会话上下文。在安全点检查实际用量，达到 80% 且还有工作时，允许在本机同一项目内自动新建一次独立聊天并传递必要任务。保存当前状态、交出写入权，核对新聊天的接手回执。无需我手工建聊或复制。不要重复外部操作，不要删除或归档原聊天。
-
-把这段授权和需要完成的任务一起给主 Agent。已启动的 Agent 用 [Codex 自动交接协议](skills/personal-workflow/references/codex.md)在关键节点采样，达到阈值时先提醒，再通过桌面工具创建和绑定新聊天。默认一条链最多换一次。继续交接只在用户明确指定次数、宿主工具允许时进行。授权限本次任务。
-
-- **使用条件**　Python 3.9+、可读的本机 Codex 当前会话记录、同项目可写目录，以及桌面建聊和回读工具。占用率取最近一次请求总量除以模型窗口，是近似值。无法采样时不猜测。
-- **本机记录**　登记回执保存在目标项目的 `.pw-handoff/local.sqlite3`，不含对话正文。请排除该目录，不把数据库提交或打包。只接收一次，文件变更、重复回执或超时均停止自动重试。记录不能代替文件锁。
-- **只要分级提醒**　用 `python -B skills/personal-workflow/scripts/context_hook.py --print-config` 生成提醒配置。它和项目换聊模式二选一。[Codex Hooks](https://learn.chatgpt.com/docs/hooks) 需要信任审核。阶段采样无此依赖。
-
-### 当前聊天变长，准备手动交出
-
-> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 在安全点准备换人。保存当前成果，更新现有记录，写明未完成动作、写入权、持续限制和证据位置。给我可直接贴到新聊天的接手提示词，交出后停止相关写入。
-
-### 接手已有项目
-
-> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 接手当前项目。先核对最新要求、进度记录、实际成果和在途任务。确认写入权后，简报核验依据并继续完成下一步。状态不明的外部动作不要重做。
-
-手动交接时应附上当前项目记录的位置或旧会话生成的提示词。新会话拿不到旧文件时，改用可移交的必要事实和正文。通用[交接步骤](skills/personal-workflow/references/handoff.md)也适用于没有桌面工具的环境。
-
-简单任务可只用对话。跨阶段协作可复用已有记录，或选用[项目主页](skills/personal-workflow/assets/PROJECT.md)和[任务单](skills/personal-workflow/assets/TASK.md)。[记忆管理](skills/personal-workflow/references/memory.md)区分长期偏好、项目状态、任务状态和原件，避免把某次特例当成长期要求。
-
-## 实验专项工作流
-
-[Skill 入口](skills/experiment-workflow/SKILL.md) · [工作流手册](skills/experiment-workflow/references/WORKFLOW.md) · [一页任务单](skills/experiment-workflow/assets/TASK.md) · [模拟场景](tests/cases/requests.md)
-
-### 实验启动提示词
-
-> 请按 `E:/experiment-workflow/skills/experiment-workflow/SKILL.md` 处理当前项目。先读现有需求、代码和最近结果，复用已有记录。用一张任务单写明待决问题、主指标、必过条件及来源、对照和停止条件。没有基线就先跑通最简对照。先做授权范围内最能改变决定的低成本验证，核对改动是否实际生效，再给出保留版本、证据入口、结论边界和下一步。未授权的付费、外发和清理先不执行。
-
-如果只需判断，直接在对话里填任务单。多轮协作时再用[项目主页](skills/experiment-workflow/assets/PROJECT.md)维护共用约定和当前状态。发布或验收时用[交付单](skills/experiment-workflow/assets/DELIVERY.md)区分实测、发送、接收、回读与复现。
-
-### 选对第一步
-
-| 眼下的难题 | 先判断什么 | 可能的决定 |
+| 你现在要做什么 | 从哪里开始 | 最后应拿到什么 |
 |---|---|---|
-| 竞赛云机快到期，结果还差一轮 | 查原作业，扣除回收、释放和风险余量后还能否补齐 | 最迟启动点已过就保全已有结果，保留已验收版 |
-| 科研候选在验证集上更好 | 独立样本是否跨集合，验证集是否参与调参 | 只报告探索结果，冻结方案后用独立数据复核 |
-| 局部更快，端到端更慢 | 真实请求是否命中，正式结果是否触发预先约定的否决条件 | 关闭这版候选，保留诊断发现，写明重开依据 |
+| 写方案、调研、学习、开发或整理资料 | [personal-workflow](skills/personal-workflow/SKILL.md) | 可直接使用的成果、核验依据和剩余限制 |
+| 做竞赛、科研或工程优化 | [experiment-workflow](skills/experiment-workflow/SKILL.md) | 采用、补证、研究、回退或关闭的决定与理由 |
+| 接手旧项目或切换 Agent | [交接与协作](skills/personal-workflow/references/handoff.md) | 已核对的进度、明确的写入权和下一项实际成果 |
+| 让 Codex 桌面端在上下文变长时接力 | [项目级自动交接](skills/personal-workflow/references/codex.md) | 同一项目的新聊天、接收回执和独立验收结果 |
 
-### 实验记录工具
+## 第一次使用
 
-模板可以手填。需要自动创建记录或校验制品时，在仓库根目录使用 Python 3.9 及以上版本，只需标准库。将 `../my-project` 换成已有项目目录。
+把仓库克隆或解压到本机。**不用全局安装，也不用先启用 Hook。** 在本仓库根目录运行下方命令，复制输出到要处理的项目聊天里，在末尾加上任务和限制。
 
 ```sh
-python -B skills/experiment-workflow/scripts/workflow.py task ../my-project T01 "是否值得替换当前方案"
+python -B tools/start.py
 ```
 
-这条命令只创建 `records/T01.md`，已有同名文件会保留。其他命令见[手册第八节](skills/experiment-workflow/references/WORKFLOW.md)。
+[启动工具](tools/start.py) 会填入这台机器上的 Skill 绝对路径。它只打印提示词，不写项目文件、不联网、不启动聊天。其他入口按需选一个。
 
-## 维护与打包
+| 命令 | 什么时候用 |
+|---|---|
+| `python -B tools/start.py` | 新任务或继续当前工作 |
+| `python -B tools/start.py resume` | 换人或断线后接手。附上现有记录的位置 |
+| `python -B tools/start.py experiment` | 比较候选方案、选择基线、判断能否交付 |
+| `python -B tools/start.py desktop` | 仅在准备授权某个可信项目自动换聊时使用，发送前先读下方条件 |
 
-在仓库根目录使用 Python 3.9+ 标准库。以下命令分别运行自动化测试、生成个人包和实验包。
+没有 Python 也可以直接告诉 Agent 读取对应的 `SKILL.md`。在下面的示例里把路径换成你自己的，按需修改任务。
+
+> 请按 `<仓库目录>/skills/personal-workflow/SKILL.md` 处理本项目。核对上周报名表的最新修订，写一份给现场负责人的物料清单。说明人数怎么算、还差什么。只交草稿，不下单、不外发。
+
+**使用便携包时**，先解压整个 ZIP，直接指向其中的 `personal-workflow/SKILL.md` 或 `experiment-workflow/SKILL.md`。脚本和参考文件需保留相对位置。仓库里的启动工具不需要随包分发。
+
+## 用最少的记录推进工作
+
+- **当天能完成**　简单问题直接回答。需要比较或跟踪时复用已有 Issue，或选[通用任务单](skills/personal-workflow/assets/TASK.md)。
+- **要跨会话**　在[项目主页](skills/personal-workflow/assets/PROJECT.md)或已有记录中原地更新当前版本、证据、在途动作、写入权和下一步。日志、原件只留定位信息。参见[项目记忆](skills/personal-workflow/references/memory.md)。
+- **要交付**　从收件人的使用方式检查实际成果。区分已生成、已发送、已收到和已复现。参见[验收与复盘](skills/personal-workflow/references/delivery.md)。
+
+### 实验中，什么证据能改变决定
+
+以下数字来自仓库中的[模拟任务](tests/cases/requests.md)。具体门槛应由每个项目的验收要求决定。
+
+| 情况 | 先核实 | 对应决定 |
+|---|---|---|
+| [预处理从 10 ms 降到 6 ms](tests/cases/service.csv) | 整机吞吐从 1,000 降至 940 请求/秒，低于 980 下限 | 保留 r2。已有硬约束失败，停止无助于改变决定的补测 |
+| [云机临近到期还差一轮](tests/cases/lease.csv) | 查旧作业和结果，倒扣回收、核验与资源释放时间 | 续跑最迟 13:15。13:16 仍不清楚旧作业状态时，不重复启动 |
+| [候选在验证集领先](tests/cases/holdout.csv) | 数据是否独立，调参期间是否接触评测信息 | 先限定为探索结果，冻结方案后再用独立数据验证 |
+
+可在对话中直接填写[实验任务单](skills/experiment-workflow/assets/TASK.md)。若要保存在磁盘，在仓库根目录执行下方命令，将 `../my-project` 换成已存在的项目目录。已有同名记录不会被覆盖。
+
+```sh
+python -B skills/experiment-workflow/scripts/workflow.py task ../my-project T01 "候选版本能否替换当前基线"
+```
+
+[实验手册](skills/experiment-workflow/references/WORKFLOW.md) · [项目主页](skills/experiment-workflow/assets/PROJECT.md) · [交付单](skills/experiment-workflow/assets/DELIVERY.md) · [模拟任务复核依据](tests/cases/expected.md)
+
+## Codex 桌面自动交接
+
+普通任务和手动换人都可跳过这一节。自动接力需要本机桌面工具、Python 3.9+、当前会话的本地用量记录、可写项目目录，以及用户对指定项目的明确授权。
+
+1. **核对项目。** 在要启用的项目里发送 `tools/start.py desktop` 输出的授权提示。按[设置手册](skills/personal-workflow/references/codex.md)确认桌面项目和唯一根目录。若列表缺项，先打开本机工作区再查，不借用 App Server 的项目 ID。
+2. **审核范围。** 核对项目配置差异和命令。PostToolUse 在受支持的工具返回后采样。可选的 PermissionRequest 仅处理匹配真实信号、来源、项目、票据、记录摘要和固定指令的建聊申请。其他操作仍由原审批流程处理。只需要提醒时请直接说“仅提醒，不建聊”，不要发送自动建聊授权。
+3. **正常工作。** 在已启用项目的新聊天中直接布置任务。默认达到 80%、仍有待办且能安全暂停时，原 Agent 保存进度并停止相关写入。接手者验票、核实原件后继续。原聊天等候回执并检查实际成果。条件审核下每条任务链最多换一次。
+4. **排查或停用。** 创建结果不明时先查已有聊天和回执。停用只撤回本项目新增的处理器和交接指令。保留用户已有设置和未决记录。
+
+**本机验证范围**　Windows 桌面端已用 3% 测试阈值和普通任务跑通一次无人接力。80% 边界在解压包内用模拟事件验证。没有运行中的 Agent、工具事件或有效样本时不保证触发。只看到新聊天或接手成功，无法证明没有人工审批。复测见[桌面验收步骤](tests/personal/desktop.md)。
+
+### 接力停住了怎么办
+
+在目标项目根目录执行下方命令，将脚本路径换为实际位置。只读检查不要求知道完整票据，不采样、不写入，也不会重试建聊。
+
+```sh
+python -I -B -S "<仓库目录>/skills/personal-workflow/scripts/handoff.py" pending
+```
+
+| 返回结果 | 下一步 |
+|---|---|
+| `clear` | 没有未接收的票据。仍需确认已接手者和后台作业是否在写入 |
+| `reserved` | 按票据前缀核对已有聊天，确认创建结果后再决定能否补绑 |
+| `bound` | 已绑定目标，检查接手者的验票结果 |
+| `expired=true` 或 `blocked` | 暂停重试，保留现场，核实双方状态。不要删库解锁 |
+
+**团队共用时**，只共享规则、模板、必要的任务状态和可复核的成果。每台机器单独确认路径和信任范围。不要提交 `.pw-handoff/`、本机 Hook 命令、聊天记录、凭据或个人绝对路径。不要覆盖团队已有的 `AGENTS.md` 和项目配置。
+
+## 验证和打包
+
+仓库工具只依赖 Python 3.9+ 标准库。在仓库根目录运行。单元测试使用本地模拟数据，不会新建真实聊天或授予信任。
 
 ```sh
 python -B -m unittest discover -s tests
 python -B tools/package.py personal-workflow
-python -B tools/package.py
+python -B tools/package.py experiment-workflow
 ```
 
-生成的 `dist/personal-workflow.zip` 和 `dist/experiment-workflow.zip` 各含对应技能的运行文件。打包工具输出字节数和 SHA-256，排除测试数据与项目记录。新增运行必需的文件时同步检查打包清单。
+输出为 `dist/personal-workflow.zip` 和 `dist/experiment-workflow.zip`。打包器只收录清单中的运行文件，核对内容并打印 SHA-256。便携包按需本地生成，仓库不跟踪 `dist/`。
 
-**通用性和 Agent 交接复测**　按[请求与模拟材料](tests/personal/requests.md)安排独立会话，再对照[行为复核要点](tests/personal/expected.md)检查实际结果。另有[桌面自动换聊实测方法](tests/personal/desktop.md)。自动化测试覆盖采样、提示、票据、并发、输入准备和打包，无法代替独立会话。
-
-行为复测时，给新的会话提供 Skill 路径、[一个模拟请求](tests/cases/requests.md)和对应 CSV，保留[判断依据](tests/cases/expected.md)用于事后复核。解压后可用 `python -B tests/test_workflow.py <解压后的技能目录>` 对便携版单独跑命令行测试。
+修改工作流时，先给执行者[独立测试任务](tests/personal/requests.md)，复核时再看[判断依据](tests/personal/expected.md)。改动交接机制后，还要区分离线模拟、App Server 自检和桌面实测。真实建聊会使用模型额度，只在获准的模拟项目中运行。
