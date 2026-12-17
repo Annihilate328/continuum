@@ -87,6 +87,15 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.host.act(A, "reserve", uuid.uuid4().hex)
 
+    def test_model_routing_notice_is_diagnostic_only(self):
+        self.initial()
+        source, target = uuid.uuid4().hex, uuid.uuid4().hex
+        event = dict(method="model/rerouted", params=dict(threadId=A, fromModel=source, toModel=target))
+        self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(event) + "\n"))
+        self.host.step()
+        self.assertEqual(self.host.routing, {A: [(source, target)]})
+        self.assertFalse(self.host.codes)
+
     def test_unresolved_handoff_prevents_a_live_attempt(self):
         self.reserve()
         self.host.send = Mock()

@@ -89,6 +89,7 @@ class HookCheck:
         self.seen, self.codes, self.done, self.timings = {}, {}, {}, []
         self.usage = set()
         self.hook_counts = {}
+        self.routing = {}
         self.source = self.target = self.record = self.result = None
         self.reservation = None
         self.attempted = self.accepted = False
@@ -133,6 +134,8 @@ class HookCheck:
                 self.usage.add((used, window))
         elif method == "hook/completed" and sid in self.seen:
             self.observe(sid, params["run"])
+        elif method == "model/rerouted" and sid in self.seen:
+            self.routing.setdefault(sid, []).append((params.get("fromModel"), params.get("toModel")))
         elif method == "turn/completed" and sid in self.seen:
             self.done[sid] = params["turn"]["status"]
             log("turn", thread=sid, status=self.done[sid], hooks=self.hook_counts.get(sid, 0),
@@ -303,7 +306,11 @@ class HookCheck:
         for sid in (self.source, self.target):
             thread = self.rpc("thread/read", threadId=sid, includeTurns=False)["thread"]
             require(thread["projectId"] == self.project and Path(thread["cwd"]) == self.root
-                    and not thread["forkedFromId"] and self.done[sid] == "completed", "wrong thread")
+                    and not thread["forkedFromId"] and not thread.get("parentThreadId")
+                    and thread.get("sessionId", sid) == sid
+                    and self.done[sid] == "completed", "wrong thread")
+            log("host_metadata", thread=sid, model=thread.get("model"), effort=thread.get("reasoningEffort"),
+                session=thread.get("sessionId"), reroutes=self.routing.get(sid, []))
         record = self.reservation
         self.verify_result()
         with closing(handoff.ledger(self.root)) as conn:

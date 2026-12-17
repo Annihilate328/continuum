@@ -26,9 +26,10 @@ FILES = (
     "SKILL.md", "agents/openai.yaml",
     "assets/PROJECT.md", "assets/TASK.md", "assets/DELIVERY.md",
     "references/planning.md", "references/memory.md", "references/experiments.md",
-    "references/handoff.md", "references/dispatch.md", "references/delivery.md", "references/codex.md",
+    "references/handoff.md", "references/dispatch.md", "references/coordination.md",
+    "references/delivery.md", "references/codex.md",
     "scripts/workflow.py", "scripts/context_meter.py", "scripts/context_hook.py",
-    "scripts/handoff.py", "scripts/dispatch.py", "scripts/desktop.py",
+    "scripts/handoff.py", "scripts/dispatch.py", "scripts/feedback.py", "scripts/desktop.py",
 )
 
 
@@ -169,8 +170,23 @@ class PackageTests(unittest.TestCase):
         change(src, op="plan", id=task_id, goal=uuid.uuid4().hex, inputs=uuid.uuid4().hex,
                check=uuid.uuid4().hex, limits=uuid.uuid4().hex, needs=[], writes=[], limit=1)
         change(src, op="ask", id=task_id, scope="local", question=uuid.uuid4().hex)
+        child, worker, thread = (str(uuid.uuid4()) for _ in range(3))
+        change(src, op="plan", id=child, goal=uuid.uuid4().hex, inputs=uuid.uuid4().hex,
+               check=uuid.uuid4().hex, limits=uuid.uuid4().hex, needs=[], writes=[], limit=1)
+        offer = change(src, op="launch", id=child, channel="native")
+        identity = dict(id=child, token=offer["token"], worker=worker)
+        change(src, op="bind", **identity)
+        change(src, op="ack", **identity, proof=uuid.uuid4().hex)
+        change(src, op="link", **identity, thread=thread, proof=uuid.uuid4().hex)
         frozen = change(src, op="freeze", target="ticket", proof=uuid.uuid4().hex)
         self.assertTrue(frozen["frozen"])
+        def post(**event):
+            view = run(coordinator, record, "--worker", child, sid=thread)
+            event.update({key: view[key] for key in ("id", "seq", "token", "epoch")})
+            return run(coordinator, record, "--post", event=event, sid=thread)["digest"]
+        pending = post(op="query", problem=uuid.uuid4().hex, tried=uuid.uuid4().hex,
+                       proposal=uuid.uuid4().hex, proof=uuid.uuid4().hex)
+        self.assertEqual(frozen["sha256"], hashlib.sha256(doc.read_bytes()).hexdigest())
         setup = run(desktop, "prepare", "--root", root, "--review-create", event=listing)
         self.assertIn(str(base / SKILL / "SKILL.md"), setup["instructions"])
         commands = {k: v[0]["hooks"][0]["command"] for k, v in setup["hooks"].items()}
@@ -222,6 +238,19 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(accepted["sha256"], frozen["sha256"])
         successor = change(dst, op="take", ticket=ticket, proof=uuid.uuid4().hex)
         self.assertEqual((successor["waiting"], successor["ready"]), ([task_id], []))
+        self.assertEqual(successor["recheck"], [child])
+        self.assertEqual(run(coordinator, record, "--brief", sid=dst)["inbox"], {child: pending})
+        change(dst, op="collect", id=child, digest=pending)
+        job = run(coordinator, record, "--job", child, sid=dst)["board"]["jobs"][child]
+        change(dst, op="guide", id=child, question_id=job["query"]["question_id"],
+               proof=uuid.uuid4().hex, reason=uuid.uuid4().hex)
+        resumed = run(coordinator, record, "--worker", child, sid=thread)
+        self.assertEqual((resumed["owner"], resumed["epoch"], resumed["token"]), (dst, 1, offer["token"]))
+        result = post(op="submit", reply_to=resumed["guidance"]["reply_id"], result=uuid.uuid4().hex,
+                      proof=uuid.uuid4().hex, stopped=uuid.uuid4().hex, confirmed=True)
+        change(dst, op="collect", id=child, digest=result)
+        settled = change(dst, op="accept", id=child, proof=uuid.uuid4().hex, reason=uuid.uuid4().hex)
+        self.assertEqual((settled["waiting"], settled["live"]), ([task_id], []))
         self.assertEqual(run(coordinator, record, sid=dst)["board"]["owner"], dst)
         self.assertEqual(list(root.glob("records/*.md")), [doc])
         self.assertFalse((root / "PROJECT.md").exists())

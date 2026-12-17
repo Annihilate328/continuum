@@ -30,7 +30,7 @@ def task(**overrides):
     return event
 
 
-class DispatchTests(unittest.TestCase):
+class DispatchCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -74,6 +74,8 @@ class DispatchTests(unittest.TestCase):
         with patch.dict(sys.modules, dispatch=dispatch):
             return handoff.reserve(self.root, self.sid, self.name, 1, {"action": "handoff"})
 
+
+class DispatchTests(DispatchCase):
     def test_owner_reviews_before_unblocking_dependencies(self):
         first = self.plan()
         second = self.plan(needs=[first])
