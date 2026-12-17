@@ -1,4 +1,4 @@
 interface:
   display_name: "Continuum"
-  short_description: "从需求推进到验收，按需复核实验结果、选择版本并跨会话接手"
-  default_prompt: "请用 $continuum 核对已有成果和本轮目标，推进到可验证的结果。若涉及实验，说明对照和取舍依据。交接时只更新一处当前状态。"
+  short_description: "说出你想要的结果，Agent 会结合项目进度自主推进并核验交付物"
+  default_prompt: "请用 $continuum 结合项目现状推进我的任务，核验后交付。"
