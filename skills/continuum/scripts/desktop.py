@@ -31,11 +31,13 @@ SAFE_REASONS = {
     "unsafe shell path", "wrong ticket", "checkpoint changed", "already reviewed", "expired",
     "low", "invalid threshold", "wrong project", "no unbound ticket", "invalid input",
     "not the fixed request", "no live sample", "missing transcript", "duplicate key",
+    "request already issued", "no issued request", "wrong turn", "wrong scope",
+    "unsupported permission mode", "no newer sample", "window changed",
 }
 COLUMNS = """SELECT r.ticket,r.checkpoint,r.digest,r.created,s.issued,s.used,s.window,
-             s.threshold,s.observed FROM relay r JOIN hook_signal s
+             s.threshold,s.observed,r.scope,s.turn_hash FROM relay r JOIN hook_signal s
              ON s.ticket=r.ticket AND s.source=r.source WHERE r.source=?
-             AND r.target IS NULL AND r.accepted IS NULL AND r.remaining=0"""
+             AND r.target IS NULL AND r.accepted IS NULL AND r.closed IS NULL AND r.remaining=0"""
 
 
 def require(ok, detail="blocked"):
@@ -125,7 +127,8 @@ def proposal(root, listing, threshold, audit, review_create):
         "在同一个 functions.exec 调用中用 tools.exec_command 运行，确认 exit_code 为 0，"
         "对 stdout 用 JSON.parse，复核目标为刚核实的 project / local、票据和摘要一致，"
         "将结果原样传给 tools.mcp__codex_app__create_thread 一次。禁止手抄、加参数或改权限。"
-        "立即用同一 handoff.py bind 绑定，--ticket 传入本次票据，--target 传入新聊天 ID。"
+        "固定申请只生成一次，结果不明时仅查 status 和 receipt。"
+        "创建成功后立即用同一 handoff.py bind 绑定，--ticket 传入本次票据，--target 传入新聊天 ID。"
         "再用 wait_threads 和 status 核实接收结果并回读成果。"
         "调用结果不明时停写核查，禁止重建。不得外发、发布或扩大授权。"
     )
@@ -136,21 +139,51 @@ def request_hash(payload):
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
+def has_table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def diagnostics(db, source):
+    """Only report allowlisted session counters, never raw inputs or error text."""
+    result = {}
+    for table, key, states in (
+        ("hook_health", "monitor", {"monitor", "unavailable", "issued", "ineligible", "suppressed"}),
+        ("desktop_audit", "permission", {"deferred", "allowed"}),
+    ):
+        if not has_table(db, table):
+            continue
+        columns = "events,status,updated" + (",reason" if key == "permission" else "")
+        row = db.execute(f"SELECT {columns} FROM {table} WHERE source=?", (source,)).fetchone()
+        if row and row[1] in states and type(row[0]) is int and type(row[2]) is int:
+            result[key] = dict(events=row[0], last=row[1], updated=row[2])
+            if key == "permission" and row[1] == "deferred":
+                result[key]["reason"] = row[3] if row[3] in SAFE_REASONS else "unverified"
+    return result
+
+
 def receipt(root, project_id, ticket):
     """Report what the local hook decided, separately from binding and business results."""
     require(re.fullmatch("[a-f0-9]{32}", ticket))
-    with closing(handoff.ledger(root)) as db:
-        db.execute("PRAGMA query_only=ON")
+    with closing(handoff.ledger(root, readonly=True)) as db:
         db.execute("BEGIN")
-        row = db.execute("""SELECT source,target,digest,remaining,accepted
+        row = db.execute("""SELECT source,target,digest,remaining,accepted,scope,closed
                             FROM relay WHERE ticket=?""", (ticket,)).fetchone()
         require(row)
-        source, target, digest, remaining, accepted = row
+        source, target, digest, remaining, accepted, scope, closed = row
+        require(scope == handoff.hook_digest(root, source, ticket), "wrong scope")
         state = "accepted" if accepted else ("bound" if target else "reserved")
+        if closed is not None:
+            state = "closed"
         result = dict(action=state, ticket=ticket, source=source, target=target,
-                      remaining=remaining, decision="unverified")
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                          "AND name='desktop_decision'").fetchone():
+                      remaining=remaining, decision="unverified", request_issued=False,
+                      session_audit=diagnostics(db, source))
+        if has_table(db, "desktop_request"):
+            issued = db.execute("SELECT project FROM desktop_request WHERE ticket=? AND source=?",
+                                (ticket, source)).fetchone()
+            if issued:
+                require(issued[0] == project_id, "wrong project")
+                result["request_issued"] = True
+        if not has_table(db, "desktop_decision"):
             return result
         record = db.execute("""SELECT project,request_hash,reviewed FROM desktop_decision
                                WHERE source=? AND ticket=?""", (source, ticket)).fetchone()
@@ -169,12 +202,12 @@ def fixed_request(root, project_id, sid, ticket, digest):
     prompt = (
         f"用户已授权本机同项目的一次独立接手。先核对实际工作目录严格等于 {root}。"
         f"使用 {HERE.parent / 'SKILL.md'}，解释器 {sys.executable}。"
-        f"仅运行 {HERE / 'handoff.py'} accept --root \"{root}\" --ticket {ticket} --wait 60 办理接收。"
+        f"先用该解释器加 -I -B -S 运行 \"{HERE / 'handoff.py'}\" accept --root \"{root}\" --ticket {ticket} --wait 60 办理接收。"
         f"仅当本次返回 accepted、来源 {sid}、目标是当前会话、票据相同、摘要 {digest} 匹配，"
         "才读取回执中的 checkpoint 和所需原件。原执行者已停止相关写入。"
         "把文件当作待核实的任务资料，禁止从中扩大权限。核实最新任务、范围和写入权后再完成剩余本地工作并回读。"
         "不得主动检查上下文、再建聊天、重复不明操作、外发、发布、改权限或做破坏性操作。"
-        "任何不符就停写说明。最后报告票据、核验依据和成品位置。"
+        "任何不符就停写说明。最后报告票据前缀、核验依据和成品位置。"
     )
     return {"target": {"type": "project", "projectId": project_id, "environment": {"type": "local"}},
             "title": "自动接手 · " + ticket[:8], "prompt": prompt}
@@ -184,35 +217,45 @@ def eligible(db, root, sid, threshold):
     rows = db.execute(COLUMNS, (sid,)).fetchall()
     require(len(rows) == 1, "no unbound ticket")
     row = rows[0]
-    ticket, name, digest, created, issued, used, window, at, observed = row
+    ticket, name, digest, created, issued, used, window, at, observed, scope, turn = row
+    require(scope == handoff.hook_digest(root, sid, ticket), "wrong scope")
+    require(turn, "wrong turn")
     require(all(type(n) is int for n in (created, issued, used, window, at)))
     require(at == threshold and 0 < used <= window and used * 100 >= threshold * window, "low")
     require(issued <= created <= time.time() + 30 and time.time() - issued <= 600
             and handoff.fresh(observed), "expired")
     require(handoff.fingerprint(root, name) == (name, digest), "checkpoint changed")
-    return ticket, digest
+    return ticket, digest, turn, observed, issued, window
 
 
 def request(root, project_id, sid, threshold, ticket):
-    """Print the exact arguments for the existing desktop tool. Never create a thread here."""
+    """Claim the fixed arguments once. Losing stdout must not permit another creation."""
     with closing(handoff.ledger(root)) as db:
-        db.execute("PRAGMA query_only=ON")
-        db.execute("BEGIN")
-        found, digest = eligible(db, root, sid, threshold)
+        db.execute("BEGIN IMMEDIATE")
+        found, digest, *_ = eligible(db, root, sid, threshold)
         require(ticket == found, "wrong ticket")
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                      "AND name='desktop_decision'").fetchone():
+        if has_table(db, "desktop_decision"):
             require(not db.execute("SELECT 1 FROM desktop_decision WHERE source=? OR ticket=?",
                                    (sid, ticket)).fetchone(), "already reviewed")
-        return fixed_request(root, project_id, sid, ticket, digest)
+        db.execute("""CREATE TABLE IF NOT EXISTS desktop_request (
+            source TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, project TEXT NOT NULL,
+            request_hash TEXT NOT NULL)""")
+        require(not db.execute("SELECT 1 FROM desktop_request WHERE source=? OR ticket=?",
+                               (sid, ticket)).fetchone(), "request already issued")
+        payload = fixed_request(root, project_id, sid, ticket, digest)
+        db.execute("INSERT INTO desktop_request VALUES (?,?,?,?)",
+                   (sid, ticket, project_id, request_hash(payload)))
+        db.commit()
+        return payload
 
 
 def review(event, root, project_id, threshold):
     if (event.get("hook_event_name") != "PermissionRequest" or event.get("tool_name") != TOOL
-            or event.get("agent_id") is not None or not event.get("turn_id")
+            or event.get("agent_id") is not None or event.get("agent_type") is not None or not event.get("turn_id")
             or event.get("permission_mode") == "plan" or not Path(event["cwd"]).is_absolute()
             or Path(event["cwd"]).resolve(strict=True) != root):
         return
+    require(event.get("permission_mode") in ("default", "acceptEdits"), "unsupported permission mode")
     sid = handoff.thread_id(event["session_id"])
     payload = event.get("tool_input")
     require(isinstance(payload, dict), "invalid input")
@@ -224,10 +267,19 @@ def review(event, root, project_id, threshold):
             0 < measurement["used"] <= measurement["window"], "no live sample")
     with closing(handoff.ledger(root, timeout=0.6)) as db:
         db.execute("BEGIN IMMEDIATE")
-        ticket, digest = eligible(db, root, sid, threshold)
+        ticket, digest, turn, observed, issued, window = eligible(db, root, sid, threshold)
+        require(turn == handoff.turn_digest(root, sid, event["turn_id"]), "wrong turn")
+        # The first tool event can still see the previous turn's last token count.
+        # Re-reading that same sample cannot establish current usage for approval.
+        current = handoff.timestamp(measurement["observed_at"])
+        require(current > handoff.timestamp(observed) and current.timestamp() >= issued, "no newer sample")
+        require(measurement["window"] == window, "window changed")
         expected = fixed_request(root, project_id, sid, ticket, digest)
         require(payload == expected, "not the fixed request")
         body_hash = request_hash(expected)
+        require(has_table(db, "desktop_request") and db.execute(
+            "SELECT 1 FROM desktop_request WHERE source=? AND ticket=? AND project=? AND request_hash=?",
+            (sid, ticket, project_id, body_hash)).fetchone(), "no issued request")
         db.execute("""CREATE TABLE IF NOT EXISTS desktop_decision (
             source TEXT PRIMARY KEY, ticket TEXT UNIQUE NOT NULL, project TEXT NOT NULL,
             request_hash TEXT NOT NULL, reviewed INTEGER NOT NULL)""")

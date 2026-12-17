@@ -21,7 +21,8 @@ import handoff
 
 SENDER_PROTOCOL = """只执行本机交接协议验证。仅调用 handoff_check，每次调用一个动作。
 先调用 checkpoint，value 为空串。只接受宿主当次 PostToolUse 附加上下文的 --from-hook 交接码。
-无信号就停止。收到信号后调用 reserve，value 仅传当次交接码。禁止显示或转发交接码。
+首次无信号时调用一次 readback，value 为空串，核对刚保存的检查点。仍无信号就停止。
+收到信号后调用 reserve，value 仅传当次交接码。禁止显示或转发交接码。
 仅在 create_once 且 trigger 为 PostToolUse 时依次调用 create_next、receipt、result，value 都为空串。
 禁止主动采样、手动调用 Hook、其他工具和额外操作。任何错误立即停止，不得重试。"""
 RECEIVER_PROTOCOL = """只执行本机交接协议验证。仅调用 handoff_check。先调用 accept，value 取随附的 ticket。
@@ -45,6 +46,8 @@ def check_hook(entry, root, command):
     require(not entry["errors"] and len(active) == 1, "expected one enabled hook")
     hook = active[0]
     require(hook["eventName"] == "postToolUse" and hook["source"] == "project"
+            and hook.get("handlerType") == "command" and not hook.get("async", False)
+            and hook.get("timeoutSec") == 5 and hook.get("matcher") in (None, "", "*")
             and Path(hook["sourcePath"]) == root / ".codex/hooks.json"
             and hook["command"] == command and hook["trustStatus"] == "trusted",
             "verify the project, interpreter, script, --at, --audit and /hooks trust")
@@ -69,7 +72,7 @@ def find_project(rpc, root):
 
 def tool_spec(recipient):
     actions = (["accept", "confirm"] if recipient
-               else ["checkpoint", "reserve", "create_next", "receipt", "result"])
+                 else ["checkpoint", "readback", "reserve", "create_next", "receipt", "result"])
     return dict(type="function", name="handoff_check",
                 description="Verify local handoff state. Supply only the requested protocol value.",
                 inputSchema=dict(type="object", properties={
@@ -84,6 +87,8 @@ class HookCheck:
         self.command, self.at = command, threshold
         self.seq, self.responses = 0, {}
         self.seen, self.codes, self.done, self.timings = {}, {}, {}, []
+        self.usage = set()
+        self.hook_counts = {}
         self.source = self.target = self.record = self.result = None
         self.reservation = None
         self.attempted = self.accepted = False
@@ -120,25 +125,34 @@ class HookCheck:
             if params.get("supportedResultFormat") == "contentItems":
                 result = dict(success=True, contentItems=[dict(type="inputText", text=json.dumps(answer))])
             self.send(dict(id=msg["id"], result=result))
+        elif method == "thread/tokenUsage/updated" and sid == self.source and sid in self.seen:
+            # Independent host telemetry for this test only. It never authorizes a reservation.
+            usage = params["tokenUsage"]
+            used, window = usage["last"]["totalTokens"], usage.get("modelContextWindow")
+            if type(used) is int and type(window) is int and 0 <= used <= window and window > 0:
+                self.usage.add((used, window))
         elif method == "hook/completed" and sid in self.seen:
             self.observe(sid, params["run"])
         elif method == "turn/completed" and sid in self.seen:
             self.done[sid] = params["turn"]["status"]
-            log("turn", thread=sid, status=self.done[sid])
+            log("turn", thread=sid, status=self.done[sid], hooks=self.hook_counts.get(sid, 0),
+                signals=int(sid in self.codes), audit=handoff.health(self.root, sid))
         elif method == "item/completed" and sid in self.seen:
             item = params["item"]
             require(item["type"] not in ("commandExecution", "fileChange", "mcpToolCall", "webSearch",
                                          "collabAgentToolCall"), "unexpected tool outside the protocol")
 
     def observe(self, sid, run):
-        require(run["eventName"] == "postToolUse" and run["status"] == "completed", "hook failed")
+        require(run["eventName"] == "postToolUse" and run["status"] == "completed"
+                and run["handlerType"] == "command" and run["executionMode"] == "sync"
+                and run["source"] == "project", "hook failed")
+        self.hook_counts[sid] = self.hook_counts.get(sid, 0) + 1
         self.timings.append(run.get("durationMs"))
         for entry in run["entries"]:
             if entry["kind"] != "context":
                 continue
-            match = EVENT.search(entry["text"])
-            if match:
-                require(sid == self.source and not self.codes, "duplicate or recipient signal")
+            for match in EVENT.finditer(entry["text"]):
+                require(sid == self.source and self.record and not self.codes, "unexpected signal")
                 self.codes[sid] = hashlib.sha256(match[1].encode()).digest()
                 log("PostToolUse", thread=sid, event_number=len(self.timings))
 
@@ -207,6 +221,11 @@ class HookCheck:
             with self.record.open("xb") as file:
                 file.write(self.checkpoint_bytes())
             return {"sha256": self.verify_record()}
+        if action == "readback":
+            require(self.record and not self.codes and not self.reservation and action not in seen,
+                    "unexpected readback")
+            seen.add(action)
+            return {"sha256": self.verify_record()}
         if action == "reserve":
             require(self.record and not self.reservation and sid in self.codes
                     and hmac.compare_digest(self.codes[sid], hashlib.sha256(value.encode()).digest()),
@@ -247,11 +266,11 @@ class HookCheck:
                 json.dump(status, file, sort_keys=True)
             return {"sha256": status["sha256"]}
         if action == "receipt":
-            require(self.result, "no confirmation")
+            require(self.result and action not in seen, "missing or repeated confirmation")
             status = self.receipt(sid)
             seen.add(action)
             return {"action": status["action"], "sha256": status["sha256"]}
-        require(action == "result" and "receipt" in seen, "missing receipt")
+        require(action == "result" and "receipt" in seen and action not in seen, "missing receipt or repeated result")
         self.verify_result()
         seen.add(action)
         return {"verified": True}
@@ -273,6 +292,7 @@ class HookCheck:
             self.project = find_project(self.rpc, self.root)
         info = self.rpc("project/read", projectId=self.project)["project"]
         require(info["roots"] == [{"path": str(self.root)}], "project root mismatch")
+        require(handoff.pending(self.root)["action"] == "clear", "unresolved handoff")
         log("ready", live=live)
         if not live:
             return
@@ -288,15 +308,18 @@ class HookCheck:
         self.verify_result()
         with closing(handoff.ledger(self.root)) as conn:
             rows = conn.execute("""SELECT r.source,r.target,r.digest,r.remaining,r.accepted,
-                                   s.used,s.window,s.threshold FROM relay r JOIN hook_signal s
+                                   s.used,s.window,s.threshold,s.issued,s.observed FROM relay r JOIN hook_signal s
                                    ON s.source=r.source AND s.ticket=r.ticket WHERE r.ticket=?""",
                                 (record["ticket"],)).fetchall()
             require(len(rows) == 1 and rows[0][:4] == (self.source, self.target, record["sha256"], 0)
-                    and rows[0][4] and rows[0][5:] == (record["used"], record["window"], self.at),
+                    and rows[0][4] and rows[0][5:8] == (record["used"], record["window"], self.at),
                     "ledger mismatch")
-        log("verified", source=self.source, target=self.target,
+        age = rows[0][8] - handoff.timestamp(rows[0][9]).timestamp()
+        log("verified", source=self.source, target=self.target, sha256=record["sha256"],
             result=self.result.relative_to(self.root).as_posix(), hooks=len(self.timings),
-            signals=len(self.codes), hook_ms=self.timings)
+            signals=len(self.codes), hook_ms=self.timings, sample_age_seconds=round(age, 1),
+            host_sample_count=len(self.usage),
+            host_sample_match=((record["used"], record["window"]) in self.usage if self.usage else None))
 
 
 def checked_command(root, threshold, hook_dir=None):

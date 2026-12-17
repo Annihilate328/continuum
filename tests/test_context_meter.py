@@ -73,6 +73,20 @@ class ContextMeterTests(unittest.TestCase):
         for sid in ("", None, "*", "../" + SID, SID.replace("-", ""), SID.replace("7000", "4000")):
             self.unavailable(sid)
 
+    @unittest.skipUnless(os.name == "nt", "Windows extended drive paths")
+    def test_extended_drive_alias_is_only_valid_in_the_same_store(self):
+        write(self.path, token())
+        prefix = "\\\\?\\"
+        self.assertEqual(meter.sample(SID, prefix + str(self.path)), meter.sample(SID, self.path))
+        with patch.dict(os.environ, CODEX_HOME=prefix + str(self.home)):
+            self.assertEqual(meter.sample(SID, self.path)["used"], 750)
+        with patch.object(Path, "open", side_effect=AssertionError("unexpected read")):
+            for value in (prefix + str(self.home.parent / self.path.name),
+                          prefix + str(self.path.parent / ".." / "16" / self.path.name),
+                          prefix + "GLOBALROOT\\Device\\" + self.path.name,
+                          prefix + "UNC\\server\\share\\" + self.path.name):
+                self.unavailable(path=value)
+
     def test_outside_tree_and_bad_names_rejected_without_reading(self):
         for path in (self.home / self.path.name, self.home / "sessions" / self.path.name,
                      self.path.with_name("archive-" + self.path.name),
@@ -114,7 +128,7 @@ class ContextMeterTests(unittest.TestCase):
         del missing["payload"]["info"]["last_token_usage"]
         for bad in (missing, {"type": "event_msg", "payload": {"type": "token_count", "info": None}},
                     token(False), token(-1), token(1.5), token("5"), token(1, 0), token(1, True),
-                    token(stamp="invalid"), token(stamp=None)):
+                    token(1001), token(stamp=STAMP[:-1]), token(stamp="invalid"), token(stamp=None)):
             with self.subTest(bad=bad):
                 write(self.path, token(), bad)
                 self.unavailable()

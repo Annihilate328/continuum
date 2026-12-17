@@ -12,6 +12,27 @@ _LIMIT = 2 * 1024 * 1024
 _CHUNK = 64 * 1024
 
 
+class SampleError(ValueError):
+    """Expose the failed stage without retaining file names, records or parser messages."""
+    def __init__(self, stage):
+        super().__init__("context sample unavailable")
+        self.stage = stage
+
+
+def _local_path(value):
+    path = Path(value)
+    # App Server can return an extended-length local drive path on Windows.
+    # Only strip the prefix for a normal drive. Never collapse traversal or device paths.
+    if os.name == "nt" and path.drive.startswith("\\\\?\\"):
+        drive = path.drive[4:]
+        if (len(drive) != 2 or not drive[0].isascii() or not drive[0].isalpha()
+                or drive[1] != ":" or not path.is_absolute()
+                or any(p.endswith((" ", ".")) or ":" in p for p in path.parts[1:])):
+            raise ValueError
+        path = Path(str(path)[4:])
+    return path
+
+
 def _checked(path):
     """Reject symlinks, Windows junctions and other reparse points."""
     meta = path.lstat()
@@ -32,7 +53,7 @@ def _locate(session_id, transcript_path):
     if str(uid) != str(session_id):
         raise ValueError
     home = os.environ.get("CODEX_HOME")
-    root = (Path(home) if home else Path.home() / ".codex") / "sessions"
+    root = (_local_path(home) if home else Path.home() / ".codex") / "sessions"
     if not root.is_absolute() or any(
         part == ".." or part.rstrip(" .").lower() == ".private" for part in root.parts
     ):
@@ -61,7 +82,7 @@ def _locate(session_id, transcript_path):
             matches.extend(folder.glob("rollout-*" + suffix))
         path, = matches
     else:
-        path = Path(transcript_path)
+        path = _local_path(transcript_path)
         if path.is_relative_to(logical):
             path = root / path.relative_to(logical)
     year, month, day, name = path.relative_to(root).parts
@@ -79,7 +100,8 @@ def _locate(session_id, transcript_path):
 def _tail(stream):
     end = stream.seek(0, os.SEEK_END)
     start = max(0, end - _LIMIT)
-    remainder = b""
+    # A tool result can span many chunks. Split each block only once.
+    fragments = []
     while end > start:
         count = min(_CHUNK, end - start)
         end -= count
@@ -87,10 +109,16 @@ def _tail(stream):
         block = stream.read(count)
         if len(block) != count:
             raise ValueError
-        remainder, *lines = (block + remainder).split(b"\n")
+        lines = block.split(b"\n")
+        if len(lines) == 1:
+            fragments.append(block)
+            continue
+        fragments.append(lines.pop())
+        yield b"".join(reversed(fragments))
+        fragments = [lines.pop(0)]
         yield from reversed(lines)
     if not start:  # A truncated prefix is never a complete JSON record.
-        yield remainder
+        yield b"".join(reversed(fragments))
 
 
 def _snapshot(stream):
@@ -111,22 +139,27 @@ def _snapshot(stream):
         used = info["last_token_usage"]["total_tokens"]
         window = info["model_context_window"]
         stamp = record["timestamp"]
-        if (type(used) is not int or used < 0 or type(window) is not int or window <= 0
+        if (type(used) is not int or type(window) is not int or window <= 0 or not 0 <= used <= window
                 or not isinstance(stamp, str) or "T" not in stamp):
             raise ValueError
-        datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
+        observed = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
+        if observed.tzinfo is None:
+            raise ValueError
         return dict(used=used, window=window, percent=100 * used / window, observed_at=stamp)
     raise ValueError
 
 
 def sample(session_id, transcript_path=None):
     """Return used, window, percent and observed_at, or raise a redacted ValueError."""
+    stage = "path"
     try:
         path, meta = _locate(session_id, transcript_path)
+        stage = "open"
         with path.open("rb") as stream:
             if not os.path.samestat(meta, os.fstat(stream.fileno())):
                 raise ValueError
+            stage = "snapshot"
             return _snapshot(stream)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RuntimeError):
         pass
-    raise ValueError("context sample unavailable")
+    raise SampleError(stage)

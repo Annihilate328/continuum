@@ -7,10 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
-import shlex
-import subprocess
 import sys
-import tempfile
 import time
 
 
@@ -30,10 +27,12 @@ def config(project=None, threshold=80, audit=False, *, script=Path(__file__)):
             args.append("--audit")
         events = ("PostToolUse",)
     if os.name == "nt":
+        import subprocess
         if any(c in "".join(args) for c in '"%!&|<>^`$;()\r\n'):
             raise ValueError("路径含 Shell 特殊字符，请改用简单路径。")
         command = subprocess.list2cmdline(args)
     else:
+        import shlex
         command = shlex.join(args)
     hook = {"type": "command", "command": command, "timeout": 5}
     return {"hooks": {name: [{"hooks": [hook]}] for name in events}}
@@ -46,7 +45,8 @@ def valid_project(root):
 
 def project_notice(event, project, threshold, audit):
     """Only a reviewed project, a root thread and a real tool event can emit a code."""
-    if event.get("hook_event_name") != "PostToolUse" or event.get("agent_id") is not None:
+    if (event.get("hook_event_name") != "PostToolUse" or event.get("agent_id") is not None
+            or event.get("agent_type") is not None):
         return
     cwd = Path(event["cwd"])
     if (not project.is_absolute() or not cwd.is_absolute() or project.resolve(strict=True) != project
@@ -55,15 +55,17 @@ def project_notice(event, project, threshold, audit):
         return
     from handoff import check, record_hook, thread_id
     session = thread_id(event["session_id"])
+    turn = event.get("turn_id")
     transcript = event.get("transcript_path")
-    data = {"action": "unavailable"}
-    if transcript is None or (isinstance(transcript, str) and Path(transcript).is_absolute()):
-        data = check(session, threshold, transcript)
-    code = record_hook(project, session, threshold, data, audit)
+    data = {"action": "unavailable", "detail": "event"}
+    if (isinstance(turn, str) and turn.strip() and event.get("permission_mode") != "plan"
+            and (transcript is None or (isinstance(transcript, str) and Path(transcript).is_absolute()))):
+        data = check(session, threshold, transcript, audit=audit)
+    code = record_hook(project, session, threshold, data, audit, turn=turn)
     if code is None:
         return
     message = f"上下文最近一次约 {data['percent']:.2f}%，已达项目阈值 {threshold}%。请在安全点保存进度。"
-    hint = ("仅在用户已明确授权本次自动换聊、尚有待办且可安全交接时，按 Continuum 保存当前记录并停写。"
+    hint = ("先核实待办、授权和在途写入。能直接验收就收尾。仅在已授权且可安全移交时，保存当前记录并停写。"
             f"在项目根目录用 handoff.py reserve --at {threshold} --from-hook {code} 登记，"
             "须用 --checkpoint 指定当前记录相对项目根目录的路径。"
             "不主动采样，不显示或转交交接码。仅 create_once 可新建一次。提醒本身不授予权限。")
@@ -73,6 +75,7 @@ def project_notice(event, project, threshold, audit):
 
 def first_notice(session, level):
     """Share empty markers across processes. Never use input as a filename."""
+    import tempfile
     key = hashlib.sha256(session.encode("utf-8")).hexdigest()
     root = Path(tempfile.gettempdir())
     marker = root / f"continuum-{key}-{level}"
@@ -106,7 +109,7 @@ def notice(event):
         percent = data["percent"]
         observed = datetime.fromisoformat(data["observed_at"].replace("Z", "+00:00"))
         age = (datetime.now(timezone.utc) - observed).total_seconds()
-        if not -30 <= age <= 600 or not math.isfinite(percent) or percent < 75:
+        if not -30 <= age <= 600 or not math.isfinite(percent) or not 75 <= percent <= 100:
             return
         level = 80 if percent >= 80 else 75
         message = f"最近一次上下文用量约 {int(percent)}%。"

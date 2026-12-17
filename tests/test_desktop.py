@@ -44,10 +44,11 @@ class DesktopTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.measurement = desktop.handoff.check(A, 80, str(self.path))
-        code = desktop.handoff.record_hook(self.root, A, 80, self.measurement)
+        code = desktop.handoff.record_hook(self.root, A, 80, self.measurement, turn="turn")
         self.relay = desktop.handoff.reserve(self.root, A, "STATE.md", 1, {"threshold": 80}, code)
         self.ticket = self.relay["ticket"]
-        self.payload = desktop.request(self.root, PROJECT, A, 80, self.ticket)
+        self.payload = self.invoke("request", "--ticket", self.ticket)
+        self.sample(80)
         self.event = dict(hook_event_name="PermissionRequest", agent_id=None, turn_id="turn",
                           session_id=A, transcript_path=str(self.path), permission_mode="default",
                           cwd=str(self.root), tool_name=desktop.TOOL, tool_input=self.payload)
@@ -97,8 +98,10 @@ class DesktopTests(unittest.TestCase):
             resolve([dict(p, rootPaths=[str(self.root), str(self.root.parent)])])
 
     def test_approved_command_contains_no_business_text(self):
-        args = self.invoke("request", "--ticket", self.ticket)
-        self.assertEqual(args, self.payload)
+        args = self.payload
+        self.assertEqual(args, desktop.fixed_request(self.root, PROJECT, A, self.ticket, self.relay["sha256"]))
+        self.assertEqual(self.invoke("request", "--ticket", self.ticket, code=2)["reason"],
+                         "request already issued")
         self.assertNotIn("private note", args["prompt"])
         self.assertEqual(args["target"], dict(type="project", projectId=PROJECT, environment={"type":"local"}))
         config = self.invoke("config", "--audit")
@@ -124,6 +127,7 @@ class DesktopTests(unittest.TestCase):
                         dict(permission_mode="plan")):
             self.assertIsNone(self.review(**changes))
         for changes in (dict(session_id=B), dict(transcript_path=None), dict(tool_input={}),
+                        dict(turn_id="other"), dict(permission_mode="unknown"), dict(permission_mode=None),
                         dict(tool_input=dict(self.payload, speed="fast")),
                         dict(tool_input=dict(self.payload, prompt=self.payload["prompt"]+" extra"))):
             with self.assertRaises(ValueError):
@@ -153,6 +157,20 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.review()
 
+    def test_live_gate_requires_a_new_sample_after_issuance_in_the_same_window(self):
+        record = json.loads(self.path.read_bytes())
+        record["timestamp"] = self.measurement["observed_at"]
+        self.path.write_text(json.dumps(record), "utf-8")
+        with self.assertRaisesRegex(ValueError, "no newer sample"):
+            self.review()
+        record["timestamp"] = datetime.now(timezone.utc).isoformat()
+        record["payload"]["info"]["model_context_window"] = 90
+        self.path.write_text(json.dumps(record), "utf-8")
+        with self.assertRaisesRegex(ValueError, "window changed"):
+            self.review()
+        self.sample(80)
+        self.assertEqual(self.review(), desktop.DECISION)
+
     def test_ordinary_sampling_and_previously_bound_tickets_cannot_pass(self):
         with closing(sqlite3.connect(self.db)) as db:
             db.execute("UPDATE hook_signal SET ticket=NULL")
@@ -175,6 +193,44 @@ class DesktopTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(call, range(4)))
         self.assertEqual(results.count(desktop.DECISION), 1)
+
+    def test_only_one_process_can_claim_the_request(self):
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("DROP TABLE desktop_request")
+        with self.assertRaisesRegex(ValueError, "no issued request"):
+            self.review()
+        self.assertFalse(desktop.receipt(self.root, PROJECT, self.ticket)["request_issued"])
+
+        def claim(_):
+            try:
+                return desktop.request(self.root, PROJECT, A, 80, self.ticket)
+            except ValueError as error:
+                self.assertEqual(str(error), "request already issued")
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertCountEqual(list(pool.map(claim, range(4))), [self.payload, None, None, None])
+        self.assertEqual(self.review(), desktop.DECISION)
+
+    def test_closed_request_cannot_be_approved_or_reissued(self):
+        desktop.handoff.update(self.root, A, self.ticket, "close", confirmed_stopped=True)
+        self.assertEqual(desktop.receipt(self.root, PROJECT, self.ticket)["action"], "closed")
+        with self.assertRaisesRegex(ValueError, "no unbound ticket"):
+            self.review()
+        with self.assertRaisesRegex(ValueError, "no unbound ticket"):
+            desktop.request(self.root, PROJECT, A, 80, self.ticket)
+
+    def test_stale_and_untrusted_diagnostics_do_not_create_approval_evidence(self):
+        event = dict(self.event, turn_id="other")
+        self.assertIsNone(self.invoke("review", "--audit", data=json.dumps(event).encode()))
+        result = self.invoke("receipt", "--ticket", self.ticket)
+        self.assertEqual(result["session_audit"]["permission"]["reason"], "wrong turn")
+        with closing(sqlite3.connect(self.db)) as db:
+            db.execute("UPDATE desktop_audit SET reason=?", (self.payload["prompt"],))
+            db.commit()
+        result = self.invoke("receipt", "--ticket", self.ticket)
+        self.assertEqual(result["session_audit"]["permission"]["reason"], "unverified")
+        self.assertEqual(result["decision"], "unverified")
+        self.assertNotIn(self.payload["prompt"], str(result))
 
     def test_proposal_is_opt_in_and_does_not_install_anything(self):
         p = dict(hostId="local", projectKind="local", path=str(self.root),
@@ -233,6 +289,10 @@ class DesktopTests(unittest.TestCase):
         event = dict(self.event, tool_input=dict(self.payload, model="other"))
         args = ("review", "--audit")
         self.assertIsNone(self.invoke(*args, data=json.dumps(event).encode()))
+        receipt = self.invoke("receipt", "--ticket", self.ticket)
+        self.assertTrue(receipt["request_issued"])
+        self.assertEqual(receipt["decision"], "unverified")
+        self.assertEqual(receipt["session_audit"]["permission"]["reason"], "not the fixed request")
         with closing(sqlite3.connect(self.db)) as db:
             record = db.execute("SELECT events,status,reason FROM desktop_audit").fetchone()
             self.assertEqual(record, (1, "deferred", "not the fixed request"))

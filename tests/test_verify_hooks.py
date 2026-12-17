@@ -42,7 +42,7 @@ class VerificationTests(unittest.TestCase):
         self.host = verifier.HookCheck(None, self.root, str(uuid.uuid4()), "approved", 3)
         self.entry = dict(source="project", enabled=True, eventName="postToolUse",
                           sourcePath=str(self.root / ".codex/hooks.json"), command="approved",
-                          trustStatus="trusted")
+                          handlerType="command", timeoutSec=5, trustStatus="trusted")
         self.log = io.StringIO()
         output = redirect_stdout(self.log)
         output.__enter__()
@@ -64,6 +64,7 @@ class VerificationTests(unittest.TestCase):
 
     def event(self, code, kind="context"):
         return dict(eventName="postToolUse", status="completed", durationMs=10,
+                    handlerType="command", source="project", executionMode="sync",
                     entries=[dict(kind=kind, text="--from-hook " + code)])
 
     def test_dry_run_never_starts_a_thread(self):
@@ -74,6 +75,27 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in self.host.rpc.call_args_list],
                          ["initialize", "hooks/list", "project/read"])
         self.assertFalse(list(self.root.iterdir()))
+
+    def test_passive_usage_event_is_diagnostic_only(self):
+        self.initial()
+        usage = dict(last=dict(totalTokens=432), total=dict(totalTokens=98765), modelContextWindow=1000)
+        msg = dict(method="thread/tokenUsage/updated", params=dict(threadId=A, tokenUsage=usage))
+        self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(msg) + "\n"))
+        self.host.step()
+        self.assertEqual(self.host.usage, {(432, 1000)})
+        self.assertFalse(self.host.codes)
+        with self.assertRaises(ValueError):
+            self.host.act(A, "reserve", uuid.uuid4().hex)
+
+    def test_unresolved_handoff_prevents_a_live_attempt(self):
+        self.reserve()
+        self.host.send = Mock()
+        self.host.rpc = Mock(side_effect=[{}, {"data": [dict(hooks=[self.entry], errors=[])]},
+                                          {"project": {"roots": [{"path": str(self.root)}]}}])
+        self.host.new_thread = Mock()
+        with self.assertRaisesRegex(ValueError, "unresolved"):
+            self.host.run(True)
+        self.host.new_thread.assert_not_called()
 
     def test_controller_checks_both_receipts_and_ledger_offline(self):
         host = self.host
@@ -126,6 +148,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_require_exact_scope_and_single_enabled_command(self):
         for override in [dict(enabled=False), dict(command="changed"), dict(trustStatus="modified"),
+                         {"async": True}, dict(matcher="^Bash$"), dict(timeoutSec=1), dict(handlerType="agent"),
                          dict(source="user"), dict(eventName="stop"), dict(sourcePath="elsewhere")]:
             with self.assertRaises(ValueError):
                 verifier.check_hook(dict(hooks=[dict(self.entry, **override)], errors=[]), self.root, "approved")
@@ -181,6 +204,21 @@ class VerificationTests(unittest.TestCase):
             self.host.observe(A, self.event(code))
         with self.assertRaises(ValueError):
             self.host.observe(B, self.event(code))
+
+    def test_cold_start_allows_one_readback_without_generating_a_signal(self):
+        self.initial()
+        before = self.host.record.read_bytes()
+        result = self.host.act(A, "readback", "")
+        self.assertEqual(result["sha256"], self.host.verify_record())
+        self.assertEqual(self.host.record.read_bytes(), before)
+        self.assertFalse(self.host.codes)
+        with self.assertRaises(ValueError):
+            self.host.act(A, "readback", "")
+        with self.assertRaises(ValueError):
+            self.host.act(A, "reserve", uuid.uuid4().hex)
+        code = self.signal()
+        self.host.observe(A, self.event(code))
+        self.assertEqual(self.host.act(A, "reserve", code)["action"], "create_once")
 
     def test_fail_closed_on_tool_or_host_errors(self):
         self.initial()

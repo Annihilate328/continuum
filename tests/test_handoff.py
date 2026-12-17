@@ -1,10 +1,14 @@
 """Exercise handoff coordination with fake metering and temporary projects only."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stderr
 from datetime import datetime, timedelta, timezone
 import importlib.util
+import io
 import os
 from pathlib import Path
+import shutil
+import sqlite3
 import sys
 import tempfile
 from threading import Barrier
@@ -39,7 +43,10 @@ class HandoffTests(unittest.TestCase):
         self.checkpoint.write_bytes(b"saved")
 
     def cli(self, sid, *args):
+        if args[0] == "reserve":
+            args = (*args, "--checkpoint", self.checkpoint.name)
         with patch.dict(os.environ, CODEX_THREAD_ID=sid, CODEX_HOME=str(self.root)), \
+                patch.object(Path, "cwd", return_value=self.root), \
                 patch.object(sys, "argv", [str(SCRIPT), *args, "--root", str(self.root)]):
             return handoff.main()
 
@@ -77,6 +84,77 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(self.reserve(sid=C), {"action": "pending"})
         self.assertEqual(handoff.update(self.root, A, ticket, "status")["action"], "reserved")
 
+    def test_lost_receipt_and_copied_ledger_cannot_transfer_ownership(self):
+        ticket = self.reserve()["ticket"]
+        path = self.root / ".pw-handoff/local.sqlite3"
+        before = path.read_bytes()
+        self.assertEqual(self.cli(A, "status")["ticket"], ticket)
+        with self.assertRaises(ValueError):
+            self.cli(B, "status")
+        self.assertEqual(path.read_bytes(), before)
+        handoff.update(self.root, A, ticket, "bind", B)
+        other = self.root.parent / "copy"
+        shutil.copytree(self.root, other)
+        with self.assertRaises(ValueError):
+            handoff.update(other, B, ticket, "accept")
+        self.assertEqual(handoff.pending(self.root)["stage"], "bound")
+        saved = handoff.update(self.root, B, ticket, "accept")
+        self.assertEqual(self.cli(B, "status", "--ticket", ticket), saved)
+        self.assertEqual(self.cli(A, "status"), saved)
+        with self.assertRaises(ValueError):
+            self.cli(A, "close", "--ticket", ticket, "--confirmed-stopped")
+
+    def test_expiry_cannot_bind_or_automatically_close(self):
+        ticket = self.reserve()["ticket"]
+        with patch.object(handoff.time, "time", return_value=time.time()+1900):
+            self.assertEqual(handoff.update(self.root, A, ticket, "bind", B)["action"], "expired")
+            self.assertEqual(self.reserve(C)["action"], "pending")
+        for sid, confirmed in [(B, True), (A, False)]:
+            with self.assertRaises(ValueError):
+                handoff.update(self.root, sid, ticket, "close", confirmed_stopped=confirmed)
+        result = self.cli(A, "close", "--ticket", ticket, "--confirmed-stopped")
+        self.assertEqual(result["action"], "closed")
+        self.assertEqual(self.cli(A, "status"), result)
+        self.assertEqual(handoff.pending(self.root), {"action": "clear"})
+        self.assertEqual(self.reserve(A)["action"], "duplicate")
+        self.assertEqual(self.reserve(C)["action"], "create_once")
+
+    def test_contended_accept_and_close_never_both_succeed(self):
+        ticket = self.reserve()["ticket"]
+        handoff.update(self.root, A, ticket, "bind", B)
+        gate = Barrier(2, timeout=10)
+
+        def attempt(sid):
+            gate.wait()
+            try:
+                return handoff.update(self.root, sid, ticket, "close" if sid == A else "accept",
+                                      confirmed_stopped=sid == A)["action"]
+            except ValueError:
+                return "blocked"
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            close, accept = pool.map(attempt, [A, B])
+        self.assertIn((close, accept), [("blocked", "accepted"), ("closed", "closed")])
+        self.assertEqual(self.cli(A, "status")["action"], accept)
+
+    def test_legacy_ledger_remains_inspectable_and_never_reactivates_a_ticket(self):
+        from contextlib import closing
+        with closing(handoff.ledger(self.root, create=True)) as db:
+            db.execute("""CREATE TABLE relay (ticket TEXT PRIMARY KEY, source TEXT UNIQUE, target TEXT UNIQUE,
+                        checkpoint TEXT, digest TEXT, remaining INTEGER, created INTEGER, accepted INTEGER)""")
+            ticket = os.urandom(16).hex()
+            db.execute("INSERT INTO relay VALUES (?,?,?,?,?,?,?,NULL)",
+                       (ticket, A, B, self.checkpoint.name, "", 0, int(time.time())))
+        self.assertEqual(handoff.pending(self.root)["stage"], "bound")
+        self.assertEqual(self.reserve(C)["action"], "pending")
+        with self.assertRaises(ValueError):
+            handoff.update(self.root, B, ticket, "accept")
+        with closing(sqlite3.connect(self.root / ".pw-handoff/local.sqlite3")) as db:
+            self.assertNotIn("scope", {r[1] for r in db.execute("PRAGMA table_info(relay)")})
+            db.execute("UPDATE relay SET accepted=created")
+            db.commit()
+        self.assertEqual(self.reserve(C)["action"], "create_once")
+
     def test_unrecognized_ledger_is_not_treated_as_clear(self):
         directory = self.root / ".pw-handoff"
         directory.mkdir()
@@ -89,10 +167,10 @@ class HandoffTests(unittest.TestCase):
     def test_threshold_uses_current_unrounded_reading(self):
         samples = [reading(79.99), reading(80), reading(80)]
         with patch.object(handoff, "sample", side_effect=samples) as sample:
-            self.assertEqual(self.cli(A, "reserve")["action"], "monitor")
-            self.assertEqual(self.cli(A, "reserve", "--at", "90")["action"], "monitor")
+            self.assertEqual(self.cli(A, "reserve", "--sample")["action"], "monitor")
+            self.assertEqual(self.cli(A, "reserve", "--sample", "--at", "90")["action"], "monitor")
             self.assertFalse((self.root / ".pw-handoff").exists())
-            self.assertEqual(self.cli(A, "reserve")["action"], "create_once")
+            self.assertEqual(self.cli(A, "reserve", "--sample")["action"], "create_once")
             self.assertEqual([call.args for call in sample.call_args_list], [(A,)] * 3)
 
     def test_invalid_samples_do_not_reserve(self):
@@ -100,7 +178,17 @@ class HandoffTests(unittest.TestCase):
                    dict(reading(99), observed_at="2025-01-01T00:00:00")]
         with patch.object(handoff, "sample", side_effect=samples):
             for _ in samples:
-                self.assertEqual(self.cli(A, "reserve"), {"action": "unavailable"})
+                self.assertEqual(self.cli(A, "reserve", "--sample"), {"action": "unavailable"})
+        self.assertFalse((self.root / ".pw-handoff").exists())
+
+    def test_missing_or_conflicting_flags_cannot_enable_sampling(self):
+        with patch.object(handoff, "sample", side_effect=AssertionError) as sample, redirect_stderr(io.StringIO()):
+            for args in [("reserve",), ("reserve", "--sample", "--from-hook", os.urandom(16).hex()),
+                         ("status", "--sample"), ("pending", "--from-hook", "invalid")]:
+                with self.assertRaises(SystemExit) as caught:
+                    self.cli(A, *args)
+                self.assertEqual(caught.exception.code, 2)
+            sample.assert_not_called()
         self.assertFalse((self.root / ".pw-handoff").exists())
 
     def test_binding_and_recipient_required(self):
@@ -127,7 +215,7 @@ class HandoffTests(unittest.TestCase):
 
     def test_invalid_checkpoint_cannot_create_ticket(self):
         with patch.object(Path, "resolve", side_effect=AssertionError("unexpected path lookup")):
-            for name in (".PRIVATE/data", ".git/config", ".pw-handoff/local.sqlite3"):
+            for name in (".PRIVATE/data", ".git/config", ".pw-handoff/local.sqlite3", str(self.checkpoint)):
                 with self.assertRaises(ValueError):
                     handoff.fingerprint(self.root, name)
         outside = self.root.parent / "outside.md"

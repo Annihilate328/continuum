@@ -162,7 +162,8 @@ class PackageTests(unittest.TestCase):
         setup = run(desktop, "prepare", "--root", root, "--review-create", event=listing)
         self.assertIn(str(base / SKILL / "SKILL.md"), setup["instructions"])
         commands = {k: v[0]["hooks"][0]["command"] for k, v in setup["hooks"].items()}
-        common = dict(session_id=src, cwd=str(root), turn_id="original", transcript_path=str(file))
+        common = dict(session_id=src, cwd=str(root), turn_id="original", transcript_path=str(file),
+                      permission_mode="default")
         for used in (7900, 7999, 8000):
             info = dict(last_token_usage=dict(total_tokens=used), model_context_window=10000,
                         total_token_usage=dict(total_tokens=900000))
@@ -191,6 +192,10 @@ class PackageTests(unittest.TestCase):
         self.assertIn(str(relay), request["prompt"])
         event = dict(common, hook_event_name="PermissionRequest",
                      tool_name="mcp__codex_app__create_thread", tool_input=request)
+        self.assertIsNone(run(command=commands["PermissionRequest"], event=event))
+        evt["timestamp"] = datetime.now(timezone.utc).isoformat()
+        with file.open("ab") as out:
+            out.write(json.dumps(evt).encode()+b"\n")
         decision = run(command=commands["PermissionRequest"], event=event)
         self.assertEqual(decision["hookSpecificOutput"]["decision"]["behavior"], "allow")
         self.assertIsNone(run(command=commands["PermissionRequest"], event=event))

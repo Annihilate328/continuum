@@ -30,33 +30,46 @@ def thread_id(value):
     return value
 
 
+def timestamp(stamp):
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+
+
 def fresh(stamp):
-    observed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    return -30 <= (datetime.now(timezone.utc) - observed).total_seconds() <= 600
+    return -30 <= (datetime.now(timezone.utc) - timestamp(stamp)).total_seconds() <= 600
 
 
-def check(sid, threshold, transcript=None):
+def check(sid, threshold, transcript=None, *, audit=False):
     try:
         data = sample(sid) if transcript is None else sample(sid, transcript)
-        if not fresh(data["observed_at"]):
+        if not fresh(data["observed_at"]) or not 0 <= data["used"] <= data["window"]:
             raise ValueError("stale sample")
-    except (ValueError, TypeError, OSError, OverflowError):
-        return {"action": "unavailable"}
-    action = "handoff" if data["percent"] >= threshold else "monitor"
+    except (ValueError, TypeError, OSError, OverflowError) as exc:
+        return ({"action": "unavailable", "detail": getattr(exc, "stage", "reading")}
+                if audit else {"action": "unavailable"})
+    action = "handoff" if data["used"] * 100 >= data["window"] * threshold else "monitor"
     return dict(data, action=action, threshold=threshold)
 
 
 def fingerprint(root, name):
-    if ".." in Path(name).parts or any(
+    if Path(name).anchor or ".." in Path(name).parts or any(
         part.rstrip(" .").lower() in {".private", ".git", ".pw-handoff"}
         for part in Path(name).parts
     ):
         raise ValueError("invalid checkpoint")
     path = (root / name).resolve(strict=True)
-    if (path != root / name or not path.is_relative_to(root)
-            or not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 1048576):
+    if path != root / name or not path.is_relative_to(root) or not path.is_file():
         raise ValueError("invalid checkpoint")
-    data = path.read_bytes()
+    before = path.stat()
+    if before.st_nlink != 1 or before.st_size > 1048576:
+        raise ValueError("invalid checkpoint")
+    with path.open("rb") as stream:
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise ValueError("checkpoint replaced")
+        data = stream.read(1048577)
+    after = path.stat()
+    if (not os.path.samestat(before, after) or before.st_mtime_ns != after.st_mtime_ns
+            or not before.st_size == after.st_size == len(data) or after.st_nlink != 1):
+        raise ValueError("checkpoint changed")
     if not data.strip():
         raise ValueError("empty checkpoint")
     return path.relative_to(root).as_posix(), hashlib.sha256(data).hexdigest()
@@ -77,12 +90,19 @@ def ledger_path(root, create=False):
     return db
 
 
-def ledger(root, create=False, timeout=3):
+def ledger(root, create=False, timeout=3, *, readonly=False):
     db = ledger_path(root, create)
     if not create and not db.is_file():
         raise ValueError("missing ledger")
-    return sqlite3.connect(db.as_uri() + ("?mode=rwc" if create else "?mode=rw"),
+    mode = "ro" if readonly else ("rwc" if create else "rw")
+    return sqlite3.connect(db.as_uri() + "?mode=" + mode,
                            uri=True, isolation_level=None, timeout=timeout)
+
+
+def outstanding(db):
+    # Inspection must also work on old ledgers without modifying them.
+    columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
+    return "accepted IS NULL" + (" AND closed IS NULL" if "closed" in columns else "")
 
 
 def pending(root):
@@ -101,8 +121,7 @@ def pending(root):
             if "hook_signal" in tables:
                 return {"action": "clear"}
             raise ValueError("unrecognized ledger")
-        rows = db.execute("""SELECT ticket, target, created FROM relay
-                             WHERE accepted IS NULL LIMIT 2""").fetchall()
+        rows = db.execute(f"SELECT ticket,target,created FROM relay WHERE {outstanding(db)} LIMIT 2").fetchall()
     if not rows:
         return {"action": "clear"}
     (ticket, target, created), = rows
@@ -121,7 +140,13 @@ def hook_digest(root, sid, code):
     return hashlib.sha256(f"{root}\0{sid}\0{code}".encode()).hexdigest()
 
 
-def record_hook(root, sid, threshold, data, audit=False):
+def turn_digest(root, sid, turn):
+    if not isinstance(turn, str) or not turn.strip():
+        raise ValueError("missing turn")
+    return hook_digest(root, sid, "turn:" + turn)
+
+
+def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
     """Issue a short-lived correlation code. No tool arguments or chat text are stored."""
     action = data["action"]
     if not audit and action != "handoff" and not (root / ".pw-handoff/local.sqlite3").is_file():
@@ -131,36 +156,61 @@ def record_hook(root, sid, threshold, data, audit=False):
         db.execute("""CREATE TABLE IF NOT EXISTS hook_signal (
             source TEXT PRIMARY KEY, code_hash TEXT NOT NULL, threshold INTEGER NOT NULL,
             used INTEGER NOT NULL, window INTEGER NOT NULL, observed TEXT NOT NULL,
-            issued INTEGER NOT NULL, ticket TEXT UNIQUE)""")
+            issued INTEGER NOT NULL, ticket TEXT UNIQUE, turn_hash TEXT)""")
         now = int(time.time())
         code = None
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='relay'").fetchone():
-            if db.execute("""SELECT 1 FROM relay WHERE source=? OR accepted IS NULL
-                          OR (target=? AND remaining=0)""", (sid, sid)).fetchone():
+            if db.execute(f"""SELECT 1 FROM relay WHERE source=? OR ({outstanding(db)})
+                          OR (target=? AND (remaining=0 OR accepted IS NULL))""", (sid, sid)).fetchone():
                 action = "ineligible"
         if action != "handoff":
             # Later low or missing readings invalidate a previously issued signal.
             db.execute("DELETE FROM hook_signal WHERE source=? AND ticket IS NULL", (sid,))
         else:
-            previous = db.execute("SELECT threshold, observed, ticket FROM hook_signal WHERE source=?",
+            if "turn_hash" not in {r[1] for r in db.execute("PRAGMA table_info(hook_signal)")}:
+                db.execute("ALTER TABLE hook_signal ADD COLUMN turn_hash TEXT")
+            scope = turn_digest(root, sid, turn) if turn is not None else None
+            previous = db.execute("SELECT threshold, observed, ticket, turn_hash FROM hook_signal WHERE source=?",
                                   (sid,)).fetchone()
-            if previous and (previous[2] or (previous[0] == threshold and fresh(previous[1]))):
+            if previous and (previous[2] or
+                             (previous[0] == threshold and previous[3] == scope and fresh(previous[1]))):
                 action = "suppressed"
             else:
                 code = uuid.uuid4().hex
-                db.execute("INSERT OR REPLACE INTO hook_signal VALUES (?,?,?,?,?,?,?,NULL)",
+                db.execute("INSERT OR REPLACE INTO hook_signal VALUES (?,?,?,?,?,?,?,NULL,?)",
                            (sid, hook_digest(root, sid, code), threshold,
-                            data["used"], data["window"], data["observed_at"], now))
+                            data["used"], data["window"], data["observed_at"], now, scope))
                 action = "issued"
         if audit:
             db.execute("""CREATE TABLE IF NOT EXISTS hook_health (
                 source TEXT PRIMARY KEY, events INTEGER NOT NULL, status TEXT NOT NULL,
-                updated INTEGER NOT NULL)""")
-            db.execute("""INSERT INTO hook_health VALUES (?,1,?,?) ON CONFLICT(source)
-                       DO UPDATE SET events=events+1, status=excluded.status, updated=excluded.updated""",
-                       (sid, action, now))
+                updated INTEGER NOT NULL, detail TEXT)""")
+            if "detail" not in {r[1] for r in db.execute("PRAGMA table_info(hook_health)")}:
+                db.execute("ALTER TABLE hook_health ADD COLUMN detail TEXT")
+            db.execute("""INSERT INTO hook_health VALUES (?,1,?,?,?) ON CONFLICT(source)
+                       DO UPDATE SET events=events+1, status=excluded.status, updated=excluded.updated,
+                       detail=excluded.detail""", (sid, action, now, data.get("detail")))
         db.commit()
         return code
+
+
+def health(root, sid):
+    """Read optional diagnostics for this thread, without sampling or creating a ledger."""
+    unknown = {"action": "unverified"}
+    if not ledger_path(root).is_file():
+        return unknown
+    with closing(ledger(root, readonly=True)) as db:
+        db.row_factory = sqlite3.Row
+        if not db.execute("PRAGMA table_info(hook_health)").fetchone():
+            return unknown
+        row = db.execute("SELECT * FROM hook_health WHERE source=?", (sid,)).fetchone()
+    if (not row or type(row["events"]) is not int or type(row["updated"]) is not int
+            or row["status"] not in ("monitor", "unavailable", "issued", "suppressed", "ineligible")):
+        return unknown
+    result = dict(action=row["status"], events=row["events"], updated=row["updated"])
+    if "detail" in row.keys() and row["detail"] in ("event", "path", "open", "snapshot", "reading"):
+        result["stage"] = row["detail"]
+    return result
 
 
 def hook_measurement(db, root, sid, threshold, code):
@@ -173,7 +223,7 @@ def hook_measurement(db, root, sid, threshold, code):
         raise ValueError("unmatched hook")
     _, at, used, window, observed, issued = row
     if (at != threshold or type(used) is not int or type(window) is not int or window <= 0
-            or used * 100 < at * window or type(issued) is not int
+            or used > window or used * 100 < at * window or type(issued) is not int
             or not -30 <= time.time() - issued <= 600 or not fresh(observed)):
         raise ValueError("invalid hook reading")
     return dict(trigger="PostToolUse", used=used, window=window, percent=100 * used / window,
@@ -185,11 +235,11 @@ def reserve(root, sid, name, limit, measurement, hook_code=None):
         return measurement
     name, digest = fingerprint(root, name)
     with closing(ledger(root, create=hook_code is None)) as db:
+        db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS relay (
             ticket TEXT PRIMARY KEY, source TEXT UNIQUE NOT NULL, target TEXT UNIQUE,
             checkpoint TEXT NOT NULL, digest TEXT NOT NULL, remaining INTEGER NOT NULL,
-            created INTEGER NOT NULL, accepted INTEGER)""")
-        db.execute("BEGIN IMMEDIATE")
+            created INTEGER NOT NULL, accepted INTEGER, scope TEXT, closed INTEGER)""")
         previous = db.execute("SELECT ticket FROM relay WHERE source=?", (sid,)).fetchone()
         if previous:
             return {"action": "duplicate", "ticket": previous[0]}
@@ -198,13 +248,19 @@ def reserve(root, sid, name, limit, measurement, hook_code=None):
             if not incoming[1] or incoming[0] <= 0:
                 return {"action": "limit"}
             limit = min(limit, incoming[0])
-        if db.execute("SELECT 1 FROM relay WHERE accepted IS NULL").fetchone():
+        if db.execute(f"SELECT 1 FROM relay WHERE {outstanding(db)}").fetchone():
             return {"action": "pending"}
         if hook_code is not None:
             measurement = hook_measurement(db, root, sid, measurement["threshold"], hook_code)
+        columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
+        if "scope" not in columns:
+            db.execute("ALTER TABLE relay ADD COLUMN scope TEXT")
+        if "closed" not in columns:
+            db.execute("ALTER TABLE relay ADD COLUMN closed INTEGER")
         ticket = uuid.uuid4().hex
-        db.execute("INSERT INTO relay VALUES (?,?,NULL,?,?,?,?,NULL)",
-                   (ticket, sid, name, digest, limit - 1, int(time.time())))
+        db.execute("""INSERT INTO relay (ticket,source,checkpoint,digest,remaining,created,scope)
+                      VALUES (?,?,?,?,?,?,?)""",
+                   (ticket, sid, name, digest, limit - 1, int(time.time()), hook_digest(root, sid, ticket)))
         if hook_code is not None:
             db.execute("UPDATE hook_signal SET ticket=? WHERE source=?", (ticket, sid))
         db.commit()
@@ -212,14 +268,36 @@ def reserve(root, sid, name, limit, measurement, hook_code=None):
                     checkpoint=name, sha256=digest, remaining=limit - 1)
 
 
-def update(root, sid, ticket, command, target=None):
-    with closing(ledger(root)) as db:
+def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
+    reading = command == "status"
+    with closing(ledger(root, readonly=reading)) as db:
         db.row_factory = sqlite3.Row
-        db.execute("BEGIN IMMEDIATE")
-        row = db.execute("SELECT * FROM relay WHERE ticket=?", (ticket,)).fetchone()
+        db.execute("BEGIN" if reading else "BEGIN IMMEDIATE")
+        if reading and ticket is None:
+            row = db.execute("SELECT * FROM relay WHERE source=?", (sid,)).fetchone()
+        else:
+            row = db.execute("SELECT * FROM relay WHERE ticket=?", (ticket,)).fetchone()
         if not row:
             raise ValueError("unknown ticket")
+        ticket = row["ticket"]
         src, dst, accepted = row["source"], row["target"], row["accepted"]
+        if "scope" not in row.keys() or row["scope"] != hook_digest(root, src, ticket):
+            raise ValueError("unverified project scope")
+        if row["closed"] is not None:
+            if sid not in (src, dst):
+                raise ValueError("wrong session")
+            return dict(action="closed", ticket=ticket, closed_at=row["closed"])
+        if command == "close":
+            if sid != src or accepted is not None or not confirmed_stopped:
+                raise ValueError("cannot close")
+            closed = int(time.time())
+            db.execute("UPDATE relay SET closed=? WHERE ticket=?", (closed, ticket))
+            db.commit()
+            return dict(action="closed", ticket=ticket, closed_at=closed)
+        if not accepted and not reading:
+            age = time.time() - row["created"]
+            if not -30 <= age <= ACCEPT_TTL:
+                return {"action": "expired"}
         if command == "bind":
             thread_id(target)
             if sid != src or target == src or (dst and dst != target):
@@ -236,13 +314,11 @@ def update(root, sid, ticket, command, target=None):
                 raise ValueError("not the assigned recipient")
             if accepted:
                 return {"action": "already_accepted", "ticket": ticket}
-            if time.time() - row["created"] > ACCEPT_TTL:
-                return {"action": "expired"}
             if fingerprint(root, row["checkpoint"])[1] != row["digest"]:
                 return {"action": "changed"}
             accepted = int(time.time())
             db.execute("UPDATE relay SET accepted=? WHERE ticket=?", (accepted, ticket))
-        elif sid not in (src, dst):
+        elif not reading or sid not in (src, dst):
             raise ValueError("wrong session")
         db.commit()
         return {"action": "accepted" if accepted else ("bound" if dst else "reserved"),
@@ -251,30 +327,42 @@ def update(root, sid, ticket, command, target=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("check", "reserve", "bind", "accept", "status", "pending"),
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("command", choices=("check", "reserve", "bind", "accept", "status", "pending", "close", "health"),
                         help="pending inspects unresolved reservations locally without a chat or token check")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--at", type=int, default=80, metavar="PERCENT")
     parser.add_argument("--from-hook", metavar="CODE", help="reserve using a PostToolUse signal only")
-    parser.add_argument("--checkpoint", default="PROJECT.md")
+    parser.add_argument("--sample", action="store_true", help="reserve with an explicitly authorized active sample")
+    parser.add_argument("--checkpoint", help="relative path of the authoritative record")
     parser.add_argument("--limit", type=int, default=1)
     parser.add_argument("--ticket")
     parser.add_argument("--target")
+    parser.add_argument("--confirmed-stopped", action="store_true",
+                        help="close only after explicit authorization and verification that no recipient can write")
     parser.add_argument("--wait", type=int, default=0, help="seconds to wait for binding")
     args = parser.parse_args()
+    if args.command == "reserve":
+        if not args.checkpoint or args.sample == (args.from_hook is not None):
+            parser.error("reserve requires --checkpoint and exactly one of --from-hook or --sample")
+    elif args.sample or args.from_hook is not None:
+        parser.error("sampling options are only valid for reserve")
+    if args.confirmed_stopped != (args.command == "close") or (args.command == "close" and not args.ticket):
+        parser.error("close requires --ticket and --confirmed-stopped")
     if not (1 <= args.at <= 100 and 1 <= args.limit <= 3 and 0 <= args.wait <= 120):
         parser.error("expected --at 1..100, --limit 1..3 and --wait 0..120")
     root = args.root.resolve(strict=True)
     if args.command == "pending":
-        if args.from_hook is not None or args.ticket is not None or args.target is not None:
+        if args.ticket is not None or args.target is not None:
             parser.error("pending only inspects the project, omit ticket, code and target")
         return pending(root)
+    if args.command in ("reserve", "bind", "accept", "close") and root != Path.cwd().resolve():
+        raise ValueError("run handoff writes from the approved project root")
     sid = thread_id(os.environ.get("CODEX_THREAD_ID"))
     if args.from_hook is not None:
-        if args.command != "reserve" or root != Path.cwd().resolve():
-            raise ValueError("run hook reservation from the approved project root")
         return reserve(root, sid, args.checkpoint, args.limit, {"threshold": args.at}, args.from_hook)
+    if args.command == "health":
+        return health(root, sid)
     if args.command in ("check", "reserve"):
         measurement = check(sid, args.at)
         if args.command == "check":
@@ -282,7 +370,8 @@ def main():
         return reserve(root, sid, args.checkpoint, args.limit, measurement)
     deadline = time.monotonic() + args.wait
     while True:
-        result = update(root, sid, args.ticket, args.command, args.target)
+        result = update(root, sid, args.ticket, args.command, args.target,
+                        confirmed_stopped=args.confirmed_stopped)
         if result["action"] != "await_binding" or time.monotonic() >= deadline:
             return result
         time.sleep(0.5)

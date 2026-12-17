@@ -37,7 +37,7 @@ class EventRelayTests(unittest.TestCase):
         self.home = self.root / "fake-home"
         self.transcript = self.home / f"sessions/2025/02/01/rollout-2025-02-01T12-00-00-{A}.jsonl"
         self.transcript.parent.mkdir(parents=True)
-        self.event = dict(hook_event_name="PostToolUse", session_id=A, cwd=str(self.project),
+        self.event = dict(hook_event_name="PostToolUse", session_id=A, cwd=str(self.project), turn_id="one",
                           transcript_path=str(self.transcript), tool_input={"x": "NEVER_PRINT"},
                           tool_response="NEVER_PRINT")
         self.write_sample(8000)
@@ -70,7 +70,8 @@ class EventRelayTests(unittest.TestCase):
         return code
 
     def reserve(self, code, *options, **kwargs):
-        return self.invoke(RELAY, "reserve", "--from-hook", code, *options, **kwargs)
+        return self.invoke(RELAY, "reserve", "--checkpoint", self.checkpoint.name,
+                           "--from-hook", code, *options, **kwargs)
 
     def test_generated_command_acknowledges_after_transcript_is_gone(self):
         obj = self.invoke("-I", "-S", HOOK, "--project", self.project, "--print-config",
@@ -98,7 +99,8 @@ class EventRelayTests(unittest.TestCase):
         self.assertIsNone(self.hook(session_id=B, transcript_path=str(other)))
 
     def test_event_scope_and_threshold_do_not_create_a_ledger(self):
-        for changes in (dict(agent_id=A), dict(cwd=str(self.root)), dict(hook_event_name="Stop"),
+        for changes in (dict(agent_id=A), dict(agent_type="sub"), dict(turn_id=None),
+                        dict(permission_mode="plan"), dict(cwd=str(self.root)), dict(hook_event_name="Stop"),
                         dict(session_id=B), dict(transcript_path="relative"),
                         dict(transcript_path=None), dict(session_id="..")):
             self.assertIsNone(self.hook(**changes))
@@ -106,6 +108,32 @@ class EventRelayTests(unittest.TestCase):
         self.write_sample(7999)
         self.assertIsNone(self.hook())
         self.assertFalse(self.db.exists())
+
+    def test_new_turn_replaces_unspent_signal_and_invalid_reading_removes_it(self):
+        first = self.code(self.hook())
+        self.assertIsNone(self.hook())
+        second = self.code(self.hook(turn_id="two"))
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.reserve(first, fail=True)["action"], "blocked")
+        self.write_sample(10001)
+        self.assertIsNone(self.hook(turn_id="two"))
+        self.assertEqual(self.reserve(second, fail=True)["action"], "blocked")
+
+    def test_readonly_health_distinguishes_missing_audit_and_failed_stage(self):
+        self.assertEqual(self.invoke(RELAY, "health"), {"action": "unverified"})
+        self.assertFalse(self.db.exists())
+        self.assertIsNone(self.hook("--audit", turn_id=None))
+        self.assertEqual(self.invoke(RELAY, "health")["stage"], "event")
+        self.transcript.write_bytes(b"not JSON")
+        self.assertIsNone(self.hook("--audit"))
+        before = self.db.read_bytes()
+        health = self.invoke(RELAY, "health")
+        self.assertEqual((health["events"], health["stage"]), (2, "snapshot"))
+        self.assertEqual(self.invoke(RELAY, "health", sid=B), {"action": "unverified"})
+        self.assertEqual(self.db.read_bytes(), before)
+        self.transcript.unlink()
+        self.assertIsNone(self.hook("--audit"))
+        self.assertEqual(self.invoke(RELAY, "health")["stage"], "path")
 
     def test_wrong_code_session_project_and_threshold(self):
         code = self.code(self.hook())
@@ -144,6 +172,16 @@ class EventRelayTests(unittest.TestCase):
             replies = list(pool.map(lambda _: self.reserve(code), range(4)))
         self.assertCountEqual([r["action"] for r in replies], ["create_once"] + ["duplicate"] * 3)
         self.assertEqual(len({r["ticket"] for r in replies}), 1)
+
+    def test_binding_and_acceptance_must_run_in_the_intended_project(self):
+        ticket = self.reserve(self.code(self.hook()))["ticket"]
+        for command, sid, options in (("bind", A, ("--target", B)), ("accept", B, ())):
+            args = (RELAY, command, "--root", self.project, "--ticket", ticket, *options)
+            before = self.db.read_bytes()
+            self.assertEqual(self.invoke(*args, cwd=self.root, sid=sid, fail=True)["action"], "blocked")
+            self.assertEqual(self.db.read_bytes(), before)
+            result = self.invoke(*args, sid=sid)
+            self.assertEqual(result["action"], "bound" if command == "bind" else "accepted")
 
     def test_invalid_config_never_writes(self):
         for args in (["--audit"], ["--at", "3"], ["--project", self.project, "--at", "0"],
