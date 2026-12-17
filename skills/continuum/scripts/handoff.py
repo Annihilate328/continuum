@@ -50,7 +50,8 @@ def check(sid, threshold, transcript=None, *, audit=False):
     return dict(data, action=action, threshold=threshold)
 
 
-def fingerprint(root, name):
+def read_checkpoint(root, name):
+    """Read one stable, project-local progress record without following aliases."""
     if Path(name).anchor or ".." in Path(name).parts or any(
         part.rstrip(" .").lower() in {".private", ".git", ".pw-handoff"}
         for part in Path(name).parts
@@ -72,7 +73,12 @@ def fingerprint(root, name):
         raise ValueError("checkpoint changed")
     if not data.strip():
         raise ValueError("empty checkpoint")
-    return path.relative_to(root).as_posix(), hashlib.sha256(data).hexdigest()
+    return path.relative_to(root).as_posix(), data
+
+
+def fingerprint(root, name):
+    name, data = read_checkpoint(root, name)
+    return name, hashlib.sha256(data).hexdigest()
 
 
 def ledger_path(root, create=False):
@@ -103,6 +109,22 @@ def outstanding(db):
     # Inspection must also work on old ledgers without modifying them.
     columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
     return "accepted IS NULL" + (" AND closed IS NULL" if "closed" in columns else "")
+
+
+def checkpoint_locked(root, name, sid):
+    """A plain checkpoint can already be in transfer before its first delegation."""
+    try:
+        ledger_path(root).stat()
+    except FileNotFoundError:
+        return False
+    with closing(ledger(root, readonly=True)) as db:
+        columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
+        if not columns:
+            return False
+        active = " AND closed IS NULL" if "closed" in columns else ""
+        rows = db.execute("SELECT checkpoint FROM relay WHERE (accepted IS NULL OR source=?)"
+                          + active, (sid,))
+        return any(Path(row[0]) == Path(name) for row in rows)
 
 
 def pending(root):
@@ -233,7 +255,14 @@ def hook_measurement(db, root, sid, threshold, code):
 def reserve(root, sid, name, limit, measurement, hook_code=None):
     if hook_code is None and measurement["action"] != "handoff":
         return measurement
-    name, digest = fingerprint(root, name)
+    name, data = read_checkpoint(root, name)
+    if b"<!-- continuum-dispatch:" in data or b"<!-- /continuum-dispatch" in data:
+        # Only a record with a coordination section needs the optional protocol.
+        from dispatch import decode
+        _, board, _ = decode(data, root, name)
+        if board is not None and (board.get("owner") != sid or board.get("target") != "ticket"):
+            raise ValueError("freeze delegated work before reserving")
+    digest = hashlib.sha256(data).hexdigest()
     with closing(ledger(root, create=hook_code is None)) as db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS relay (

@@ -26,9 +26,9 @@ FILES = (
     "SKILL.md", "agents/openai.yaml",
     "assets/PROJECT.md", "assets/TASK.md", "assets/DELIVERY.md",
     "references/planning.md", "references/memory.md", "references/experiments.md",
-    "references/handoff.md", "references/delivery.md", "references/codex.md",
+    "references/handoff.md", "references/dispatch.md", "references/delivery.md", "references/codex.md",
     "scripts/workflow.py", "scripts/context_meter.py", "scripts/context_hook.py",
-    "scripts/handoff.py", "scripts/desktop.py",
+    "scripts/handoff.py", "scripts/dispatch.py", "scripts/desktop.py",
 )
 
 
@@ -159,6 +159,18 @@ class PackageTests(unittest.TestCase):
             self.assertNotIn(title.encode(), proc.stdout)
             return json.loads(proc.stdout) if proc.stdout else None
 
+        # The only record also contains a delegated task awaiting a human decision.
+        coordinator = scripts / "dispatch.py"
+        record = doc.relative_to(root)
+        def change(sid, **event):
+            digest = hashlib.sha256(doc.read_bytes()).hexdigest()
+            return run(coordinator, record, "--expect", digest, event=event, sid=sid)
+
+        change(src, op="plan", id=task_id, goal=uuid.uuid4().hex, inputs=uuid.uuid4().hex,
+               check=uuid.uuid4().hex, limits=uuid.uuid4().hex, needs=[], writes=[], limit=1)
+        change(src, op="ask", id=task_id, scope="local", question=uuid.uuid4().hex)
+        frozen = change(src, op="freeze", target="ticket", proof=uuid.uuid4().hex)
+        self.assertTrue(frozen["frozen"])
         setup = run(desktop, "prepare", "--root", root, "--review-create", event=listing)
         self.assertIn(str(base / SKILL / "SKILL.md"), setup["instructions"])
         commands = {k: v[0]["hooks"][0]["command"] for k, v in setup["hooks"].items()}
@@ -207,6 +219,10 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(accepted["action"], "accepted")
         self.assertEqual(root / accepted["checkpoint"], doc)
         self.assertEqual(accepted["sha256"], hashlib.sha256(doc.read_bytes()).hexdigest())
+        self.assertEqual(accepted["sha256"], frozen["sha256"])
+        successor = change(dst, op="take", ticket=ticket, proof=uuid.uuid4().hex)
+        self.assertEqual((successor["waiting"], successor["ready"]), ([task_id], []))
+        self.assertEqual(run(coordinator, record, sid=dst)["board"]["owner"], dst)
         self.assertEqual(list(root.glob("records/*.md")), [doc])
         self.assertFalse((root / "PROJECT.md").exists())
         # The new owner uses the same portable package to seal and verify a local result.
