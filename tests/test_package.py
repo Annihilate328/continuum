@@ -32,6 +32,20 @@ FILES = (
 )
 
 
+class RepositoryTests(unittest.TestCase):
+    def test_no_stored_test_inputs_or_outputs(self):
+        directory = ROOT / "tests"
+        unexpected = []
+        for entry in directory.iterdir():
+            if entry.name in {"__pycache__", ".pytest_cache", ".private"}:
+                continue
+            if entry.is_symlink() or not entry.is_file() or (
+                entry.suffix != ".py" and entry.name != "REVIEW.md"
+            ):
+                unexpected.append(entry.name)
+        self.assertEqual(sorted(unexpected), [])
+
+
 class PackageTests(unittest.TestCase):
     def setUp(self):
         temp = shell_workspace()
