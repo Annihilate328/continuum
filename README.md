@@ -15,7 +15,17 @@
 
 > 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前任务。先看已有成果和本轮要求，能直接完成就直接交付。复杂工作按需调研和分工，先做最能改变结果的一步，再完成和验收。只维护一处当前状态，需要换会话时提前准备接手信息。
 
-**当前聊天变长，准备交出**
+**在 Codex 桌面端自动监测和换聊**
+
+> 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 推进当前项目并监控本会话上下文。在安全点检查实际用量，达到 80% 且还有工作时，允许在本机同一项目内自动新建一次独立聊天并传递必要任务。保存当前状态、交出写入权，核对新聊天的接手回执。无需我手工建聊或复制。不要重复外部操作，不要删除或归档原聊天。
+
+把这段授权和需要完成的任务一起给主 Agent。已启动的 Agent 用 [Codex 自动交接协议](skills/personal-workflow/references/codex.md)在关键节点采样，达到阈值时先提醒，再通过桌面工具创建和绑定新聊天。默认一条链最多换一次。继续交接只在用户明确指定次数、宿主工具允许时进行。授权限本次任务。
+
+- **使用条件**　Python 3.9+、可读的本机 Codex 当前会话记录、同项目可写目录，以及桌面建聊和回读工具。占用率取最近一次请求总量除以模型窗口，是近似值。无法采样时不猜测。
+- **本机记录**　登记回执保存在目标项目的 `.pw-handoff/local.sqlite3`，不含对话正文。请排除该目录，不把数据库提交或打包。只接收一次，文件变更、重复回执或超时均停止自动重试。记录不能代替文件锁。
+- **可选提醒**　用 `python -B skills/personal-workflow/scripts/context_hook.py --print-config` 生成项目级配置建议。命令不写配置。[Codex Hooks](https://learn.chatgpt.com/docs/hooks) 需要信任审核。使用阶段采样无需安装 Hook。脚本不会常驻或在 Codex 退出后调度聊天。
+
+**当前聊天变长，准备手动交出**
 
 > 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 在安全点准备换人。保存当前成果，更新现有记录，写明未完成动作、写入权、持续限制和证据位置。给我可直接贴到新聊天的接手提示词，交出后停止相关写入。
 
@@ -23,7 +33,7 @@
 
 > 请按 `E:/experiment-workflow/skills/personal-workflow/SKILL.md` 接手当前项目。先核对最新要求、进度记录、实际成果和在途任务。确认写入权后，简报核验依据并继续完成下一步。状态不明的外部动作不要重做。
 
-交接时应附上当前项目记录的位置或旧会话生成的提示词。新会话拿不到旧文件时，改用可移交的必要事实和正文。Skill 提供[交接步骤](skills/personal-workflow/references/handoff.md)，需要宿主支持才能自动创建会话或调度子 Agent。它没有常驻进程，也不会自行获取上下文占用率。
+手动交接时应附上当前项目记录的位置或旧会话生成的提示词。新会话拿不到旧文件时，改用可移交的必要事实和正文。通用[交接步骤](skills/personal-workflow/references/handoff.md)也适用于没有桌面工具的环境。
 
 简单任务可只用对话。跨阶段协作可复用已有记录，或选用[项目主页](skills/personal-workflow/assets/PROJECT.md)和[任务单](skills/personal-workflow/assets/TASK.md)。[记忆管理](skills/personal-workflow/references/memory.md)区分长期偏好、项目状态、任务状态和原件，避免把某次特例当成长期要求。
 
@@ -67,6 +77,6 @@ python -B tools/package.py
 
 生成的 `dist/personal-workflow.zip` 和 `dist/experiment-workflow.zip` 各含对应技能的运行文件。打包工具输出字节数和 SHA-256，排除测试数据与项目记录。新增运行必需的文件时同步检查打包清单。
 
-**通用性和 Agent 交接复测**　按[请求与模拟材料](tests/personal/requests.md)安排独立会话，再对照[行为复核要点](tests/personal/expected.md)检查实际结果。自动化测试覆盖输入准备、链接、打包和脚本，无法代替独立会话。
+**通用性和 Agent 交接复测**　按[请求与模拟材料](tests/personal/requests.md)安排独立会话，再对照[行为复核要点](tests/personal/expected.md)检查实际结果。另有[桌面自动换聊实测方法](tests/personal/desktop.md)。自动化测试覆盖采样、提示、票据、并发、输入准备和打包，无法代替独立会话。
 
 行为复测时，给新的会话提供 Skill 路径、[一个模拟请求](tests/cases/requests.md)和对应 CSV，保留[判断依据](tests/cases/expected.md)用于事后复核。解压后可用 `python -B tests/test_workflow.py <解压后的技能目录>` 对便携版单独跑命令行测试。

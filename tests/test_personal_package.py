@@ -16,6 +16,8 @@ FILES = (
     "SKILL.md", "agents/openai.yaml", "assets/PROJECT.md", "assets/TASK.md",
     "references/delivery.md", "references/handoff.md", "references/memory.md",
     "references/planning.md",
+    "references/codex.md", "scripts/context_meter.py", "scripts/context_hook.py",
+    "scripts/handoff.py",
 )
 
 
@@ -72,6 +74,16 @@ class PersonalPackageTests(unittest.TestCase):
         (self.source / "references/handoff.md").unlink()
         self.build(success=False)
         self.assertEqual(original, self.zip.read_bytes())
+
+    def test_upgrade_from_first_release(self):
+        self.zip.parent.mkdir()
+        with ZipFile(self.zip, "w") as old:
+            old.comment = b"personal-workflow/tools/package.py/v1"
+            for name in FILES[:8]:
+                old.writestr(f"{SKILL}/{name}", b"previous revision")
+        self.build()
+        with ZipFile(self.zip) as new:
+            self.assertEqual(new.namelist(), [f"{SKILL}/{name}" for name in FILES])
 
     def test_matching_filenames_without_marker_are_preserved(self):
         self.zip.parent.mkdir()

@@ -30,6 +30,10 @@ FILES = {
         "references/handoff.md",
         "references/memory.md",
         "references/planning.md",
+        "references/codex.md",
+        "scripts/context_meter.py",
+        "scripts/context_hook.py",
+        "scripts/handoff.py",
     ),
 }
 
@@ -61,7 +65,12 @@ def check_destination(output, marker, files):
     except FileNotFoundError:
         return
     with ZipFile(output) as old:
-        if old.comment != marker or old.namelist() != list(files):
+        names = list(files)
+        recognized = [names]
+        if output.name == "personal-workflow.zip":
+            # The original portable release contained only the eight documents.
+            recognized.append(names[:8])
+        if old.comment != marker or old.namelist() not in recognized:
             raise ValueError(f"Refusing to overwrite an unrecognized archive at {output}")
 
 

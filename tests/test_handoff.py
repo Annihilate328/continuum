@@ -1,0 +1,160 @@
+"""Exercise handoff coordination with fake metering and temporary projects only."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import importlib.util
+import os
+from pathlib import Path
+import sys
+import tempfile
+from threading import Barrier
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "skills/personal-workflow/scripts/handoff.py"
+spec = importlib.util.spec_from_file_location("handoff", SCRIPT)
+handoff = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, context_meter=SimpleNamespace(sample=Mock(side_effect=AssertionError))):
+    spec.loader.exec_module(handoff)
+
+A, B, C = (f"00000000-0000-7000-8000-{n:012d}" for n in range(1, 4))
+
+
+def reading(percent, age=0):
+    stamp = datetime.now(timezone.utc) - timedelta(seconds=age)
+    return dict(used=round(percent * 100), window=10000, percent=percent,
+                observed_at=stamp.isoformat().replace("+00:00", "Z"))
+
+
+class HandoffTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve() / "模拟 项目"
+        self.root.mkdir()
+        self.checkpoint = self.root / "PROJECT.md"
+        self.checkpoint.write_bytes(b"saved")
+
+    def cli(self, sid, *args):
+        with patch.dict(os.environ, CODEX_THREAD_ID=sid, CODEX_HOME=str(self.root)), \
+                patch.object(sys, "argv", [str(SCRIPT), *args, "--root", str(self.root)]):
+            return handoff.main()
+
+    def reserve(self, sid=A, limit=1):
+        return handoff.reserve(self.root, sid, self.checkpoint.name, limit,
+                               dict(reading(80), action="handoff"))
+
+    def test_threshold_uses_current_unrounded_reading(self):
+        samples = [reading(79.99), reading(80), reading(80)]
+        with patch.object(handoff, "sample", side_effect=samples) as sample:
+            self.assertEqual(self.cli(A, "reserve")["action"], "monitor")
+            self.assertEqual(self.cli(A, "reserve", "--at", "90")["action"], "monitor")
+            self.assertFalse((self.root / ".pw-handoff").exists())
+            self.assertEqual(self.cli(A, "reserve")["action"], "create_once")
+            self.assertEqual([call.args for call in sample.call_args_list], [(A,)] * 3)
+
+    def test_invalid_samples_do_not_reserve(self):
+        samples = [reading(99, 610), reading(99, -45), ValueError("missing"), OSError("no access"),
+                   dict(reading(99), observed_at="2025-01-01T00:00:00")]
+        with patch.object(handoff, "sample", side_effect=samples):
+            for _ in samples:
+                self.assertEqual(self.cli(A, "reserve"), {"action": "unavailable"})
+        self.assertFalse((self.root / ".pw-handoff").exists())
+
+    def test_binding_and_recipient_required(self):
+        ticket = self.reserve()["ticket"]
+        self.assertEqual(handoff.update(self.root, B, ticket, "accept")["action"], "await_binding")
+        self.assertEqual(handoff.update(self.root, A, ticket, "status")["action"], "reserved")
+        for sid, target in [(B, C), (A, A), (A, "invalid")]:
+            with self.assertRaises(ValueError):
+                handoff.update(self.root, sid, ticket, "bind", target)
+        handoff.update(self.root, A, ticket, "bind", B)
+        for sid, command, target in [(A, "bind", C), (A, "accept", None),
+                                     (C, "accept", None), (C, "status", None)]:
+            with self.assertRaises(ValueError):
+                handoff.update(self.root, sid, ticket, command, target)
+        self.assertEqual(handoff.update(self.root, B, ticket, "status")["action"], "bound")
+
+    def test_recipient_can_wait_for_late_binding(self):
+        ticket = self.reserve()["ticket"]
+        with patch.object(handoff, "time", wraps=time) as clock:
+            clock.sleep.side_effect = lambda _: handoff.update(self.root, A, ticket, "bind", B)
+            result = self.cli(B, "accept", "--ticket", ticket, "--wait", "5")
+        self.assertEqual(result["action"], "accepted")
+        self.assertEqual(handoff.update(self.root, A, ticket, "status"), result)
+
+    def test_invalid_checkpoint_cannot_create_ticket(self):
+        with patch.object(Path, "resolve", side_effect=AssertionError("unexpected path lookup")):
+            for name in (".PRIVATE/data", ".git/config", ".pw-handoff/local.sqlite3"):
+                with self.assertRaises(ValueError):
+                    handoff.fingerprint(self.root, name)
+        outside = self.root.parent / "outside.md"
+        outside.write_bytes(b"outside")
+        for name, content in [(str(outside), b"saved"), ("PROJECT.md", b" \n"),
+                              ("PROJECT.md", b"x" * 1048577)]:
+            self.checkpoint.write_bytes(content)
+            with self.assertRaises(ValueError):
+                handoff.reserve(self.root, A, name, 1, {"action": "handoff"})
+        self.assertFalse((self.root / ".pw-handoff").exists())
+
+    def test_changed_or_expired_ticket_keeps_writes_blocked(self):
+        ticket = self.reserve()["ticket"]
+        handoff.update(self.root, A, ticket, "bind", B)
+        self.checkpoint.write_bytes(b"newer")
+        self.assertEqual(handoff.update(self.root, B, ticket, "accept")["action"], "changed")
+        self.checkpoint.write_bytes(b"saved")
+        with patch.object(handoff, "time", wraps=time) as clock:
+            clock.time.return_value = time.time() + 1810
+            self.assertEqual(handoff.update(self.root, B, ticket, "accept")["action"], "expired")
+        self.assertEqual(handoff.update(self.root, A, ticket, "status")["action"], "bound")
+        self.assertEqual(self.reserve(C)["action"], "pending")
+
+    def test_interrupted_creation_and_acceptance_are_recoverable(self):
+        ticket = self.reserve()["ticket"]  # The caller lost the create response.
+        self.assertEqual(self.reserve(), {"action": "duplicate", "ticket": ticket})
+        self.assertEqual(self.reserve(C)["action"], "pending")
+        handoff.update(self.root, A, ticket, "bind", B)
+        with patch.object(handoff, "fingerprint", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                handoff.update(self.root, B, ticket, "accept")
+        self.assertEqual(handoff.update(self.root, B, ticket, "status")["action"], "bound")
+        self.assertEqual(handoff.update(self.root, B, ticket, "accept")["action"], "accepted")
+
+    def test_limit_cannot_be_reset_or_used_before_acceptance(self):
+        ticket = self.reserve(limit=2)["ticket"]
+        handoff.update(self.root, A, ticket, "bind", B)
+        self.assertEqual(self.reserve(B, 3)["action"], "limit")
+        handoff.update(self.root, B, ticket, "accept")
+        second = self.reserve(B, 3)
+        self.assertEqual(second["remaining"], 0)
+        with self.assertRaises(ValueError):
+            handoff.update(self.root, B, second["ticket"], "bind", A)
+        handoff.update(self.root, B, second["ticket"], "bind", C)
+        handoff.update(self.root, C, second["ticket"], "accept")
+        self.assertEqual(self.reserve(C, 3)["action"], "limit")
+        self.assertEqual(self.reserve(A, 3)["action"], "duplicate")
+
+    def test_racing_reservations_and_claims_have_one_winner(self):
+        def race(operation):
+            barrier = Barrier(4, timeout=10)
+
+            def worker(_):
+                barrier.wait()
+                return operation()
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return list(pool.map(worker, range(4)))
+
+        results = race(self.reserve)
+        self.assertCountEqual([r["action"] for r in results], ["create_once"] + ["duplicate"] * 3)
+        ticket, = {r["ticket"] for r in results}
+        handoff.update(self.root, A, ticket, "bind", B)
+        claims = race(lambda: handoff.update(self.root, B, ticket, "accept"))
+        self.assertCountEqual([r["action"] for r in claims], ["accepted"] + ["already_accepted"] * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

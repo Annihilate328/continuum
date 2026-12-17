@@ -41,7 +41,8 @@ class PackageTests(unittest.TestCase):
         with ZipFile(self.zip) as archive:
             self.assertCountEqual(archive.namelist(), ["experiment-workflow/" + f for f in FILES])
             archive.extractall(self.repo / "unpack")
-        skill = self.repo / "unpack/experiment-workflow"
+        # Compare physical paths even when the Windows temp root is a junction.
+        skill = (self.repo / "unpack/experiment-workflow").resolve()
         for name in FILES:
             member = skill / name
             self.assertEqual(member.read_bytes(), (ROOT / SKILL / name).read_bytes())
