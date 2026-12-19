@@ -1,0 +1,56 @@
+/* Keep task context visible while changing the working section. */
+#view>.overview-nav{display:flex;gap:4px;align-items:center;flex-wrap:wrap;background:#e8edf6;border-radius:11px;padding:5px;margin-block:13px 10px}
+#view>.overview-nav a{background:transparent;border:1px solid transparent;border-radius:8px;color:#445470;padding:8px 11px;margin:0;display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600}
+#view>.overview-nav a:hover{background:#ffffff99;color:var(--brand);text-decoration:none}
+#view>.overview-nav a[aria-current]{background:#fff;color:#204aca;border-color:#dbe4f5;box-shadow:0 1px 3px #2337610d}
+#view:has(>.overview-nav)>.strip{margin-bottom:7px;color:var(--muted)}
+#view:has(>.overview-nav)>.plan-strip{margin-top:10px}
+#view:has(>.overview-nav)>.goal-progress{margin-top:10px}
+#view:has(>.overview-nav)>.team{margin:10px 0 14px}
+#view:has(>.overview-nav)>.team.big{margin:0}
+.focus-lane,.lane-tabs,.lane-pager,#flow-filter{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.focus-lane{padding:9px 1px 2px;justify-content:space-between;overflow-wrap:anywhere}
+.focus-lane>div:first-child{flex:1 1 310px;min-width:0}
+.focus-lane b{font-size:16px;line-height:1.45;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.focus-lane small{font-size:12px;margin-top:3px}
+#network{margin:0;overflow-wrap:anywhere}
+#network article{margin-top:12px}
+#flow-filter{align-items:flex-end;margin:10px 0 14px}
+#flow-filter label{display:grid;gap:4px;flex:1 1 180px;font-size:12px;font-weight:600;color:var(--muted);min-width:0}
+#flow-filter label:nth-child(2){flex:2 1 250px}
+#flow-filter :is(input,select){width:100%;height:38px;font-size:14px;min-width:0}
+.flow-lane{container-type:inline-size}
+.flow-lane .line>div:first-child{flex:1 1 360px;min-width:0}
+.flow-lane .line .strong{font-size:15px}
+.flow-lane .line .pill{margin-left:8px}
+.flow-steps{display:flex;gap:24px;position:relative;background:#f5f8fd;border:1px solid #e9eef7;margin-top:16px;border-radius:11px;padding:13px;isolation:isolate}
+.flow-steps>svg{position:absolute;inset:0;width:100%;height:100%;z-index:-1;fill:none;stroke:#7690bf;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.6;pointer-events:none}
+.flow-steps:is(.depth-4,.depth-5,.depth-6){padding-block:30px}
+.flow-steps .long-edge{stroke:#96a9c7;stroke-width:1.2}
+.flow-layer{flex:1 1 0;min-width:0;display:grid;align-content:center;gap:10px}
+.flow-mini{border:1px solid #d7e1f2;border-radius:9px;background:#fff;display:grid;gap:5px;padding:11px 12px;color:var(--muted);font-size:12px;line-height:1.5;min-width:0;overflow-wrap:anywhere}
+.flow-mini:hover{text-decoration:none;border-color:#82a7fa;background:#f8fbff}
+.flow-mini strong,.mini-meter b{color:var(--ink);font-size:13px}
+.mini-heading{display:flex;align-items:center;gap:4px;justify-content:space-between;flex-wrap:wrap}
+.mini-heading strong{flex:1 1 78px}
+.mini-heading .pill{font-size:11px}
+.mini-deps{font-size:11px}
+.flow-mini:is(.state-running,.state-active,.state-starting){border-color:#7098f8;border-left-width:3px}
+.flow-mini:is(.state-waiting,.state-pending,.state-blocked,.state-unknown){border-color:#e6b160}
+.lane-pager{justify-content:center;margin:17px 0}
+@container (max-width: 885px){.flow-steps:is(.depth-4,.depth-5,.depth-6){display:grid;gap:8px}.flow-steps:is(.depth-4,.depth-5,.depth-6)>svg{display:none}.flow-steps:is(.depth-4,.depth-5,.depth-6) .flow-layer{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}}
+@container (max-width: 640px){.flow-steps{display:grid;gap:8px;padding:9px}.flow-steps>svg{display:none}.flow-layer{grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr))}}
+@media(max-width:690px){
+ #view>.overview-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));padding:4px;gap:4px}
+ #view>.overview-nav a{font-size:12px;justify-content:center;padding:7px 1px;min-width:0;text-align:center}
+ #view>.overview-nav svg{display:none}
+ #view>.overview-nav:has(a:nth-child(7)){grid-template-columns:repeat(12,minmax(0,1fr))}
+ #view>.overview-nav:has(a:nth-child(7)) a{grid-column:span 3}
+ #view>.overview-nav:has(a:nth-child(7)) a:nth-last-child(-n+3){grid-column:span 4}
+ .focus-lane .actions,.lane-tabs{gap:6px}
+ .flow-lane .actions .button,.lane-tabs .button{padding-inline:8px;font-size:12px}
+ .focus-lane .actions{justify-content:flex-start}
+ #flow-filter{gap:6px}
+ #flow-filter label{flex-basis:100%}
+ .flow-mini{padding:9px 10px}
+}

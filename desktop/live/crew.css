@@ -1,0 +1,6 @@
+.crew-impact,.crew-fit,.crew-info{overflow-wrap:anywhere;background:#f1f6ff;color:var(--muted);font-size:13px;border-radius:9px;padding:11px 13px;margin-block:10px}
+.crew-impact strong,.crew-info summary{color:#284495;font-weight:600}
+.crew-fit button{margin:9px 8px 3px 0}.crew-fit button:disabled{cursor:default}
+.crew-info{background:#f8faff;margin:0;border-radius:0;border-block-start:1px solid var(--line);padding-inline:20px}
+.crew-info summary{font-size:12px}.crew-info[open] summary{margin-bottom:9px}
+.crew-impact p,.crew-impact small,.crew-info p,.crew-info small{margin-top:6px}

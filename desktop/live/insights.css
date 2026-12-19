@@ -1,0 +1,26 @@
+.insight-scope,.insight-cards,.insight-figures,.trend-bars{display:flex;gap:10px}
+.insight-scope{flex-wrap:wrap;margin:16px 0;align-items:center}
+.insight-scope span{flex:1}
+.insights article{margin:13px 0}
+.insights .line{flex-wrap:wrap;gap:10px}
+.insights p{font-size:13px;color:var(--muted);margin:10px 0}
+.insight-cards,.insight-figures{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.insight-card{padding:15px 16px;color:var(--ink);background:var(--paper);border:1px solid var(--line);border-radius:12px}
+.insight-card strong,.insight-figures b{font-size:clamp(18px,1.6vw,24px);display:block;margin:5px 0;overflow-wrap:anywhere}
+.insight-figures{margin:8px 0}
+.insight-card strong{color:#153977}
+.insight-coverage{padding-block:14px}
+.insight-coverage details,.insights h3{margin-top:9px}
+.insights .pill{white-space:normal}
+.trend-bars{gap:4px;overflow-x:auto;align-items:flex-end;padding:6px 2px 8px;scrollbar-color:#cad4eb transparent}
+.trend-bar{display:flex;align-items:center;flex-direction:column;gap:4px;min-width:72px;flex:1;border:1px solid transparent;border-radius:7px;padding:8px 2px 3px;font-size:12px;color:#4866d6;font-variant-numeric:tabular-nums}
+.trend-bar b{color:var(--ink);font-weight:600}
+.trend-bar small{height:18px;font-size:11px;margin:0}
+.trend-bar span{color:#354661}
+.trend-bar:hover,.trend-bar:focus-visible,.trend-bar[aria-current]{text-decoration:none;color:#153bc1;border-color:#abbef3;background:#f0f5ff}
+.insight-findings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px;margin:14px 0}
+.insight-findings>div{background:var(--canvas);padding:13px 16px;border-radius:9px;font-size:13px;overflow-wrap:anywhere}
+.insight-findings p{margin:6px 0}
+.insights-break{padding-top:12px;border-top:1px solid var(--line)}
+@media(max-width:1100px){.insight-cards,.insight-figures{grid-template-columns:repeat(2,minmax(0,1fr))}.insight-scope span{display:none}}
+@media(max-width:560px){.insight-scope{gap:6px}.insight-card{padding:9px 10px}.insight-card small{font-size:11px}.insight-cards{gap:7px}.insights article{padding:12px}.insights .line>div{max-width:100%}.insight-scope .button{padding-inline:9px}.insight-card strong{font-size:17px}.trend-bar{min-width:68px}}

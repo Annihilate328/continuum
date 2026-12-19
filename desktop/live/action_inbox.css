@@ -1,0 +1,109 @@
+.action-inbox {
+  container-type: inline-size;
+  min-inline-size: 0;
+  margin-block-start: 16px;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.action-inbox .inbox-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-block-end: 10px;
+}
+
+.action-inbox .inbox-count,
+.action-inbox .inbox-kind {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.action-inbox .inbox-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.action-inbox .inbox-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  align-items: baseline;
+  gap: 3px 14px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 8px 10px;
+  border-color: var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.action-inbox .inbox-item:hover {
+  border-color: var(--brand);
+  background: var(--soft);
+}
+
+.action-inbox .inbox-item > span {
+  min-inline-size: 0;
+}
+
+.action-inbox .inbox-kind {
+  justify-self: start;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--canvas);
+}
+
+.action-inbox .inbox-kind-urgent {
+  background: #ffe8e5;
+  color: #ae301f;
+}
+
+.action-inbox .inbox-location,
+.action-inbox .inbox-detail {
+  color: var(--muted);
+}
+
+.action-inbox .inbox-action {
+  color: var(--brand);
+  font-weight: 650;
+}
+
+.action-inbox .inbox-more {
+  margin-block-start: 8px;
+  padding: 8px 0 0;
+  border-block-start: 1px solid var(--line);
+}
+
+.action-inbox .inbox-more > summary {
+  padding: 4px;
+  border-radius: 6px;
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.action-inbox .inbox-more > .inbox-list {
+  margin-block-start: 6px;
+}
+
+.action-inbox .inbox-item:focus-visible,
+.action-inbox .inbox-more > summary:focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 2px;
+}
+
+@container (min-width: 42rem) {
+  .action-inbox .inbox-item {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.3fr) minmax(0, 2.4fr) minmax(0, 1fr);
+  }
+}

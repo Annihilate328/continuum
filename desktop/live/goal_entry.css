@@ -1,0 +1,148 @@
+.goal-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: clamp(12px, 2vw, 18px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.goal-entry .goal-entry-projects {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-block-end: 12px;
+}
+
+.goal-entry .goal-entry-project-field {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+}
+
+.goal-entry :is(#goal-project, #goal-input) {
+  min-inline-size: 0;
+  inline-size: 100%;
+  margin-block-start: 4px;
+  font-size: 1rem;
+}
+
+.goal-entry #goal-project {
+  text-overflow: ellipsis;
+}
+
+.goal-entry #goal-input {
+  resize: vertical;
+}
+
+.goal-entry :is(#goal-create, #goal-run) {
+  min-block-size: 36px;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.goal-entry #goal-run {
+  justify-self: start;
+  margin-block-start: 12px;
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--paper);
+}
+
+.goal-entry #goal-run:enabled:hover {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.goal-entry :is(#goal-create, #goal-run):disabled {
+  cursor: default;
+}
+
+.goal-entry #goal-preview {
+  min-inline-size: 0;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.goal-entry #goal-preview:not(:empty) {
+  margin-block-start: 12px;
+}
+
+.goal-entry .goal-entry-status {
+  margin: 0;
+  color: var(--ink);
+  white-space: pre-line;
+}
+
+.goal-entry .goal-entry-scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin-block-start: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--canvas);
+}
+
+.goal-entry .goal-entry-branches {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 8px;
+}
+
+.goal-entry .goal-entry-branches > div {
+  min-inline-size: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+
+.goal-entry .goal-entry-list {
+  margin: 4px 0 0;
+  padding-inline-start: 1.3em;
+}
+
+.goal-entry .goal-entry-list code {
+  font: 0.95em/1.5 ui-monospace, Consolas, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.goal-entry .goal-entry-inputs {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.goal-entry .goal-entry-inputs summary {
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--brand);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.goal-entry .goal-entry-inputs[open] summary {
+  background: var(--soft);
+}
+
+.goal-entry .goal-entry-scope p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.goal-entry .goal-entry-inputs p {
+  margin: 4px 6px 0;
+}
+
+.goal-entry :is(#goal-project, #goal-create, #goal-input, #goal-run, .goal-entry-inputs summary):focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}

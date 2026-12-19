@@ -1,0 +1,38 @@
+.project-guide {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 0.75rem;
+  border-radius: 0.625rem;
+  background: var(--soft);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-guide > p {
+  flex: 1 1 18rem;
+  min-inline-size: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: inherit;
+}
+
+.project-guide > button {
+  box-sizing: border-box;
+  display: block;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.project-guide > button:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}

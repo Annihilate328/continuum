@@ -1,0 +1,217 @@
+.team-graph {
+  --team-graph-ink: #18233b;
+  --team-graph-muted: #52647e;
+  --team-graph-line: #d3ddeb;
+  /* The side gutter fits all tracks in the densest supported graph. */
+  --team-graph-gutter: 34px;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  container: team-graph / inline-size;
+  flex: 1 0 auto;
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding-block: 22px;
+  background: #f5f7fb;
+  color: var(--team-graph-ink);
+  overflow-wrap: anywhere;
+}
+
+.team-graph .team-graph__layers,
+.team-graph .team-graph__list {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.team-graph .team-graph__layers {
+  gap: 48px;
+  padding-inline: var(--team-graph-gutter);
+}
+
+.team-graph .team-graph__list {
+  gap: 12px;
+  padding-inline: 16px;
+  inline-size: min(100%, 920px);
+  justify-self: center;
+}
+
+.team-graph .team-graph__level {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-inline-size: 0;
+}
+
+.team-graph .team-graph__node {
+  inline-size: min(100%, 560px);
+  min-inline-size: 0;
+  border-radius: 13px;
+  background: #fff;
+  box-shadow: 0 0 0 1px var(--team-graph-line);
+}
+
+.team-graph .team-graph__list .team-graph__node {
+  inline-size: 100%;
+}
+
+.team-graph .team-graph__relations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  padding: 7px 10px 9px;
+  color: var(--team-graph-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.team-graph .team-graph__relations strong {
+  color: var(--team-graph-ink);
+  font-weight: 600;
+}
+
+.team-graph .team-graph__planning {
+  margin: 14px var(--team-graph-gutter) 0;
+  color: var(--team-graph-muted);
+  text-align: center;
+}
+
+.team-graph .team-graph__wires {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke: #526d98;
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.team-graph .team-graph__node > .node {
+  --size: 32px;
+  --tone: #3159a8;
+  min-inline-size: 0;
+  padding: 10px 12px;
+  color: var(--team-graph-ink);
+  background: #fff;
+  border-color: var(--team-graph-line);
+  box-shadow: none;
+}
+
+.team-graph .team-graph__node > .node.role-plan {
+  border-color: #829bce;
+}
+
+.team-graph .team-graph__node > .node:is(.s-blocked, .s-failed, .s-unknown) {
+  border-color: #c47b70;
+}
+
+.team-graph .team-graph__node > .node:is(.s-waiting, .s-confirm, .s-revise, .s-decision) {
+  border-color: #ba925b;
+}
+
+.team-graph .team-graph__node > .node:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  color: var(--team-graph-ink);
+  background: #edf3ff;
+  border-color: var(--tone);
+}
+
+.team-graph .node :is(.node-id, .nodemeter, .node-info) {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-inline-size: 0;
+  white-space: normal;
+}
+
+.team-graph .node .node-id,
+.team-graph .node .nodemeter b {
+  color: var(--team-graph-ink);
+}
+
+.team-graph .node .node-id strong {
+  flex: 1 1 5em;
+  min-inline-size: 0;
+}
+
+.team-graph .node .node-state {
+  color: #34568e;
+  white-space: normal;
+}
+
+.team-graph .node:is(.s-accepted, .s-reported, .s-completed) .node-state {
+  color: #14684c;
+}
+
+.team-graph .node:is(.s-depends, .s-open, .s-cancelled) .node-state {
+  color: var(--team-graph-muted);
+}
+
+.team-graph .node:is(.s-pending, .s-waiting, .s-confirm, .s-decision, .s-paused, .s-revise) .node-state {
+  color: #854909;
+}
+
+.team-graph .node:is(.s-blocked, .s-failed, .s-unknown) .node-state {
+  color: #a43b2d;
+}
+
+.team-graph .node :is(.nodemodel, .nodemodel span, .nodemeter, .node-info) {
+  color: var(--team-graph-muted);
+}
+
+.team-graph .node .node-info {
+  border-color: var(--team-graph-line);
+}
+
+.team-graph .node :is(.nodemeter progress, .empty-meter) {
+  background: #dce6f6;
+}
+
+.team-graph .node .nodemeter progress::-webkit-progress-bar {
+  background: #dce6f6;
+}
+
+@container team-graph (min-width: 360px) {
+  .team-graph--columns-1 .team-graph__level {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .team-graph--columns-1 .team-graph__level > .team-graph__node {
+    flex: 0 1 290px;
+  }
+}
+
+@container team-graph (min-width: 584px) {
+  .team-graph--columns-2 .team-graph__level {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .team-graph--columns-2 .team-graph__level > .team-graph__node {
+    flex: 0 1 290px;
+  }
+}
+
+@container team-graph (min-width: 850px) {
+  .team-graph--columns-3 .team-graph__level {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .team-graph--columns-3 .team-graph__level > .team-graph__node {
+    flex: 0 1 290px;
+  }
+}
+
+@container team-graph (min-width: 1116px) {
+  .team-graph--columns-4 .team-graph__level {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+  .team-graph--columns-4 .team-graph__level > .team-graph__node {
+    flex: 0 1 290px;
+  }
+}

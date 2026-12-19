@@ -1,0 +1,68 @@
+.project-intake,
+.project-intake .intake-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.65em;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.project-intake :is(p, label, details, dl, dd) {
+  margin: 0;
+}
+
+.project-intake #intake-pick {
+  justify-self: start;
+  max-inline-size: 100%;
+  white-space: normal;
+}
+
+.project-intake input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.project-intake :is(button, input, summary):focus-visible {
+  outline: 2px solid var(--brand, #2854df);
+  outline-offset: 2px;
+}
+
+.project-intake details {
+  padding-block-start: 0.65em;
+}
+
+.project-intake summary {
+  cursor: pointer;
+}
+
+.project-intake .intake-fields {
+  margin-block-start: 0.65em;
+}
+
+.project-intake #intake-result:not(:empty) {
+  padding: 0.65em 0.8em;
+  border: 1px solid var(--line, #dfe5ef);
+  border-radius: 8px;
+  background: #f6f8fd;
+}
+
+.project-intake #intake-result dl {
+  display: grid;
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
+  gap: 0.2em 0.65em;
+}
+
+.project-intake #intake-result code {
+  display: block;
+  margin-block: 0.25em;
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+
+.project-intake #intake-result .intake-error {
+  color: #ac3225;
+  white-space: pre-wrap;
+}

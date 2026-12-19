@@ -1,0 +1,4 @@
+.record-help{background:var(--bg,#f5f7fc);padding:12px 15px;border-radius:10px;margin:9px 0;color:inherit;overflow-wrap:anywhere}
+.record-help b{font-size:14px}.record-help p{margin:.25rem 0;font-size:13px}
+.record-meter{font-size:13px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;color:var(--muted)}
+.record-help[data-dispatch="check"]{border-inline-start:3px solid #bf6902}
