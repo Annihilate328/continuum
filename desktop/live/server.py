@@ -16,6 +16,7 @@ import template_access
 import goals
 import local_folder
 import local_service
+import brand_assets
 import idea_assistant
 import git_workspace
 import git_inventory
@@ -330,6 +331,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed():
             return self.reply(403, {})
+        if self.path == '/favicon.svg':
+            return self.reply(200, brand_assets.FAVICON, 'image/svg+xml')
+        if self.path == '/continuum.svg':
+            return self.reply(200, brand_assets.LOGO, 'image/svg+xml')
         if self.path=='/api/identity':
             return self.reply(200,maintenance.identity())
         if self.path=='/api/git/activity':

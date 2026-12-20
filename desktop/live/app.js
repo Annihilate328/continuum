@@ -1070,7 +1070,6 @@ async function readState(force){
   if(db){StatusInfo.sync();InboxControl.tick()}
  }
 }
-$('#logo').innerHTML=Visual.logo+'Continuum';
 $('#reload').innerHTML=icon('restart',16);
 Navigation.start();
 let backgroundRead=null,timerId,serviceStopped=false;

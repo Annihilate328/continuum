@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Continuum · 总览台</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/board.css">
 <link rel="stylesheet" href="/revision_view.css">
@@ -222,7 +223,9 @@
 </head>
 <body>
 <aside>
-  <a class="brand" href="#home" id="logo">Continuum</a>
+  <a class="brand" href="#home" id="logo" aria-label="Continuum · 返回总览">
+    <img src="/continuum.svg" alt="Continuum" width="165" height="34">
+  </a>
   <button type="button" id="menu-toggle" data-op="menu" aria-controls="nav" aria-expanded="false">导航</button>
   <nav id="nav" aria-label="主导航"></nav>
   <div class="projects"><div class="caption">我的项目 <button data-op="project" aria-label="添加已有文件夹" title="添加已有文件夹">＋</button></div><div id="projects"></div></div>

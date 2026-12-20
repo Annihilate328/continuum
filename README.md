@@ -1,4 +1,4 @@
-# Continuum
+# <img src="docs/images/continuum-mark.svg" width="48" height="48" align="middle" alt=""> Continuum
 
 在本机管理多个项目，把零散的想法整理成任务。你可以只记下目标，也可以确认文件范围，交给 Agent 分工开发、独立验收，再查看实际交付的文件。
 
