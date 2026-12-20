@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="964" height="274" viewBox="0 0 964 274" role="img" aria-labelledby="title description" lang="zh-CN">
+  <title id="title">从确认开发范围到交付</title>
+  <desc id="description">你先核对项目与文件，规划 Agent 拆分工作，执行 Agent 在隔离副本完成任务，独立验收后由主控核对写回结果。需要返工时回到执行环节。缺少权限、遇到关键决策或用完修订次数时，等待你的决定。</desc>
+  <defs>
+    <marker id="next" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#6481bf"/></marker>
+    <marker id="back" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#a55d0b"/></marker>
+  </defs>
+  <rect x="1" y="1" width="962" height="272" rx="18" fill="#f6f8fd" stroke="#d9e2f1"/>
+  <g font-family="Segoe UI, PingFang SC, Microsoft YaHei, Noto Sans CJK SC, sans-serif">
+    <text x="27" y="38" font-size="20" font-weight="700" fill="#142542">开发任务的分工与验收</text>
+    <text x="937" y="37" text-anchor="end" font-size="16" fill="#52637d">记录目标时不会启动这套流程</text>
+    <g fill="none" stroke="#6481bf" stroke-width="2.25" marker-end="url(#next)">
+      <path d="M186 113h22"/><path d="M374 113h22"/><path d="M562 113h22"/><path d="M750 113h22"/>
+    </g>
+    <g fill="#fff" stroke="#cbd8f0" stroke-width="1.5">
+      <rect x="26" y="58" width="160" height="109" rx="12" fill="#eaf0ff" stroke="#a4bcf8"/>
+      <rect x="214" y="58" width="160" height="109" rx="12"/>
+      <rect x="402" y="58" width="160" height="109" rx="12"/>
+      <rect x="590" y="58" width="160" height="109" rx="12"/>
+      <rect x="778" y="58" width="160" height="109" rx="12" fill="#e7f8f2" stroke="#abddcf"/>
+    </g>
+    <g text-anchor="middle">
+      <g fill="#2c56bc" font-size="15" font-weight="600">
+        <text x="106" y="85">你</text><text x="294" y="85">规划 Agent</text><text x="482" y="85">执行 Agent</text>
+        <text x="670" y="85">验收 Agent</text><text x="858" y="85" fill="#02725d">主控</text>
+      </g>
+      <g fill="#132440" font-size="21" font-weight="700">
+        <text x="106" y="116">确认范围</text><text x="294" y="116">拆分工作</text><text x="482" y="116">隔离开发</text>
+        <text x="670" y="116">独立验收</text><text x="858" y="116">集成交付</text>
+      </g>
+      <g fill="#475974" font-size="16">
+        <text x="106" y="145">项目和可改文件</text><text x="294" y="145">职责和依赖</text><text x="482" y="145">按依赖并行或等待</text>
+        <text x="670" y="145">核对成果与检查</text><text x="858" y="145">回读实际写入</text>
+      </g>
+    </g>
+    <path d="M670 167v20q0 9-9 9H491q-9 0-9-9v-14" fill="none" stroke="#a55d0b" stroke-width="2" marker-end="url(#back)"/>
+    <text x="692" y="201" font-size="16" fill="#884908">需要修改时按授权返工</text>
+    <path d="M26 219h912" stroke="#d8e2f0"/>
+    <circle cx="35" cy="246" r="6" fill="#315cdf"/>
+    <text x="52" y="252" font-size="17" fill="#263b5b">缺少权限、遇到关键决策或用完修订次数时，先停下来等你处理。</text>
+  </g>
+</svg>
