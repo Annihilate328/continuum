@@ -56,9 +56,10 @@ const ProjectStart=(()=>{
   return AccessSteps.panel(p);
  }
  function open(){
-  let picking=null,saving=false,customName=false,customId=false;
+  const opener=Navigation.point(document.activeElement);
+  let picking=null,saving=false,customName=false,customId=false,priorFolder='';
   const request_id=crypto.randomUUID();
-  openForm('添加已有文件夹',fields(),async()=>{
+  openForm('添加已有文件夹',FirstSteps.render('folder','')+fields(),async()=>{
    if(saving||picking)return;
    const v=values();
    if(v.state!=='ready'&&v.state!=='duplicate')throw Error(v.message||'请先选择文件夹');
@@ -82,13 +83,16 @@ const ProjectStart=(()=>{
        throw e;
       }
      }
-     await refresh(true);
+     if(!db.landing)await refresh(true);
     }
+    // Complete the project read before focusing the first text box.
+    if(db.landing&&!await HomeRead.more())throw Error('暂时无法核对项目，请重连后从项目中心打开');
     if(!alive())return;
-    if(!project(p.id))throw Error('项目已保存，请重连后从项目中心打开');
+    if(!project(p.id)||canonical(project(p.id).root)!==canonical(p.root))
+     throw Error('项目路径未核实，请重连后从项目中心打开');
     if(location.hash===target('project',{p:p.id})){$('dialog').close();render();window.scrollTo(0,0)}
-    else Navigation.go(target('project',{p:p.id}));
-    document.querySelector('h1')?.focus({preventScroll:true});
+    else Navigation.go(target('project',{p:p.id}),Navigation.locate(opener));
+    ($('#first-input')||document.querySelector('h1'))?.focus({preventScroll:true});
    }finally{saving=false;if(alive())update()}
   },'添加已有文件夹');
   const form=$('dialog form'),root=form.elements.root,name=form.elements.name,id=form.elements.project_id;
@@ -114,6 +118,9 @@ const ProjectStart=(()=>{
    return {...data,state:'ready'};
   }
   function update(){
+   const here=canonical(root.value);
+   if(priorFolder!==here)customName=customId=false;
+   priorFolder=here;
    const v=values();
    if(!customName)name.value=v.name||'';
    if(!customId)id.value=v.projectId||'';
@@ -122,7 +129,7 @@ const ProjectStart=(()=>{
    name.disabled=id.disabled=known||saving||!!picking;
    if(picking)out.textContent='请在系统窗口选择文件夹。也可以直接粘贴路径来取消选择。';
    else out.innerHTML=summary({state:v.state,root:v.root||'',name:v.name||'',projectId:v.projectId||'',message:v.message||''});
-   submit.textContent=saving?'正在打开…':known?'打开已有项目':'添加已有文件夹';
+   submit.textContent=saving?'正在打开…':known?'打开已有项目':v.state==='ready'?'添加并写目标':'添加已有文件夹';
    submit.disabled=saving||!!picking||!['duplicate','ready'].includes(v.state);
    pick.disabled=saving;root.readOnly=saving;
    pick.innerHTML=icon('folder',17)+(picking?'取消选择':'选择文件夹');
@@ -148,7 +155,7 @@ const ProjectStart=(()=>{
    update();$('#hint').textContent='';
    try{
     const data=await post('folder',{action:'choose'},request.signal);
-    if(alive()&&picking===request&&data.root)root.value=data.root;
+    if(alive()&&picking===request&&data.root){root.value=data.root;}
    }catch(e){if(alive()&&picking===request)$('#hint').textContent=e.message}
    finally{
     if(picking===request){

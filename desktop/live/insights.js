@@ -19,12 +19,12 @@ const Insights=(()=>{
  }
  const links=()=>new Map(db.events.filter(e=>e.kind==='roadmap.link'&&e.evidence?.type==='roadmap.link.v1'&&
   e.source===e.task_id+' · 主控核实').map(e=>[e.evidence.workflow,e]));
- function collect(p,only,day){
-  const map=links();
+ function collect(p,only,day,series=''){
+  const map=typeof EffortDesk==='undefined'?links():EffortDesk.links();
   const all=new Map(db.allocations.filter(r=>r.origin==='host').map(a=>[a.request_id,a]));
   const projects=new Set(db.projects.filter(v=>!p||v.id===p).map(v=>v.id));
   const flows=new Map(db.flows.filter(f=>projects.has(f.project_id)&&(!only||
-   (map.get(f.id)?.project_id===f.project_id&&map.get(f.id)?.evidence.task===f.task_id))).map(f=>[f.id,f]));
+   (map.get(f.id)?.project_id===f.project_id&&map.get(f.id)?.evidence.task===f.task_id&&(!series||map.get(f.id)?.series===series)))).map(f=>[f.id,f]));
   const rows=db.jobs.filter(j=>projects.has(j.project_id)&&(!only||flows.has(j.flow_id))).slice()
    .sort((a,b)=>Date.parse(a.created_at)-Date.parse(b.created_at)).map(j=>({
     j,bucket:bucket(j.created_at,day),project:j.project_id,model:j.receipts?.thread?.model||'未获模型回执',
@@ -50,15 +50,22 @@ const Insights=(()=>{
   });
   return {rows,efforts};
  }
- const total=rows=>{
-  const totals=SpendRollup.group(rows,'project');
+ function finalGroups(rows,key){
+  const counted=new Map(SpendRollup.group(rows.filter(r=>r.cost&&!r.cost.partial),key).map(g=>[g.key,g]));
+  return SpendRollup.group(rows,key).map(g=>{
+   const v=counted.get(g.key);
+   return {...g,input:v?.input??null,output:v?.output??null,used:v?.used??null,cached:v?.cached??null};
+  });
+ }
+ const total=(rows,snapshots=false)=>{
+  const totals=(snapshots?SpendRollup.group:finalGroups)(rows,'project');
   const add=field=>totals.reduce((n,x)=>n+(x[field]||0),0);
-  const count=add('complete')+add('partial');
+  const count=add('complete')+(snapshots?add('partial'):0);
   return {known:count>0,used:count?add('used'):null,cached:count?add('cached'):null,complete:add('complete'),
    partial:add('partial'),missing:add('missing'),total:rows.length};
  };
  function costTable(rows,field,label){
-  const list=SpendRollup.group(rows,field);
+  const list=finalGroups(rows,field);
   const display=k=>field==='model'?esc(model(k)):field==='project'?link('usage',project(k).name,{...q,p:k,at:null},'strong'):esc(k);
   return table([label,'回合','完整 / 部分 / 缺失','非缓存输入','输出','非缓存 token','缓存 token'],
    list.map(r=>[display(r.key),r.total,[r.complete,r.partial,r.missing].join(' / '),num(r.input),num(r.output),'<b>'+num(r.used)+'</b>',num(r.cached)]));
@@ -71,7 +78,7 @@ const Insights=(()=>{
   return table(['任务与 Agent','回合登记','当前阶段','计量','非缓存 token','缓存 token'],list);
  }
  function chart(rows,day){
-  const list=SpendRollup.group(rows,'bucket');
+  const list=finalGroups(rows,'bucket');
   const peak=Math.max(1,...list.map(v=>v.used||0));
   let dateKey='';
   const bars=list.map(v=>{
@@ -88,7 +95,7 @@ const Insights=(()=>{
      '<span>'+esc(label)+'</span>'+small([stamp,v.partial||v.missing?'未齐':''].filter(Boolean).join(' ')||' ')+'</a>';
   }).join('');
   const selected=rows.filter(v=>v.bucket===q.at);
-  return box('非缓存 token 趋势','<p>按本机回合登记时间归组，仅列有记录的时段。选择柱形查看回合、缓存与原始凭据。</p>'+
+  return box('非缓存 token 趋势','<p>按本机回合登记时间归组，柱高仅汇总完整回合。选择柱形查看回合、缓存与最后快照。</p>'+
     '<div class="trend-bars" role="group" aria-label="回合时段">'+bars+'</div>'+
     (q.at?'<div class="insights-break">'+line('<b>'+esc(q.at)+' · '+selected.length+' 个回合</b>',sliceLink(null,'取消选择'))+
       breakdown(selected)+'</div>':''),
@@ -133,32 +140,36 @@ const Insights=(()=>{
  }
  function page(){
   const only=q.scope==='roadmap',day=q.step==='day';
-  const {rows,efforts}=collect(q.p,only,day);
-  const pick={view:'analysis',step:q.step,p:q.p,scope:q.scope};
+  const data=collect(q.p,only,day,q.series);
+  const rows=data.rows.filter(r=>r.j.turn_id);
+  const efforts=data.efforts.map(g=>({...g,jobs:g.jobs.filter(r=>r.j.turn_id)}));
+  const accounting=window.UsageBook?.scoped(db.allocations,true);
+  const pick={view:'analysis',step:q.step,p:q.p,scope:q.scope,series:only?q.series:null};
   const tools='<nav aria-label="统计范围" class="insight-scope">'+
    [[null,'全部项目'],...db.projects.map(p=>[p.id,p.name])].map(([p,name])=>link('usage',name,{...pick,p},(q.p||null)===p?'button primary':'button')).join('')+
-   '<span></span>'+link('usage','全部记录',{...pick,scope:null},!only?'button primary':'button')+
+   '<span></span>'+link('usage','全部记录',{...pick,scope:null,series:null},!only?'button primary':'button')+
    link('usage','计划表关联任务',{...pick,scope:'roadmap'},only?'button primary':'button')+'</nav>';
-  const header=title('趋势与效率','仅统计管理台下达的宿主回合。主控和原生分工的历史快照保留在用量明细。',link('usage','用量明细',{p:q.p},'button','usage'))+tools;
+  const header=title('趋势与效率','仅统计管理台下达的宿主回合。主控和原生分工的历史快照保留在用量明细。',link('usage','用量明细',{p:q.p,origin:'host',scope:pick.scope,series:pick.series},'button','usage'))+tools+(typeof EffortDesk==='undefined'?'':EffortDesk.ranges(pick))+
+   (accounting?UsageBook.panel(accounting,true):'');
   if(!rows.length)return header+box('用量趋势',empty('这个范围没有宿主回合。请选择其他项目或切换到全部记录。'));
-  const totals=total(rows),complete=total(rows.filter(r=>r.cost&&!r.cost.partial)),partial=total(rows.filter(r=>r.cost?.partial));
+  const totals=total(rows),complete=total(rows.filter(r=>r.cost&&!r.cost.partial)),partial=total(rows.filter(r=>r.cost?.partial),true);
   const gap=rows.filter(r=>!r.cost||r.cost.partial);
   const stats=FlowPerformance.compute(efforts);
   const card=(label,value,hint)=>'<div class="insight-card">'+small(label)+'<strong>'+esc(value)+'</strong>'+small(hint)+'</div>';
-  const metrics='<div class="insight-cards">'+card('非缓存 token · 已收到',num(totals.used),'完整计量 '+num(complete.used))+
+  const metrics='<div class="insight-cards">'+card('非缓存 token · 最终',num(totals.used),'已完整计量 '+num(complete.complete)+' 个回合')+
    card('缓存 token · 单列',num(totals.cached),'不计入非缓存合计')+
    card('采纳耗时中位数',unit(stats.median),stats.timed+' 组有时长记录')+
    card('已采纳协作返工率',stats.accepted?(100*stats.reworked/stats.accepted).toFixed(1)+'%':'暂无',stats.reworked+' 组返工 / '+stats.accepted+' 组采纳')+'</div>';
   const note='<article class="insight-coverage">'+line('<b>宿主计量覆盖　'+totals.total+' 个回合</b>',
    pill(gap.length?'pending':'accepted',totals.complete+' 完整　'+totals.partial+' 部分　'+totals.missing+' 缺失'))+
     (gap.length?'<details data-log="analytics-gap"><summary>查看未齐的回合'+(partial.known?' · 已收到非缓存 '+num(partial.used)+'、缓存 '+num(partial.cached):'')+'</summary>'+
-      '<p>部分计量只统计已收到的值。缺失行保持未知。原用量明细的完整小计排除待核对回合，主控历史快照单列。</p>'+breakdown(gap)+'</details>':'')+'</article>';
+      '<p>下列部分计量为最后收到的快照。总计、趋势、用量分布与追加回合统计均仅计入完整回合。</p>'+breakdown(gap)+'</details>':'')+'</article>';
   const focus=['model','role','project'].includes(q.by)?q.by:'model';
   const groups=[['model','模型'],['role','职责'],['project','项目']];
   const grouped=box('用量分布',costTable(rows,focus,groups.find(v=>v[0]===focus)[1])+
     '<p>按实际模型回执归类。未核实的模型单列。不同职责的工作量不同，用量合计不能直接比较模型效率。</p>',
     groups.map(([key,label])=>link('usage',label,{...q,by:key},key===focus?'button primary':'button')).join(''));
-  return header+'<section class="insights">'+metrics+note+chart(rows,day)+grouped+performance(efforts,stats)+'</section>';
+  return header+'<section class="insights">'+metrics+note+(typeof EffortDesk==='undefined'?'':EffortDesk.panel(rows,efforts))+chart(rows,day)+grouped+performance(efforts,stats)+'</section>';
  }
  return {page,collect,total};
 })();

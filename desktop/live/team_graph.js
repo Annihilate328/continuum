@@ -8,7 +8,7 @@ window.TeamGraph = (() => {
   const escape = value => String(value).replace(/[&<>"']/g, char => entities[char]);
   const diagram = '.team-graph--diagram';
 
-  function render(f, card, list) {
+  function render(f, card, list, roles = labels) {
     const keys = Object.keys(labels).filter(key => Object.hasOwn(f.nodes, key));
     const outgoing = new Map(keys.map(key => [key, []]));
     const edges = keys.flatMap(to => f.nodes[to].depends.map(from => {
@@ -28,13 +28,13 @@ window.TeamGraph = (() => {
       (tiers[rank(key)] ??= []).push(key);
     }
 
-    const names = links => links.map(key => labels[key]).join('、') || '无';
+    const names = links => links.map(key => escape(roles[key] || labels[key])).join('、') || '无';
     const renderNode = key => `<div class="team-graph__node" data-team-graph-node="${key}">
       ${card(key)}
       <div class="team-graph__relations">
-        <strong>${labels[key]}</strong>
-        <span>上游 ${names(f.nodes[key].depends)}</span>
-        <span>下游 ${names(outgoing.get(key))}</span>
+        <strong>${escape(roles[key] || labels[key])}</strong>
+        <span>前置 ${names(f.nodes[key].depends)}</span>
+        <span>交给 ${names(outgoing.get(key))}</span>
       </div>
     </div>`;
 

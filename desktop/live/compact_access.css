@@ -1,0 +1,117 @@
+/* Compact workspace. One set of links serves both the rail and the visible menu. */
+#workspace-sections{display:contents}
+#view>.overview-nav :is(.pinned-work,.pin-action,#overview-more),.stage-compact{display:none}
+#view>.overview-nav #workspace-sections>*{flex:none;min-height:36px;white-space:nowrap}
+#view>.overview-nav:has(#compose-now){top:var(--tool-height,58px)}
+#view:has(>.overview-nav) :is(.overview-region,.team:not(.big),#run-record,#run-watch,#network,#activity){scroll-margin-top:61px}
+#health .bar-time{white-space:pre}
+:where(button,a,input,textarea,select,summary):focus-visible{outline:3px solid #2358ce;outline-offset:2px}
+dialog:has(>form){max-height:94dvh;max-width:96vw;overflow:hidden;padding:17px 19px}
+dialog>form{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto auto;max-height:calc(94dvh - 38px);min-width:0}
+dialog>form>h2{font-size:17px;line-height:1.45;overflow:auto;max-height:20dvh;overflow-wrap:anywhere;margin:0 0 9px}
+dialog>form #fields{min-height:0;min-width:0;max-height:none;overflow:auto;overscroll-behavior:contain;padding:5px 6px;margin-inline:-5px;scroll-padding:8px}
+dialog>form :focus-visible{outline-offset:1px}
+dialog>form #hint{max-height:18dvh;overflow:auto;overflow-wrap:anywhere}
+dialog>form #hint:empty{display:none}
+dialog>form>footer{margin-top:8px;padding-top:10px;border-top:1px solid var(--line);gap:8px}
+dialog>form>footer>button{min-height:40px}
+@media(max-width:1120px){
+ #view>.overview-nav,#view>.overview-nav:has(#compose-now){position:sticky;top:var(--tool-height,58px);z-index:5;display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0;overflow:visible;margin:5px 0 8px;padding:4px 6px;background:#e8eef9;border-radius:10px;box-shadow:0 1px 2px #1d3c6420}
+ #view>.overview-nav .pinned-work,#view>.overview-nav:has(#compose-now) .pinned-work{display:block;flex:1;min-width:0;min-height:0;color:#244577;font-weight:650;text-overflow:ellipsis;white-space:nowrap;overflow:hidden;padding-inline:3px;font-size:13px}
+ #view>.overview-nav :is(.pin-action,#overview-more){display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:6px 10px;border-radius:8px;min-height:38px;font-size:13px;white-space:nowrap;background:white;color:#284886;font-weight:600}
+ #view>.overview-nav:has(#overview-more) .pin-action{background:var(--brand);color:white;border-color:transparent}
+ #view>.overview-nav #overview-more[aria-expanded=true]{border-color:var(--brand)}
+ #view>.overview-nav #workspace-sections{display:none}
+ #view>.overview-nav #overview-more[aria-expanded=true]+#workspace-sections{display:grid;position:absolute;top:calc(100% + 4px);right:0;padding:8px;gap:4px;width:min(100%,424px);background:white;box-shadow:0 9px 28px #2035632b;border:1px solid var(--line);border-radius:12px;grid-template-columns:repeat(2,minmax(0,1fr));max-height:calc(100dvh - var(--tool-height,58px) - 66px);overflow:auto;overscroll-behavior:contain}
+ #view>.overview-nav #workspace-sections :is(.overview-jump,#compose-now){grid-column:auto;display:flex;align-items:center;gap:6px;min-height:42px;min-width:0;white-space:normal;margin:0;padding:7px;font-size:13px;justify-content:flex-start}
+ #workspace-sections .overview-jump[aria-current]{background:var(--soft)}
+}
+@media(max-width:960px){
+ .workspace>header{padding:5px 12px;gap:5px}
+ #crumb{min-width:0;max-width:100%}
+ #nav .nav-group>a,#nav details>summary,#menu-toggle{min-height:38px}
+ #menu-toggle{top:5px}
+ #nav .nav-main{justify-content:flex-start}
+ .workspace>header .tools>button{min-height:36px;min-width:36px}
+ #view #collaboration .chart-tools button{min-height:36px;min-width:36px}
+}
+@media(max-width:800px){
+ .workspace>header{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) max-content max-content max-content max-content;gap:5px;padding:5px 11px}
+ .workspace>header .tools{display:contents}
+ .workspace>header #crumb{grid-column:1 / span 3;grid-row:1;flex-wrap:nowrap;overflow:visible;min-height:21px;min-width:0}
+ .workspace>header #crumb a.backlink{flex:none;max-width:70%;font-size:12px;line-height:1.35;padding:5px 7px;min-height:34px}
+ #crumb .path{min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12px;color:var(--ink)}
+ #crumb .path a,#crumb .path svg{display:none}
+ .workspace>header #scope-label{grid-column:4 / span 2;grid-row:1;text-align:right;min-width:0;display:block;max-width:min(36vw,170px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;justify-self:end}
+ .workspace>header .tools button{grid-row:2;font-size:12px;min-height:37px;min-width:37px;padding-inline:8px}
+ .workspace>header [data-op=search]{justify-self:start;grid-column:1;gap:5px;white-space:nowrap}
+ .workspace>header #dispatch-stop{grid-column:2}
+ .workspace>header #watch-count{grid-column:3;grid-row:2;margin:0}
+ .workspace>header #health{grid-column:4;grid-row:2;border-radius:9px;max-width:135px;padding-inline:7px}
+ .workspace>header #reload{grid-column:5;grid-row:2}
+ .workspace>header .bar-time,.workspace>header #health:after{display:none}
+ .workspace>header #health:before{margin:0}
+ #view #collaboration .teamhead{padding:6px 10px;gap:6px}
+ #view #collaboration .role-guide{padding:6px 10px;gap:4px}
+ #collaboration:has(.team-graph--diagram) .role-guide>strong{font-size:13px}
+ #collaboration:has(.team-graph--diagram) .role-guide>span:last-child{display:none}
+ #collaboration .team-graph--diagram{padding:7px 8px;gap:0;flex:none}
+ #collaboration .team-graph--diagram .team-graph__layers{--across:0;display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:0}
+ #collaboration .team-graph--diagram .team-graph__level{flex-direction:column;gap:7px;align-items:stretch}
+ #collaboration .team-graph--diagram .team-graph__node{width:100%;max-width:none;flex:0 0 auto;border-radius:9px;box-shadow:none}
+ #collaboration .team-graph--diagram :is(.team-graph__wires,.team-graph__relations,.node-id,.nodemodel,.activity-meta){display:none}
+ #collaboration .team-graph--diagram .node{display:flex;flex-direction:column;justify-content:center;align-items:stretch;padding:6px 10px;border-radius:9px;min-height:60px;gap:2px;line-height:1.35;width:100%;max-width:none}
+ #collaboration .team-graph--diagram .node:is(.s-accepted,.s-completed,.s-reported,.s-planned) .activity-text{display:none}
+ #collaboration .team-graph--diagram .stage-compact{display:grid;gap:2px;grid-template-columns:minmax(0,1fr);text-align:left}
+ #collaboration .stage-heading{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-weight:550;line-height:1.45}
+ #collaboration .stage-meta{display:flex;align-items:baseline;justify-content:space-between;gap:2px 6px;font-size:12px;color:#415b7b;min-width:0;flex-wrap:wrap}
+ #collaboration .stage-meta [title]{font-weight:500}
+ #collaboration .stage-heading b{font-size:14px;color:#192e55}
+ #collaboration .stage-heading>span:first-of-type{font-size:12px;color:#315592}
+ #collaboration .stage-heading .node-state{font-size:12px;line-height:1.4}
+ #collaboration .stage-needs,#collaboration .stage-title{font-size:12px;overflow-wrap:anywhere;color:#415b7b}
+ #collaboration .stage-title{color:#213557;font-weight:550}
+ #collaboration .team-graph--diagram .branch-activity{padding:0;border:0;display:grid;gap:1px}
+ #collaboration .team-graph--diagram .activity-meter{gap:4px 12px;display:flex;justify-content:flex-start;flex-wrap:wrap;line-height:1.5;font-size:12px}
+ #collaboration .team-graph--diagram .activity-meter span{display:inline;white-space:normal;overflow-wrap:anywhere}
+ #collaboration .team-graph--diagram .activity-meter strong{display:inline}
+ #collaboration .team-graph--diagram .activity-text{white-space:normal;line-height:1.4;overflow-wrap:anywhere}
+ #collaboration .team-graph--diagram .node:focus-visible{outline-offset:1px}
+}
+@media(max-width:520px),(max-height:515px){
+ dialog:has(>form){padding:11px 13px;max-height:96dvh}
+ dialog>form{max-height:calc(96dvh - 26px)}
+ dialog>form>footer{margin-top:5px;padding-top:7px}
+ dialog>form>h2{font-size:16px;margin-bottom:5px}
+ dialog>form>footer>button{padding-inline:10px}
+}
+@media(max-width:460px){
+ .workspace>header [data-op=search] kbd,#dispatch-stop svg,#view>.overview-nav .pin-action svg{display:none}
+ .workspace>header #health{max-width:90px}
+ #view>.overview-nav :is(.pin-action,#overview-more){font-size:12px;padding:6px;min-height:39px}
+ #view>.overview-nav .pinned-work{font-size:12px}
+ #view>.overview-nav #workspace-sections .overview-jump{padding:5px;font-size:12px}
+ #collaboration .team-graph--diagram .node{padding:5px 8px}
+ #view:has(>.overview-nav) .team:not(.big){scroll-margin-top:53px}
+}
+@media(max-width:360px){
+ #nav .nav-main>a{font-size:12px;padding:5px;gap:4px}
+ #view>.overview-nav{gap:3px}
+ .workspace>header{padding-inline:8px;gap:4px}
+ .workspace>header .tools button{padding-inline:4px}
+ .workspace>header #watch-count{font-size:11px;padding:4px}
+ .workspace>header #health{max-width:82px}
+ #collaboration .stage-heading{gap:6px}
+ #collaboration .team-graph--diagram .node{padding-block:4px}
+}
+@media(max-height:420px){
+ .workspace>header{padding-block:3px}
+ .workspace>header #crumb .backlink{min-height:28px}
+ .workspace>header .tools button{min-height:32px}
+ #view>.overview-nav :is(.pin-action,#overview-more){min-height:32px}
+}
+
+dialog>form>footer #jump-files{font-size:12px;padding-inline:5px;margin-right:auto;background:var(--soft);color:var(--brand);border-color:transparent}
+dialog>form>footer #jump-files[hidden]{display:none}
+#goal-check>section:focus{outline:2px solid var(--brand);outline-offset:2px;border-radius:4px}
+@media(max-width:360px){dialog>form:has(#goal-check)>footer{gap:4px}dialog>form:has(#goal-check)>footer button{font-size:12px;padding-inline:7px}}

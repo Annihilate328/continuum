@@ -293,12 +293,41 @@ def _project_change(db, command, action, project_id, at):
     return _project(_require(db, "projects", id=project_id))
 
 
+def _amend(db, command, project_id, task_id, at):
+    """An edit is a new, versioned statement of intent, never an instruction to a running agent."""
+    task = _require(db, 'tasks', project_id=project_id, id=task_id)
+    expected = command.get('expected_version')
+    if type(expected) is not int or expected != task['version']:
+        raise StoreError('conflict', '任务版本已变化，请重新打开任务核对。')
+    title, goal = _text(command, 'title'), _text(command, 'evidence')
+    if (len(title.encode('utf-16-le'))>160 or len(goal.encode('utf-16-le'))>2400
+            or any(ord(c)<32 for c in title)):
+        raise StoreError('invalid', '任务名最多 80 字且不能换行，目标最多 1,200 字。')
+    scope = (project_id, task_id)
+    records = db.execute('SELECT kind,evidence FROM events WHERE project_id=? AND task_id=? ORDER BY id',scope).fetchall()
+    allowed = {'task.create','task.amend','task.transition','note','control.priority','control.policy','control.model'}
+    if (task['status'] not in {'open','running','paused'} or not records
+            or not any(row['kind']=='task.create' for row in records)
+            or any(row['kind'] not in allowed for row in records)
+            or db.execute('SELECT 1 FROM assignments WHERE project_id=? AND task_id=? LIMIT 1',scope).fetchone()
+            or (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
+                and db.execute('SELECT 1 FROM jobs WHERE project_id=? AND task_id=? LIMIT 1',scope).fetchone())):
+        raise StoreError('blocked', '只允许调整尚未派发、未绑定计划或权限的独立任务。可另拟目标，原任务保持不变。')
+    last=next((row['evidence'] for row in reversed(records) if row['kind'] in ('task.create','task.amend')),None)
+    if task['title']==title and last and json.loads(last)==goal:
+        raise StoreError('invalid', '任务名和目标均未变化。')
+    db.execute('UPDATE tasks SET title=?, version=version+1, updated_at=? WHERE project_id=? AND id=?',
+               (title,at,*scope))
+
+
 def _task_change(db, command, action, project_id, task_id, at):
     if action == "task.create":
         db.execute(
             "INSERT INTO tasks VALUES (?, ?, ?, 'open', 1, ?, ?)",
             (project_id, task_id, _text(command, "title"), at, at),
         )
+    elif action == 'task.amend':
+        _amend(db, command, project_id, task_id, at)
     else:
         task = _require(db, "tasks", id=task_id, project_id=project_id)
         if action == "task.correct":
@@ -375,7 +404,7 @@ def _handle_busy(exc):
 
 
 ACTIONS = {
-    "task.correct",
+    "task.correct", "task.amend",
     "project.create", "project.transition", "task.create", "task.transition",
     "assignment.create", "assignment.transition", "event.record",
 }

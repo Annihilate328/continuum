@@ -4,7 +4,7 @@ const PlanDrafts=(()=>{
   !t.assignments.length&&!executions(t).length&&t.title.length<=80&&
   !events(t.project_id,t.id).some(e=>e.kind.startsWith('flow.')||['roadmap.step','roadmap.link','task.supervision'].includes(e.kind));
  const options=p=>db.tasks.filter(t=>t.project_id===p&&eligible(t));
- const source=t=>events(t.project_id,t.id).find(e=>e.kind==='task.create'&&typeof e.evidence==='string')?.evidence||t.title;
+ const source=t=>IntentBar.latest(t)||t.title;
  const roleOptions=['待分配','规划','开发','界面','测试','验收','交付','主控'];
  const storageKey=p=>{
   const tag=db.workspace_tag,proj=project(p);

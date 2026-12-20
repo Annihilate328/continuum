@@ -23,3 +23,33 @@
 .watch-row{padding:13px 16px;border-left:3px solid #7892cd;background:var(--canvas);border-radius:8px;margin-top:10px}
 .watch-row.warn{border-color:#c4841e}.watch-row.danger{border-color:#cf4750}
 @media(max-width:620px){.plan-strip progress{width:4em}.plan-now{flex:1 0 100%}.plan-group .plan-row{padding-inline:4px;grid-template-columns:27px 1fr;gap:9px}.plan-number{height:27px;width:27px}.plan-row:not(:last-child):before{left:17px;top:46px}.plan-head a{order:2;flex-basis:100%}.plan-run{gap:8px 14px}.plan-head{gap:6px}}
+.project-sections,.batch-picker,.project-pager,.project-shortcuts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0;min-width:0}
+.project-sections{background:var(--paper);padding:5px;border:1px solid var(--line);border-radius:13px;gap:4px}
+.project-sections a,.batch-picker a,.batch-picker summary{display:block;color:var(--ink);font-size:14px;font-weight:550;padding:10px 15px;border-radius:9px;cursor:pointer;text-decoration:none;min-width:0;overflow-wrap:anywhere}
+.project-sections a{text-align:center;flex:1 1 70px}
+.project-sections a[aria-current],.batch-picker a[aria-current]{color:var(--brand);background:var(--soft)}
+.project-sections a:hover,.batch-picker a:hover,.batch-picker summary:hover{background:var(--canvas);color:var(--brand)}
+.batch-picker{align-items:flex-start;margin-block:14px}
+.batch-picker a,.batch-picker details{background:var(--paper);border:1px solid var(--line);max-width:100%;border-radius:10px}
+.batch-picker a[aria-current]{border-color:#aac8f5}
+.batch-picker summary{display:list-item}
+.batch-picker a small{display:block;margin-top:4px}
+.batch-picker details a{border:0;border-top:1px solid var(--line);border-radius:0}
+.plan-choices{flex-basis:100%}
+.plan-choices summary{cursor:pointer;color:var(--brand)}
+.plan-choices a{display:inline-flex;padding:8px 14px 4px 0;overflow-wrap:anywhere;max-width:100%}
+.project-pager{font-size:13px;color:var(--muted);justify-content:flex-end}
+.project-pager a{min-height:34px;padding:6px 12px}
+.project-sections :focus-visible,.batch-picker :focus-visible,.project-pager :focus-visible{outline:2px solid var(--brand);outline-offset:1px}
+@media(max-width:680px){
+ .project-sections{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .project-sections a{font-size:13px;padding:10px 4px}
+ .project-shortcuts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+ .project-shortcuts a{justify-content:center;padding:8px}
+ .batch-picker>*{flex:1 1 100%}
+ .batch-picker a{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px}
+ .batch-picker a small{margin:0}
+ .project-pager{justify-content:center;gap:5px}
+ .project-pager a{min-height:38px}
+ .project-pager span{order:-1;flex:1 1 100%;text-align:center}
+}

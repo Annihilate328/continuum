@@ -17,8 +17,17 @@ RESTRICTED = frozenset((
     'goal_match', 'goal_entry', 'goals', 'home_approvals', 'jobs', 'meter', 'operator_prompt',
     'orchestrator', 'oversight', 'preset_checks', 'projects', 'project_start', 'local_folder', 'resource_pool', 'resources',
     'revisions', 'server', 'store', 'template_access', 'workspaces', 'adaptive', 'team_rules',
-    'team_editor', 'team_graph', 'maintenance', 'launch', 'portable', 'quality', 'project_memory'
+    'team_editor', 'team_graph', 'maintenance', 'launch', 'portable', 'quality', 'project_memory',
+    'release_checks', 'roadmap', 'verify_source', 'workspace_package'
 ))
+
+
+def protect_release(template):
+    # Apply at new preview, consumption and proposal time. Historical consent stays reproducible.
+    for paths in template['targets'].values():
+        for name in paths:
+            require(Path(name).stem.casefold() not in ('build_identity', 'check_matrix', 'workspace_index', 'version_alignment'),
+                    '整版验收机制需分步核对，不能使用自动写入。')
 
 
 def options(template):

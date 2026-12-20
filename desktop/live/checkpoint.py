@@ -15,6 +15,7 @@ import goals
 import jobs
 import oversight
 import resources
+import restart_guard
 import store
 import template_access as access
 import workspaces as ws
@@ -57,7 +58,8 @@ def material(db,server,f,data,runs,*,restart):
     require(access.trusted(server.db,server.access) and server.access.get('project_id')==pid and
             ws.root_of(f)==ws.ROOT and not server.db.with_name('development-access.json').exists(),
             '请核对本机执行授权。')
-    require(not any(j['status']=='unknown' or restart and j['status'] in oversight.ACTIVE for j in runs),
+    require(not any(j.get('status') not in ('completed','failed','starting','running','queued') or
+                    restart and j['status'] in oversight.ACTIVE for j in runs),
             '有在途或未确认回合，请先核对宿主。')
     require(not any(not q['reply'] and (restart or q['project_id']==pid and q['task_id'] in flow.members(f))
                     for q in oversight.requests(data['events'])) and not (restart and server.callbacks),
@@ -195,11 +197,30 @@ def validate(db,server,f,data,runs):
     return prior
 
 
+def global_readiness(data,runs,*,busy=False):
+    """All projects, independent of the current view. This snapshot cannot enable dispatch."""
+    import orchestrator as flow
+    pending=sum(not row['reply'] for row in oversight.requests(data['events']))
+    writing=bool(busy or data.get('host_actions') or any(row['state']=='held' for row in data['resources']))
+    projections=[]
+    for f in data['flows']:
+        if f['phase'] in flow.END:
+            continue
+        current=f.get('continuation') or {}
+        projections.append(dict(enabled=enabled(f),standby=bool(current.get('standby')),
+            ready=bool(current.get('ready')),refused=bool(current.get('refusal') or f.get('restart'))))
+    return dict(restart_guard.assess([j.get('status','') for j in runs],pending,writing,projections),
+                workflows=len(projections),checked=sum(r['ready'] and r['standby'] and r['enabled']
+                                                        and not r['refused'] for r in projections))
+
+
 def startup_blocker(events,runs):
     """Capture pending work before crash reconciliation can change its status."""
-    if any(j['status'] in oversight.ACTIVE for j in runs):
+    pending=sum(not row['reply'] for row in oversight.requests(events))
+    gate=restart_guard.assess([j.get('status','') for j in runs],pending,False,[])
+    if gate['counts']['unknown'] or gate['counts']['active']:
         return '停服时有在途或未确认回合，核对宿主后再手动恢复。'
-    if any(not row['reply'] for row in oversight.requests(events)):
+    if pending:
         return '停服时仍有待处理的权限请求，须人工核对。'
     return ''
 

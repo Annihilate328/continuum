@@ -105,13 +105,18 @@ def preview(server,cmd):
         require(not oversight.global_hold(data['events'])['paused'],'已暂停全部新派发，请先恢复。')
         config=access.selected(access.template(data,pid),team)
         template=config['value']
-        require(template,'此项目还没有授权模板。请先设置允许修改的文件。')
-        access.check_template(template,policy)
-        selection=suggest(goal,template)
+        if template:
+            access.check_template(template,policy)
+            selection=suggest(goal,template)
+        else:
+            selection=dict(matched=False,reason='尚未设置开发模板。',suggestions=[])
         if not selection['matched']:
-            return dict(selection,revision=config['revision'])
+            import scope_proposal
+            return dict(selection,revision=config['revision'],
+                        proposal=scope_proposal.describe(data,pid,policy,config,goal))
         import project_memory
         context=project_memory.resolve(data,pid,team)
+        preset_checks.protect_release(template)
         config_rule=rule(request,template,ceiling(data,pid,config['revision'],template,team),team)
         args=dict(identity(request,goal),project_id=pid)
         view=access.preview(data,args,policy,config,adaptive=bool(team))
@@ -138,6 +143,7 @@ def bind(server,cmd,policy,config,current,data):
             and policy['root']==str(ws.ROOT) and DRAFT.fullmatch(request)
             and all(cmd.get(k)==v for k,v in identity(request,goal).items()),
             '自动执行必须使用原任务、项目和目标，请重新预览。','conflict')
+    preset_checks.protect_release(config['value'])
     require(suggest(goal,config['value'])['matched'],'目标和文件范围已不一致，请重新预览。','conflict')
     team=adaptive.options(cmd['team']) if 'team' in cmd else None
     import project_memory

@@ -3,7 +3,7 @@
 const Overview=(()=>{
  const role=k=>k==='plan'?'规划':k==='review'?'独立验收':'分支 '+k.toUpperCase();
  const address=(f,k)=>({section:'collaboration',p:ProjectScope.current(),flow:f.id,pick:k,inspect:k?'1':null});
- const caption=f=>db.events.findLast(e=>e.project_id===f.project_id&&e.kind==='roadmap.link'&&e.evidence.workflow===f.id)?.task_id;
+ const caption=f=>window.DeliveryShelf?.ownerOf(f)?.id;
  function describe(f,attention){
   const p=f.project_id;
   const alias=caption(f),name=task(p,alias)?.title||task(p,f.task_id)?.title||f.task_id;
@@ -29,9 +29,9 @@ const Overview=(()=>{
  }
  function lane(f,row){
   const graph=WorkflowEdges.build(Object.entries(f.nodes).map(([key,n])=>({key,depends:n.depends})));
-  const args={p:f.project_id,t:f.task_id};
+  const args={p:f.project_id,t:row.alias||f.task_id};
   const title=(row.alias?row.alias+' · ':'')+row.title;
-  const actions=link('home','协作详情',address(f),'button','agents')+
+  const actions=ResultDesk.action(f)+link('home','协作详情',address(f),'button','agents')+
     link('usage','用量',{...args,group:'task',family:1},'button','usage')+
     (f.nodes.review?link('home',f.phase==='decision'?'处理验收':'验收记录',address(f,'review'),'button','checked'):'');
   const issues=Object.values(f.nodes).filter(n=>waiting(f.project_id,n.task_id).length);
@@ -41,7 +41,7 @@ const Overview=(()=>{
       graph.edges.map(e=>'<path data-start="'+esc(e.from)+'" data-end="'+esc(e.to)+'"></path>').join('')+'</svg>'+
       graph.layers.map(layer=>'<div class="flow-layer">'+layer.map(k=>mini(f,k,graph.edges)).join('')+'</div>').join('')+'</div>';
   return '<article class="flow-lane" data-flow-id="'+esc(f.id)+'">'+line(
-    link('task',title,{...args,flow:f.id},'strong')+' '+pill(row.open?'running':'ended',Board.phase(f))+
+    link('task',title,{...args,flow:f.id},'strong')+' '+pill(row.open?'running':'ended',ResultDesk.label(f))+
      small(project(f.project_id).name+' · '+f.task_id+' · '+usageLine(f.usage)),pending+actions)+graphBody+'</article>';
  }
  function panel(){
@@ -74,7 +74,7 @@ const Overview=(()=>{
     '<div class="actions">'+(others.length?link('home','另有 '+others.length+' 项在进行',{p:ProjectScope.current(),wp:ProjectScope.current(),section:'network',ws:'open'},'strong'):'')+
     link('home','查看分支',{p:ProjectScope.current(),section:'collaboration',flow:f.id,layout:q.layout},'button see-branches','agents')+
     link('home','对比多项任务',{p:ProjectScope.current(),wp:ProjectScope.current(),section:'network'},'button','agents')+
-    link('task','任务详情',{p:f.project_id,t:f.task_id,flow:f.id},'button','right')+'</div></div>';
+    ResultDesk.action(f)+link('task','任务详情',{p:f.project_id,t:row.alias||f.task_id,flow:f.id},'button','right')+'</div></div>';
  }
  let watch=[];
  function section(){
@@ -117,5 +117,5 @@ const Overview=(()=>{
   connect();document.fonts.ready.then(connect);
  }
  window.addEventListener('resize',connect);
- return {section,sync};
+ return {section,sync,describe};
 })();

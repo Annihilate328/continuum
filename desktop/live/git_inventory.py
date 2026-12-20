@@ -7,6 +7,7 @@ import re
 
 import change_scope
 import git_changes
+import git_batch
 import git_workspace as git
 import quality
 import source_manifest
@@ -212,6 +213,47 @@ def inventory(db, project, receipt=None):
                 staged=sum(1 for r in changes if r['staged']),conflicts=sum(1 for r in changes if r['conflict']),
                 suppressed=suppressed,workspace=fingerprint(before),captured=git.now(),
                 untracked=sum(1 for r in rows if r['x']=='?' and r['path'].startswith('desktop/live/')))
+
+
+def verify_files(repo, tree, files):
+    """Verify the entire approved tree subset, with bounded subprocesses and output."""
+    permitted=payload_names()
+    require(git.oid(tree) and 1<=len(files)<=240,"请核对提交的文件数量和版本。")
+    receipts={}
+    for f in files:
+        path=f['path']
+        require(path in permitted and safe_name(path) and path not in receipts and
+                type(f['bytes']) is int and 0<f['bytes']<=ws.MAX_BYTES, "发现未获准或重复的文件。")
+        receipts[path]=f
+    names=sorted(receipts)
+    entries=[]
+    # Keep even the Windows command line short at the maximum supported path length.
+    for start in range(0,len(names),100):
+        batch=names[start:start+100]
+        raw=repo.run('ls-tree','-l','-z',tree,'--',*batch)
+        found=set()
+        for line in raw.split(b'\0'):
+            if not line:
+                continue
+            header,_,key=line.partition(b'\t')
+            path=key.decode('utf-8')
+            parts=header.decode('ascii').split()
+            require(path in batch and path not in found and len(parts)==4
+                    and parts[:2]==['100644','blob'] and git.oid(parts[2])
+                    and len(parts[2])==len(tree) and parts[3]==str(receipts[path]['bytes']),
+                    "提交树中的文件名称、类型或大小与清单不一致。")
+            found.add(path)
+            entries.append(dict(receipts[path],oid=parts[2]))
+        require(found==set(batch),"提交树缺少已确认文件。")
+    # Check the actual content, including repeated blobs. Never decode or log payloads.
+    for start in range(0,len(entries),32):
+        batch=entries[start:start+32]
+        query=''.join(f['oid']+'\n' for f in batch).encode('ascii')
+        raw=repo.run('cat-file','--batch',data=query,timeout=16)
+        try:
+            git_batch.validate(raw,batch,len(tree))
+        except ValueError:
+            raise store.StoreError('blocked','Git 文件对象与确认清单不符。') from None
 
 
 def previous(repo, path, head):

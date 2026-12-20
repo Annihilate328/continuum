@@ -99,8 +99,8 @@ def ordering(item):
 def ordered(data,runs,at):
     """Share tied project slots across adaptive parents, retaining age and priority.
 
-    Only the positions of competing flows of the same project and effective priority
-    can be exchanged. A full aging interval restores original queue precedence.
+    Apply parent fairness within a project, then give an unrepresented project
+    the next tied slot. A full aging interval restores original queue precedence.
     Both the scheduler and the admission transaction consume this exact ordering.
     """
     from oversight import ACTIVE
@@ -125,6 +125,21 @@ def ordered(data,runs,at):
         for row,item in contenders:
             item['parent_busy']=row['workflow'] in busy
         for i,pair in zip(indexes,sorted(contenders,key=lambda pair:pair[1]['parent_busy'])):
+            rows[i]=pair
+    # Preserve the project-local order. Never move a candidate across a priority
+    # boundary or ahead of a peer that has aged a full interval.
+    represented={j['project_id'] for j in runs if j['status'] in ACTIVE}
+    buckets={}
+    for i,(row,score) in enumerate(rows):
+        if score['wait_us']<AGING_SECONDS*1000000:
+            buckets.setdefault(score['effective'],[]).append(i)
+    for indexes in buckets.values():
+        group=[rows[i] for i in indexes]
+        if len({r['project_id'] for r,_ in group})<2:
+            continue
+        for row,item in group:
+            item['project_busy']=row['project_id'] in represented
+        for i,pair in zip(indexes,sorted(group,key=lambda pair:pair[1]['project_busy'])):
             rows[i]=pair
     return rows
 
@@ -181,9 +196,10 @@ def project(data):
             row['priority']={k:chosen[k] for k in ('parent','level','effective','revision')}
     parents={(f['project_id'],n['task_id']):f['task_id'] for f in data.get('flows',[])
              for n in f['nodes'].values()}
+    changes=[e for e in data['events'] if e['kind']=='control.priority']
     for task in data['tasks']:
         pid,tid=task['project_id'],task['id']
         parent=parents.get((pid,tid),tid)
-        task['priority']=priority(data['events'],pid,parent)
+        task['priority']=priority(changes,pid,parent)
         task['priority']['owner']=parent
 

@@ -1,0 +1,51 @@
+/* The landing page stays small. Detailed dashboards remain addressable by their original routes. */
+#view:has(>.landing-head){max-width:1210px;margin-inline:auto}
+.landing-head,.landing-status,.landing-primary,.landing-bottom,.landing-kicker,.landing-links,.landing-more nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.landing-head{margin-block:6px 17px;gap:16px}
+.landing-head h1{font-size:23px;flex:1 0 auto}
+.landing-status{font-size:13px;color:var(--muted)}
+.landing-status .status-text,.landing-card .brief-state{display:inline-flex;align-items:center;padding:4px 10px;background:var(--soft);color:var(--brand);border-radius:7px;font-weight:600}
+.landing-status .status-text{background:#e2f7ee;color:#076548}
+.landing-head:has(+.action-inbox) .status-text,.landing-head[data-caution] .status-text,.landing-card:is([data-state="blocked"],[data-state="attention"]) .brief-state{background:#fff1da;color:#81450e}
+#view:has(>.landing-head) #goal-panel{background:white;border-radius:16px;border:1px solid #c5d6f6;box-shadow:0 4px 16px #12357406;margin-block:8px 18px}
+#view:has(>.landing-head) .goal-entry{padding:19px 21px 16px;gap:12px 16px}
+.landing-card{margin-top:14px;border-radius:16px;padding:20px 22px 13px;overflow-wrap:anywhere}
+.landing-kicker{font-size:13px;color:var(--muted);gap:9px 16px}
+.landing-kicker h2{font-size:14px;font-weight:650;color:var(--brand)}
+.landing-kicker span span{padding:0 8px;color:#97a8c4}
+.landing-kicker a{margin-left:auto}
+.landing-primary{justify-content:space-between;flex-wrap:nowrap;margin-top:10px;gap:18px}
+.landing-primary>a{flex:none}
+.landing-card .brief-copy{min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:7px 13px}
+.landing-card .brief-copy h3{margin:0;font-size:19px;line-height:1.5}
+.landing-card .brief-copy p{width:100%;margin:0;white-space:pre-wrap}
+.landing-card .brief-state{font-size:13px}
+.landing-card[data-state=delivered] .brief-state{color:#066c50;background:#e0f6ef}
+.landing-bottom{justify-content:space-between;border-top:1px solid #e6ecf5;margin-top:18px;padding-top:9px;gap:6px}
+.landing-bottom>span{font-size:13px;color:var(--muted)}
+.landing-bottom .actions{gap:5px}
+.landing-links{gap:8px 22px;margin:17px 2px 8px}
+.landing-links a{color:#324b75;display:inline-flex;align-items:center;gap:7px;font-size:14px;font-weight:550;padding-block:6px}
+.landing-links a:hover{color:var(--brand)}
+.landing-more,.first-checks{margin:10px 0;border-top:1px solid var(--line);padding:0;background:none}
+.landing-more>summary,.first-checks>summary{font-weight:550;padding:12px 2px;min-height:42px;color:#435678;cursor:pointer}
+.landing-more nav,.landing-more>.actions{margin:4px 0 12px}
+.landing-sync{margin:2px;color:var(--muted)}
+.first-workspace .first-checks{margin-top:23px}
+@media(max-width:660px){
+ .landing-head{margin:0 0 10px;gap:5px 9px}
+ .landing-head h1{font-size:20px}
+ .landing-status{font-size:12px;gap:6px}
+ #view:has(>.landing-head) #goal-panel{margin:7px 0 12px}
+ #view:has(>.landing-head) #goal-panel .goal-entry:has(#goal-run){padding:12px;gap:7px}
+ .landing-card{padding:14px 14px 9px;margin-top:10px}
+ .landing-primary{display:block;margin-top:7px}
+ .landing-primary>a{margin-top:11px;min-height:39px}
+ .landing-card .brief-copy h3{font-size:17px}
+ .landing-bottom{padding-top:8px;margin-top:10px;gap:3px}
+ .landing-bottom>span{font-size:12px}
+ .landing-bottom .actions{justify-content:flex-start;flex-wrap:wrap}
+ .landing-bottom .actions .button{flex:none;padding-inline:4px 9px}
+ .landing-links{gap:3px 15px}
+ .landing-links a{font-size:13px;min-height:38px}
+}

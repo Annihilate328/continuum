@@ -15,7 +15,7 @@ const ProjectConsole=(()=>{
   if(!g||!t||t.status!=='running'||t.priority.owner!==t.id||g.bound||
      db.flows.some(f=>f.project_id===p.id&&f.task_id===t.id&&f.development))return '';
   if(g.value&&!g.value.targets.b.length)return b('setup.edit','查看文件范围','sliders','',loc(t));
-  return g.value?b('setup.new','下达开发任务','send','primary',loc(t)):
+  return g.value?b('setup.new','核对开发目标','edit','',loc(t)):
    b('setup.edit','配置开发范围','sliders','primary',loc(t));
  }
  function priorityButton(t){
@@ -25,14 +25,22 @@ const ProjectConsole=(()=>{
    b('pool.priority','优先级 · '+name(t.priority.level),'sliders','priority-'+t.priority.level,loc(t));
  }
  function prepared(){
-  const items=db.tasks.filter(t=>scoped(t,ProjectScope.current())&&!t.parent&&t.status==='running'&&!t.flow_id&&!t.assignments.length&&
+  const pid=ProjectScope.current();
+  const items=db.tasks.filter(t=>scoped(t,pid)&&!t.parent&&['open','running','paused'].includes(t.status)&&!t.flow_id&&!t.assignments.length&&
    !db.events.some(e=>e.kind==='task.supervision'&&scoped(e,t.project_id,t.id))&&
-   !db.jobs.some(j=>scoped(j,t.project_id,t.id))&&config(t.project_id)?.value&&!config(t.project_id).bound);
-  return items.length?box('待下达的任务',items.map(t=>{
-   const p=project(t.project_id);
-   return line('<strong>'+esc(t.id)+' · '+esc(t.title)+'</strong>'+small(p.name+' · 确认范围后才会执行'),
-    priorityButton(t)+button(p,t));
-  }).join('')):'';
+   !db.jobs.some(j=>scoped(j,t.project_id,t.id))&&!Roadmap.assigned(t)&&!grant(t));
+  if(!items.length)return '';
+  const hasFlow=db.flows.some(f=>scoped(f,pid));
+  if(!hasFlow&&items.length===1&&items[0]===db.tasks.filter(t=>scoped(t,pid)).at(-1)&&items[0].status!=='running')return '';
+  const row=t=>{
+   const p=project(t.project_id),running=t.status==='running';
+   const status={open:'已登记',running:'手动进行中',paused:'已暂停'}[t.status];
+   return line(link('task',t.id+' · '+t.title,loc(t),'strong')+small(p.name+' · '+status+' · 未派发 Agent'),
+    running?priorityButton(t)+button(p,t):link('task','查看任务',loc(t),'button','right'));
+  };
+  const ordered=items.sort((a,b)=>b.updated_at.localeCompare(a.updated_at));
+  return box('手动跟进的任务',ordered.slice(0,3).map(row).join('')+(ordered.length>3?
+   '<details data-log="manual-tasks"><summary>其余 '+(ordered.length-3)+' 项</summary>'+ordered.slice(3).map(row).join('')+'</details>':''));
  }
  function card(p){
   const g=config(p.id);
@@ -84,16 +92,17 @@ const ProjectConsole=(()=>{
     esc(change),esc(v.occupied)+' 位',esc('#'+e.id)];
   });
   return '<details class="review-record" data-log="capacity"><summary>优先级和执行位　'+
-   esc(current||changes.length+' 次调整')+'</summary><p>可用请求按优先级从高到低选择。同一项目内同级自动任务优先分到首个执行位，其余按入队顺序，每等待 '+
+   esc(current||changes.length+' 次调整')+'</summary><p>可用请求按优先级从高到低选择。同级先照顾尚未占位的项目，再照顾该项目中尚未占位的自动任务，其余按入队顺序，每等待 '+
    esc(db.aging_seconds/60)+' 分钟提升一级，最高到高。调整只影响后续放行。已发送的回合继续。</p>'+
    table(['调整时间','范围','决定','当时占用','记录'],records)+'</details>';
  }
- function edit(p,g){
-  const t=g.value||{inputs:[g.policy.probe],targets:{a:[],b:[]},rounds:g.policy.rounds,parallel:g.policy.max_slots};
+ function edit(p,g,draft=null){
+  const t=draft||g.value||{inputs:[g.policy.probe],targets:{a:[],b:[]},rounds:g.policy.rounds,parallel:g.policy.max_slots};
   const adaptive=p.id===db.execution;
   const paths=(key,label,items)=>field(key,label,'<textarea name="'+key+'" rows="2"'+(adaptive&&key==='b'?'':' required')+' maxlength="1400" spellcheck="false">'+esc(items.join('\n'))+'</textarea>');
   openForm('配置授权模板 · '+p.name,
    '<div class="setup-form">'+small(p.root+' · 可用目录 '+g.policy.prefix)+
+    (draft?'<p class="profile-warning">待确认的范围草稿。保存将替换项目模板 #'+esc(g.revision)+'，其他任务仍需分别确认。取消会保留原目标和模板。</p>':'')+
     '<p>每行一个相对路径，不能重复。只读输入须保留 '+esc(g.policy.probe)+'。</p>'+
     (adaptive?'<p>自动执行时，两组文件合并规划。每人负责 1 至 4 个文件，共 1 至 4 人。只填 A 也可以。分步开发按 A、B 分组，需两组都填写。</p>':'')+
     paths('inputs','只读输入',t.inputs)+paths('a','允许修改的文件 A · 最多 4 个',t.targets.a)+paths('b',adaptive?'允许修改的文件 B · 可选，最多 4 个':'开发 B 允许改动',t.targets.b)+
@@ -106,7 +115,7 @@ const ProjectConsole=(()=>{
  function launch(p,t,g){
   const id=crypto.randomUUID();
   openForm('下达开发任务 · '+t.id,'<div class="setup-form">'+small(p.name+' · 模板 #'+g.revision)+
-   '<p>'+esc(t.title)+'</p>'+field('goal','本次目标和验收要求','<textarea name="goal" rows="6" maxlength="1200" required></textarea>')+
+   '<p>'+esc(t.title)+'</p>'+field('goal','本次目标和验收要求','<textarea name="goal" rows="6" maxlength="1200" required>'+esc(IntentBar.latest(t))+'</textarea>')+
    '<p>下一步会核对项目原件并列出本次授权范围。预览不创建线程。</p></div>',
    async values=>{
     const review=await post('setup',{action:'template.preview',project_id:p.id,task_id:t.id,request_id:crypto.randomUUID(),
@@ -139,7 +148,7 @@ const ProjectConsole=(()=>{
    return openForm(priority?'调整优先级 · '+t.id:'调整全局执行位',
     field('value',priority?'主任务与分支的优先级':'下一次放行的全局上限',dropdown('value',
      priority?levels.map((v,i)=>[i,v]):counts(old.maximum,1),priority?old.level:old.limit))+
-    (priority?'<p>用于本任务的协作队列，包含未派发的分支和验收。同项目同级自动任务先分到首个执行位，其余按入队顺序放行，等待满 '+esc(db.aging_seconds/60)+' 分钟提升一级。单次只读执行没有队号。</p>':
+    (priority?'<p>用于本任务的协作队列，包含未派发的分支和验收。同级先让尚未占位的项目取得一席，再分给该项目中尚未占位的自动任务，其余按入队顺序放行，等待满 '+esc(db.aging_seconds/60)+' 分钟提升一级。单次只读执行没有队号。</p>':
      '<p>当前占用 '+db.jobs.filter(active).length+' 位。上调后立即重新检查队列，下调不会终止在途任务。项目和授权上限仍然有效。</p>'),
      async v=>{await post('dispatch',{...command,value:Number(v.value)});await refresh(true)},'应用调整');
   }
@@ -161,7 +170,7 @@ const ProjectConsole=(()=>{
       d.candidates.some(c=>!tasks[c.seq]))return null;
    seats.push({seq:d.seq,request:d.digest,parent:d.candidates[0].parent,queued_at:q.queued_at,at:d.at,
     admitted_at:q.admitted_at,limit:d.seat_limit,occupied:d.occupied,
-    eligible:d.candidates.map(({seq,level,effective,parent,parent_busy,project_id})=>({seq,level,effective,parent,parent_busy,project_id}))});
+    eligible:d.candidates.map(({seq,level,effective,parent,parent_busy,project_id,project_busy})=>({seq,level,effective,parent,parent_busy,project_id,project_busy}))});
   }
   const changes=db.events.filter(e=>['control.capacity','control.priority'].includes(e.kind)).map(e=>{
    const v=e.evidence,cap=e.kind==='control.capacity';
@@ -170,17 +179,42 @@ const ProjectConsole=(()=>{
   });
   return {seats,tasks,changes};
  }
+ function sharing(){
+  const v=db.share_summary;
+  if(!v)return '';
+  if(v.unverified)return box('共享执行位',empty('已有回执存在时间或用量冲突。请打开下方放行依据核实，统计已暂停。'));
+  const sec=us=>us==null?'待核对':(us/1e6).toLocaleString('zh-CN',{maximumFractionDigits:3})+' 秒';
+  const overview=(m)=>'峰值 '+num(m.peak)+' 席 · 跨项目同时占位 '+sec(m.overlap_us);
+  const entries=m=>table(['项目','回合','累计等待','最长等待','非缓存 token','缓存 token'],
+   Object.entries(m.projects||{}).map(([id,row])=>[link('project',project(id)?.name||id,{p:id},'strong'),num(row.turns),sec(row.wait_us),sec(row.longest_us),num(row.used),num(row.cached)]));
+  const audit=db.events.filter(e=>e.kind==='share.verified'&&e.evidence?.type==='local.cross.audit.v1'&&e.project_id===db.execution).at(-1);
+  const a=audit?.evidence;
+  const claim=a&&db.resources?.find(r=>r.id===a.report&&r.sealed&&r.digest===a.sha256);
+  const blocked=a?db.resources?.filter(r=>r.state==='blocked'&&a.blocked?.includes(r.id))||[]:[];
+  const report=a&&claim&&a.totals?'<div id="share-proof">'+line('<h3>最近一次联合核验 · '+num(a.count)+' 个回合</h3>',b('report.open','独立报告','checked','',{id:claim.id}))+
+   '<p>'+overview(a.totals)+' · '+esc(date(audit.recorded_at))+'</p>'+entries(a.totals)+
+   (blocked.length?'<details data-log="share-blocked"><summary>已拦截 '+blocked.length+' 次重复写入 · 原报告 #'+num(claim.id)+' 保留</summary>'+
+    blocked.map(r=>'<p>#'+num(r.id)+'　'+esc(r.reason)+(r.owner?' · 持有记录 #'+num(r.owner):'')+'</p>').join('')+'</details>':'')+'</div>':'';
+  return '<div id="share-totals">'+box('共享执行位',report+
+   '<details data-log="share-all"'+(report?'':' open')+'><summary>全部项目 · 已核实 '+num(v.known)+' 个回合 · 未计入 '+num(v.excluded)+' 个</summary>'+
+   (v.known?'<p>'+overview(v)+'</p>'+entries(v):empty('暂无完整的放行和结束回执。'))+
+   small('仅统计回执完整、用量对账通过的已结束回合。排除在途、结果待核和计量缺失的放行。')+'</details>'+
+   small('等待从排队算到放行。跨项目同时占位按重叠区间计时，不能据此推算节省工时。'))+'</div>';
+ }
  function decisions(){
   if(!window.DecisionView)return '';
   const view=projection();
   if(!view)return box('放行依据',empty('调度记录与占位没有完全对应，请核对原始队列。'));
+  const cross=view.seats.filter(s=>window.ShareReason?.describe(s.eligible)==='project');
   const wins=view.seats.filter(s=>s.eligible.some(item=>item.seq<s.seq&&item.effective<s.eligible[0].effective));
   const shared=view.seats.filter(s=>s.eligible[0].parent_busy===false&&s.eligible.some(c=>c.parent_busy===true&&
     c.project_id===s.eligible[0].project_id&&c.parent!==s.parent&&c.seq<s.seq&&c.effective===s.eligible[0].effective));
   return '<details class="review-record" data-log="decisions"><summary>逐次放行依据　'+
-   view.seats.length+' 次决定　'+wins.length+' 次优先放行'+(shared.length?'　'+shared.length+' 次同级首位分配':'')+'</summary>'+
+   view.seats.length+' 次决定　'+(cross.length?cross.length+' 次跨项目首位分配　':'')+wins.length+' 次优先放行'+(shared.length?'　'+shared.length+' 次同级首位分配':'')+'</summary>'+
    '<p>仅显示有调度决定原件的回合。候选范围取决定时已通过授权、暂停和资源检查的请求。占位包含已中断的回合。</p>'+
-   window.DecisionView.render(view)+'</details>';
+   '<p class="history-note">调度次数、优先放行和峰值按当前页显示。调度变更保留全部历史。</p>'+
+   WorkHistory.page('decisions',[...view.seats].sort((a,b)=>b.at.localeCompare(a.at)||b.seq-a.seq),15,
+    seats=>window.DecisionView.render({...view,seats}))+'</details>';
  }
  function flowLink(uid){
   const f=db.flows.find(f=>f.id===uid);
@@ -256,5 +290,5 @@ const ProjectConsole=(()=>{
     await refresh(true);
    },'确认交付');
  }
- return {card,bar,button,pool,info,priorityButton,action,edit,name,decisions,delivery,publish,completionHint,prepared,fileList};
+ return {card,bar,button,pool,info,priorityButton,action,edit,name,sharing,decisions,delivery,publish,completionHint,prepared,fileList};
 })();

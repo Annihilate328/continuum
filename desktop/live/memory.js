@@ -40,7 +40,7 @@ const ProjectMemory=(()=>{
     item.files.map(path=>'<code>'+esc(path)+'</code>').join('')+'</details>':'')+
    '<div class="memory-line">'+small(item.pending?'待处理 · 不能作为已验收依据':'验收摘录 · '+date(item.accepted_at))+
     '<div class="actions">'+link('task','来源记录',{...args,section:'history'},'strong')+
-    (item.workflow?link('home','分支与验收',{section:'collaboration',flow:item.workflow},'strong'):'')+'</div></div></div>';
+    (item.workflow?link('home','分支与验收',{section:'collaboration',p:item.project_id,flow:item.workflow},'strong'):'')+'</div></div></div>';
  }
  function page(){
   const p=project(q.p)||project(db.execution)||db.projects[0];
@@ -72,12 +72,46 @@ const ProjectMemory=(()=>{
    '<p>最多 3 条。只把勾选的编号、任务号、摘要和边界带给本次规划 Agent，不附带源码或对话。下达前可以清空。</p>'+
    '<label>筛选本项目<input type="search" id="mem-search" maxlength="120" autocomplete="off"></label>'+
    '<div class="memory-line"><strong id="mem-count" role="status"></strong><button type="button" id="mem-remove">全部清空</button></div>'+
+   '<div class="mem-checks"><button id="mem-check" type="button">复核已选文件</button><div id="mem-facts" role="status"></div></div>'+
    '<div id="mem-options"></div></div>',()=>{
+    if(checking||unusable)throw Error('请选择已核对的来源，或取消引用。');
     const ids=[...chosen];
     if(compact(p,ids).length!==ids.length||ids.length>3)throw Error('来源已变化，请重新选择');
     apply(ids);
    },'应用到本次草稿');
+  const inspect=$('#mem-check'),summary=$('#mem-facts'),confirm=$('dialog:has(.memory-choice) .primary');
+  let revision=0,checking=false,unusable=false;
+  const controls=()=>{
+   inspect.disabled=!chosen.size||checking||offline;
+   confirm.disabled=checking||unusable;
+  };
+  function clearCheck(){
+   revision++;checking=false;unusable=false;
+   summary.textContent=chosen.size?'下达前和规划前都会重新复核。':'';
+   controls();
+  }
+  inspect.onclick=async()=>{
+   if(!chosen.size||checking||offline)return;
+   const seq=++revision,ids=[...chosen];
+   checking=true;controls();summary.textContent='正在核对选中的分支交付文件…';
+   try{
+    const reply=await post('memory',{project_id:p,events:ids});
+    if(seq!==revision||!summary.isConnected)return;
+    if(reply.project_id!==p||JSON.stringify(reply.checks?.map(x=>x.event))!==JSON.stringify(ids))
+     throw Error('所选来源不一致，请重新核对。');
+    unusable=reply.checks.some(r=>r.state!=='current');
+    summary.innerHTML=reply.checks.map(r=>{
+     const view=window.MemoryBadge.describe(r.state);
+     const source=rows.find(m=>m.event===r.event);
+     return '<div class="mem-state" data-state="'+esc(r.state)+'"><strong>'+esc(source.task)+' · '+
+      esc(view.label)+' · '+r.files+' 个文件</strong> '+link('receipt','原回执 #'+source.delivery,
+      {p,id:source.delivery},'strong')+small(view.tip)+r.paths.map(path=>'<code>'+esc(path)+'</code>').join('')+'</div>';
+    }).join('')+small('检查时间 '+date(reply.checked)+'。仅核对这些分支文件，不包含后续的整版变化。');
+   }catch(e){if(seq===revision){unusable=true;summary.textContent=e.message}}
+   finally{if(seq===revision&&summary.isConnected){checking=false;controls();summary.scrollIntoView({block:'nearest'})}}
+  };
   function count(){
+   controls();
    $('#mem-count').textContent='已选 '+chosen.size+' / 3';
    for(const el of document.querySelectorAll('#mem-options input'))el.disabled=!el.checked&&chosen.size>=3;
   }
@@ -90,9 +124,9 @@ const ProjectMemory=(()=>{
   }
   $('#mem-search').oninput=renderOptions;
   $('#mem-search').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();renderOptions()}};
-  $('#mem-options').onchange=e=>{const id=Number(e.target.value);if(e.target.checked)chosen.add(id);else chosen.delete(id);count()};
-  $('#mem-remove').onclick=()=>{chosen.clear();renderOptions()};
-  renderOptions();
+  $('#mem-options').onchange=e=>{const id=Number(e.target.value);if(e.target.checked)chosen.add(id);else chosen.delete(id);clearCheck();count()};
+  $('#mem-remove').onclick=()=>{chosen.clear();clearCheck();renderOptions()};
+  clearCheck();renderOptions();
  }
  function attached(f){
   const list=f.team?.context;

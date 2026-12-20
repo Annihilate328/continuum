@@ -41,12 +41,6 @@
  #view:has(.brief-lane)>.line>div:first-child{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap}
  #view:has(.brief-lane)>.line h1{font-size:21px}
  #view .brief-lane{padding-block:4px}
- #view:has(.brief-lane) #goal-panel .goal-entry:has(#goal-preview[data-state=idle]):not(:has(details[open])){display:flex;flex-wrap:wrap;column-gap:9px}
- #view:has(.brief-lane) .goal-entry-projects{flex:0 0 28%}
- #view:has(.brief-lane) #goal-panel .goal-entry>div:nth-child(2){flex:1 1 45%}
- #view:has(.brief-lane) #goal-panel .goal-entry:has(#goal-preview[data-state=idle]) #goal-run{order:1}
- #view:has(.brief-lane) #goal-panel #goal-preview{order:2;flex:1 1 46%;font-size:12px}
- #view:has(.brief-lane) #goal-panel .goal-entry:has(#goal-preview[data-state=idle]) #team-choice{order:3;gap:8px;max-width:100%;font-size:12px}
  #view:has(.brief-lane) #goal-panel .goal-entry{padding-block:6px}
  #view:has(.brief-lane) #goal-panel :is(#goal-input,#goal-project,#goal-create,#goal-run){min-height:36px;height:36px;padding-block:5px}
  #view:has(.brief-lane) #goal-panel #goal-input:not(:placeholder-shown){height:auto}

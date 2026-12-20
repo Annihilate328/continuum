@@ -20,13 +20,15 @@ const PublishDesk=(()=>{
     empty('读取本机提交和仓库配置…')+'</section>';
  }
  function details(s,show=false){
+  const many=s.files.length>12;
+  const paths=s.files.length?'<ul>'+s.files.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':'';
   const changes=s.commits.map(r=>'<div class="pub-commit">'+
    (r.receipt?'<b>#'+r.receipt+' · '+esc(r.message)+'</b>':'')+id(r.sha)+
    (r.files||[]).map(f=>'<div>'+esc(f.path)+id(f.blob)+'</div>').join('')+'</div>').join('');
   return '<div class="pub-summary"><strong>'+s.commits.length+' 个提交'+
    (s.files.length?' · 合计 '+s.files.length+' 个变更文件':'')+'</strong>'+
-   (s.files.length?'<ul>'+s.files.map(f=>'<li>'+esc(f)+'</li>').join('')+'</ul>':'')+
-   '</div>'+(changes?'<details class="pub-details"'+(show?' open':'')+'><summary>提交与内容指纹</summary>'+changes+'</details>':'');
+   (many?'<details class="pub-paths"><summary>查看全部 '+s.files.length+' 个文件</summary>'+paths+'</details>':paths)+
+   '</div>'+(changes?'<details class="pub-details"'+(show&&!many?' open':'')+'><summary>提交与内容指纹</summary>'+changes+'</details>':'');
  }
  async function read(params){
   const r=await fetch('/api/git/publish?'+new URLSearchParams(params),{headers:{'X-Continuum':db.nonce},signal:AbortSignal.timeout(24000)});
@@ -43,6 +45,7 @@ const PublishDesk=(()=>{
   const two=box('2　选择一个目标',
    '<fieldset class="pub-targets"><legend>接收仓库</legend>'+(targets||empty('没有支持的接收端，请在仓库概况核对地址。'))+'</fieldset>'+
    '<label for="pub-branch">目标分支</label><input type="text" id="pub-branch" autocomplete="off" spellcheck="false" maxlength="96">'+
+   '<div id="pub-target-state" role="status"></div>'+
    '<label class="pub-auth" hidden><input type="checkbox" id="pub-auth"><span>仅本次使用已有的 Git 凭据'+small('不会主动登录。未勾选时只能读取公开分支。')+'</span></label>'+
    '<p id="pub-next" aria-live="polite"></p>'+
    '<button type="button" class="primary" id="pub-preview" disabled>读取目标并预览</button>');
@@ -70,12 +73,27 @@ const PublishDesk=(()=>{
    let local=null,working=false,revision=0;
    function paint(){
     const to=target(),name=branch.value;
+    const source=d.sources.find(v=>v.id===Number(from.value));
+    const labels={verified:'已核验',included:'已包含',pending:'待核验',sending:'发送中',failed:'需处理',changed:'需复核',unchecked:'无回执'};
+    if(source){
+     const coverage=ReleaseTargets.summarize(d.targets,PushHistory.list(project),source.sha,'refs/heads/'+name);
+     const byPin=new Map(coverage.items.map(v=>[v.pin,v]));
+     node.querySelectorAll('.pub-target').forEach((el,i)=>{
+      const row=byPin.get(d.targets[i].pin);
+      if(!row)return;
+      const mark=el.querySelector('em');
+      mark.textContent=labels[row.status];mark.dataset.state=row.status;
+      mark.title=row.id===null?'尚无匹配的本机回执':'操作 #'+row.id;
+     });
+     $('#pub-target-state').textContent=coverage.total?
+      '本提交在该分支的 GitHub 核验回执 '+coverage.verified+' / '+coverage.total+' · 选择目标前不会联网。':'';
+    }
     const allowed=/^codex\/[a-z0-9][a-z0-9._/-]{1,90}$/.test(name)&&!name.includes('..')&&!name.includes('//')&&!name.endsWith('/');
     auth.closest('label').hidden=!to||to.local;
     if(!to||to.local)auth.checked=false;
     help.textContent=!allowed?'只允许核对 codex/ 分支。main 等分支可能触发部署，不提供直接推送。':
      !to?'尚未选择接收仓库。当前只读取本机记录。':
-     (to.local?'只读核对本机接收端。':'将连接所选 GitHub 仓库读取分支。')+'核对后仍需单独确认才会发送。';
+     (to.local?'只读核对本机接收端。':auth.checked?'将使用已有 Git 身份只读核对目标。':'公开读取无法核对私有仓库。需要时请勾选本次使用已有凭据。')+'核对后仍需确认才会发送。';
     const reason=PushHistory.guard(project,local,to,name);
     if(reason)help.textContent=reason;
     btn.disabled=working||!local||local.code!=='ready'||!to||!allowed||offline||!!reason;

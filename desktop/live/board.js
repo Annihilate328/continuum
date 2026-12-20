@@ -76,7 +76,7 @@ const Board=(()=>{
   f.phase==='decision'&&!passed(f)?'待修订':auto(f)&&f.reason?'等待派发':steps[f.phase]||'待核对';
  const label=j=>{
   const f=get(j.flow_id),n=f?.nodes[j.node];
-  return n?(j.node==='plan'?'主控规划':j.node==='review'?'独立验收':roles[j.node]+' · '+n.title)+
+  return n?(j.node==='plan'?'主控规划':j.node==='review'?'独立验收':RoleGuide.label(f,j.node)+' · '+n.title)+
     (n.jobs.length>1?' #'+(n.jobs.indexOf(j.request_id)+1):''):'Codex · '+j.request_id.slice(0,8);
  };
  const bot=k=>'<span class="bot kind-'+({plan:0,a:1,b:2,c:4,d:5,review:3})[k]+'" aria-hidden="true"><span class="antenna"></span><span class="ears"></span><span class="shell"><span class="visor"><b></b><b></b></span></span></span>';
@@ -106,31 +106,24 @@ const Board=(()=>{
   if(db.queue?.some(row=>row.request_id===n.jobs.at(-1)&&row.state==='waiting'))return 'inqueue';
   return n.depends.some(v=>v!=='plan'&&!f.reports[v])?'depends':'open';
  }
- function meter(j){
-  const c=j?.context;
-  if(!c?.window)return '<span class="nodemeter">上下文 <span class="empty-meter"></span><b>未知</b></span>';
-  const pct=c.last/c.window*100;
-  return '<span class="nodemeter" title="按宿主最近一次用量估算 · '+num(c.last)+' / '+num(c.window)+' · '+date(c.at)+'">'+
-    '上下文 <progress aria-label="上下文估算" max="'+Number(c.window)+'" value="'+Number(c.last)+'"></progress><b>约 '+Math.round(pct)+'%</b></span>';
- }
  function card(f,k){
   const j=current(f,k),n=f.nodes[k],state=stage(f,k);
-  const title=k==='plan'?roles[k]:n.title;
+  const title=workerKeys(f).includes(k)?n.title:RoleGuide.label(f,k);
   const host=j?.receipts?.thread;
   const meta=!host?'分工计划':host.model===n.model&&host.effort==='high'?'宿主核实':'与分工计划不符';
   const selected=(q.pick||(workerKeys(f).find(v=>q.t===f.nodes[v]?.task_id&&q.t)||'plan'))===k;
   return '<button type="button" data-op="branch" data-args="'+esc(JSON.stringify({k}))+'" data-node="'+k+
-   '" class="node role-'+k+' s-'+esc(state)+'" aria-pressed="'+selected+'" aria-haspopup="dialog">'+
-   '<span class="node-id">'+bot(k)+'<strong title="'+esc(title)+'">'+esc(title)+'</strong><span class="node-state">'+esc(labels[state]||state)+'</span></span>'+
-   '<span class="nodemodel" title="'+meta+'">'+(workerKeys(f).includes(k)?'<span class="node-role">'+roles[k]+'</span>':'')+
+   '" class="node role-'+k+' s-'+esc(state)+'" aria-pressed="'+selected+'" aria-haspopup="dialog" aria-describedby="graph-help">'+
+   CompactAccess.stage(f,k,state,(host?'':'计划 ')+model(host?host.model:n.model).replace(/^GPT-6\.[23] /,'')+' · '+(!host||host.effort==='high'?'High':host.effort||'未知'),meta)+'<span class="node-id">'+bot(k)+'<strong title="'+esc(title)+'">'+esc(title)+'</strong><span class="node-state">'+esc(labels[state]||state)+'</span></span>'+
+   '<span class="nodemodel" title="'+meta+'">'+(workerKeys(f).includes(k)?'<span class="node-role">'+esc(RoleGuide.label(f,k))+'</span>':'')+
     esc(model(host?host.model:n.model))+' <span>·</span> '+esc(!host||host.effort==='high'?'High':host.effort||'未知')+'</span>'+
-   meter(j)+HomeDesk.activity(n,attempts(n),j,state)+'</button>';
+   HomeDesk.activity(n,attempts(n),j,state)+'</button>';
  }
  function graph(f,list){
   const ks=order.filter(k=>f.nodes[k]);
   if(window.TeamGraph){
    const view=f.team?.waiting&&f.phase==='confirm'?{...f,reason:'规划已返回，确认分工后才会创建开发分支。'}:f;
-   const body=TeamGraph.render(view,k=>card(f,k),list);
+   const body=TeamGraph.render(view,k=>card(f,k),list,Object.fromEntries(ks.map(k=>[k,RoleGuide.label(f,k)])));
    return list?'<div class="roster team-roster">'+body+'</div>':body;
   }
   if(list)return '<div class="roster">'+ks.map(k=>card(f,k)).join('')+'</div>';
@@ -146,7 +139,7 @@ const Board=(()=>{
  }
  function chosen(){
   const list=applicable();
-  return list.find(f=>f.id===q.flow)||list[0];
+  return (route==='home'&&typeof HomeFocus!=='undefined')?HomeFocus.choose(list,q.flow):list.find(f=>f.id===q.flow)||list[0];
  }
  function startButton(p,t){
   if(!p||t&&(t.status!=='running'||managing(t)))return '';
@@ -163,8 +156,8 @@ const Board=(()=>{
   const rolesCount=Object.keys(f.nodes).length;
   const threads=runs.filter(j=>j.thread_id).length;
   const options=applicable().map(v=>{
-   const name=task(v.project_id,v.task_id)?.title||v.task_id;
-   return [v.id,v.task_id+' · '+clock(v.created_at)+' · '+(name.length>17?name.slice(0,17)+'…':name)];
+   const subject=ResultDesk.owner(v);
+   return [v.id,(subject?.id||v.task_id)+' · '+(subject?.title||v.task_id)+' · '+clock(v.created_at)];
   });
   const dropdownPart='<div class="team-select">'+icon('tasks',17)+
     '<select name="flow" aria-label="切换协作任务">'+options.map(([v,name])=>opt(v,name,f.id)).join('')+'</select>'+icon('chevron',15)+'</div>';
@@ -176,15 +169,16 @@ const Board=(()=>{
                             f.paused||f.restart?'play':'pause','dark',{id:f.id}):'';
   const timeline=f.development&&window.RevisionView&&Object.keys(f.development.attempts).length?
     b('versions','交付版本','list','dark',{id:f.id}):'';
-  return '<section class="team'+(big?' big':'')+BranchBrief.mode(f)+(workerKeys(f).length===1?' team-solo':f.team?.levels?.length===2&&f.team.levels.every(level=>level.length<=2)?' team-staged':f.team?.levels?.length===3?' team-three-levels':'')+'" id="collaboration" aria-label="Agent 协作">'+
-   '<div class="teamhead"><div class="team-title"><h2>Agent 协作</h2>'+dropdownPart+'</div>'+
+  return '<section class="team'+(big?' big':'')+BranchBrief.mode(f)+(workerKeys(f).length===1?' team-solo':f.team?.levels?.length===2&&f.team.levels.every(level=>level.length<=2)?' team-staged':f.team?.levels?.length===3?' team-three-levels':'')+'" id="collaboration" aria-label="谁在做什么">'+
+   '<div class="teamhead"><div class="team-title"><h2>谁在做什么</h2>'+dropdownPart+'</div>'+
    '<div class="chart-tools"><div class="switch">'+iconButton('tree','分支图','agents',!list)+iconButton('roster','分工列表','list',list)+
    '</div>'+iconButton('expand',big?'恢复布局':'展开协作区',big?'collapse':'expand',big)+'</div></div>'+
-   graph(f,list)+(f.team?TeamEditor.summary(f)+Crew.loadInfo(f)+ProjectMemory.attached(f)+TeamEditor.execution(f):'')+'<div class="teamfoot"><div class="footfacts"><strong class="node-state '+(pending?'pending':'done')+'">'+esc(phase(f))+
-   '</strong><span>'+rolesCount+' 个 Agent 分工</span><span>'+(pending?'已接入 ':'共 ')+threads+' 个线程</span><span>'+esc(usageLine(f.usage))+'</span></div>'+
+   '<span id="graph-help" class="graph-help">'+(list?'上下键切换分工':'方向键切换分支')+' · 回车查看 · Esc 返回</span>'+
+   RoleGuide.guide(f)+graph(f,list)+(f.team?TeamEditor.summary(f)+Crew.loadInfo(f)+ProjectMemory.attached(f)+TeamEditor.execution(f):'')+'<div class="teamfoot"><div class="footfacts"><strong class="node-state '+(pending?'pending':'done')+'">'+esc(ResultDesk.label(f))+
+   '</strong><span>'+rolesCount+' 个角色</span><span>'+(pending?'已接入 ':'共 ')+threads+' 个线程</span><span>'+esc(usageLine(f.usage))+'</span></div>'+
    '<div class="team-actions">'+bar+timeline+b('branch',f.phase==='confirm'?'检查计划':f.phase==='decision'?'查看并裁决':f.phase==='integrating'?'核对集成现场':
    ended(f)?(f.development?.integration?'验收与代码':'查看结论'):'查看进度','',pending?'dark loud':'dark',{k:inspect})+
-   (taskPage?b('details','任务详情','right','dark jump'):link('task','任务详情',{...loc(t),flow:f.id},'jump','right'))+'</div></div>'+
+   (taskPage?b('details','任务详情','right','dark jump'):link('task','任务详情',{...loc(ResultDesk.owner(f)||t),flow:f.id},'jump','right'))+'</div></div>'+
    (tip?'<div class="flowtip">'+icon('info',16)+esc(tip)+'</div>':'')+'</section>';
  }
  function cite(v){
@@ -232,6 +226,7 @@ const Board=(()=>{
    '<details class="host-original" data-log="result"><summary>查看原始回执</summary>'+raw+'</details>';
  }
  function result(j){
+  if(!j.result&&j.result_ref&&window.StateUpdates)return StateUpdates.placeholder(j);
   if(!j.result)return empty('未收到可核验的最终结果');
   const raw='<pre>'+esc(j.result)+'</pre>';
   if(!j.flow_id)return reading(j.result,raw);
@@ -446,7 +441,7 @@ const Board=(()=>{
   return '<div class="inspect-heading">'+bot(k)+'<div><h2 id="node-name">'+esc(n.title)+'</h2>'+
    small(t.id+' · '+model(n.model)+' High')+'</div>'+b('close-inspector','关闭','close','plain')+'</div>'+
    Navigation.modalReturn()+'<div class="inspect-body">'+line(pill(s)+'　'+esc(meta)+' · '+date(j?.updated_at||f.updated_at))+
-   BranchBrief.detail(f,k)+'<p>'+esc(k==='plan'?'规划 → '+(workerKeys(f).length||planned(f).length||'待定')+' 个执行分支 → 独立验收':k==='review'?'独立核对 '+names(n.depends)+' 的成果':roles[k]+' · 前置分工为'+names(n.depends))+'</p>'+
+   BranchBrief.detail(f,k)+'<p>'+esc(k==='plan'?'规划 → '+(workerKeys(f).length||planned(f).length||'待定')+' 个执行分支 → 独立验收':k==='review'?'独立核对 '+n.depends.map(p=>RoleGuide.label(f,p)).join('、')+' 的成果':RoleGuide.label(f,k)+' · 需要 '+n.depends.map(p=>RoleGuide.label(f,p)).join('、')+' 的成果')+'</p>'+
    (j?'<div class="facts">'+fact(incomplete(j)?'最后快照 · 未结算':'本次计入 token',num(j.used))+fact(incomplete(j)?'快照缓存输入':'本次缓存输入',num(j.cached))+
      fact('上下文估算',c?Math.round(100*c.last/c.window)+'%':'未知')+fact('宿主阶段',j.status==='completed'?'回合结束':labels[j.status])+'</div>'+
      small(j.progress)+(c?small('最近一次 '+num(c.last)+' / '+num(c.window)+' · '+date(c.at)):''):'')+
@@ -454,7 +449,8 @@ const Board=(()=>{
      f.overlaps?.length?small('首轮 A 与 B 并行 '+num(f.overlaps.at(-1).host_s)+' 秒 · 单支修订另计'):'')+
    (notes&&!ended(f)?'<div class="gate">'+esc(notes)+'</div>':'')+
    history+'<div class="ins-links">'+links+'</div>'+delivery(f,k)+display(f,k)+
-   (j?.result&&f.blocked_key===k?'<details data-log="affected"><summary>未通过的原始结果</summary><pre>'+esc(j.result)+'</pre></details>':'')+
+   ((j?.result||j?.result_ref)&&f.blocked_key===k?'<details data-log="affected"><summary>未通过的原始结果</summary>'+
+     (j.result?'<pre>'+esc(j.result)+'</pre>':StateUpdates.placeholder(j,true))+'</details>':'')+
    (workerKeys(f).includes(k)&&!ended(f)&&!closed(t)?'<div class="ins-links">'+
      b('status',t.status==='paused'?'恢复分支':'暂停分支新派发',t.status==='paused'?'play':'pause','',
        {...loc(t),status:t.status==='paused'?'running':'paused'})+
@@ -466,7 +462,7 @@ const Board=(()=>{
   const diagram=$('.team-graph--diagram');
   if(diagram&&window.TeamGraph){wires(diagram);layout.observe(diagram)}
   const f=chosen(),el=$('#inspector'),k=q.pick;
-  const visible=f&&q.inspect==='1'&&order.includes(k)&&f.nodes[k];
+  const visible=f&&q.inspect==='1'&&(!q.flow||f.id===q.flow)&&order.includes(k)&&f.nodes[k];
   const preview=$('#changes'),versions=$('#versions');
   const versionsKey=visible&&workerKeys(f).includes(k)?k:'review';
   const versionStamp=versions&&q.versions==='1'&&window.RevisionView&&f?.development&&f.nodes.review&&Object.keys(f.development.attempts).length?
@@ -522,7 +518,7 @@ const Board=(()=>{
   openForm('发起协作 · '+p.name,
    '<div class="sequence"><b>Astra</b> 规划 → <b>Sol × 2</b> 并行 → <b>Astra</b> 独立验收</div>'+
    (t?'<p>'+esc(t.title)+' · '+esc(t.id)+'</p>':input('title','任务名称','','text','maxlength="80" required'))+
-   field('goal','要核对的目标与交付要求','<textarea name="goal" rows="3" required maxlength="1200"></textarea>')+
+   field('goal','要核对的目标与交付要求','<textarea name="goal" rows="3" required maxlength="1200">'+esc(IntentBar.latest(t))+'</textarea>')+
    field('files','依据文件 · 项目相对路径，每行一个','<textarea name="files" rows="3" required maxlength="1600">'+esc(optionsFor(t))+'</textarea>')+
    '<p>选 1 至 8 个 UTF-8 源文件或文档。只读分析，保留目标、路径、摘要和报告。</p>'+
    '<label class="checkline"><input type="checkbox" name="manual">派发前先让我确认分工</label>'+
@@ -543,6 +539,10 @@ const Board=(()=>{
   return openForm('当前无法下达','<p>'+esc(gate)+'</p><p>未创建任务或线程。</p>',
     ()=>Navigation.go(target(to,to==='schedule'?{}:t?loc(t):{p:p.id})),'打开'+names[to]);
  }
+ function impactFor(paused){
+  const text=DispatchImpact.describe('flow',paused);
+  return [text.title,text.note+(paused?'仅继续未发送的步骤，未确认的回合不会重发。':'后续分支和验收等你恢复。')];
+ }
  function decide(op,x,request_id){
   const f=get(x.id);
   if(!f||ended(f))return;
@@ -561,8 +561,8 @@ const Board=(()=>{
     integrate:['确认集成到主工程','将各分支独立验收通过的文件写入主工程并回读。遇到源文件变化将停止，主任务需另行结案。'],
     standby:['准备重启','只冻结这项任务的新派发。等在途回合自然结束后，检查文件并保留原队号。此操作不会重启服务。'],
     release:['取消重启等待','立即重新参与排队。已发出的回合不会重新发送。'],
-    pause:['暂停本组后续派发','已发出的回合继续执行。后续分支和验收等你恢复。'],
-    resume:['恢复本组协作','核对已接收的结果，仅继续尚未发送的步骤。未确认的回合不会重发。'],
+    pause:impactFor(false),
+    resume:impactFor(true),
     accept:['采纳这组成果','采纳规划、分支和独立验收结论，关闭分支任务。主任务仍需单独结案。'],
     stop:['停止这组协作','保留全部证据并取消未结案的分支任务，主任务继续保留。停止后不能恢复本组。'],
     return:correction?['定向修订并重验','仅修订 '+f.development.targets[correction.branch].join('、')+'，保留其余分支原件。Sol High 一次开发，Astra High 一次独立重验，原模板不变。']:
@@ -628,5 +628,5 @@ const Board=(()=>{
    if(e.target===dialog&&e.clientX<dialog.getBoundingClientRect().left)close();
   });
  });
- return {get,chosen,ended,tied,managing,stage,jobsStage,label,phase,result,startButton,develop,start,decide,panel,sync,events,restriction};
+ return {get,chosen,ended,tied,impactFor,automatic:auto,managing,stage,jobsStage,label,phase,result,startButton,develop,start,decide,panel,sync,events,restriction};
 })();

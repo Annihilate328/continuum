@@ -13,9 +13,9 @@ const ProjectScope=(()=>{
   const pid=current(),to=targetId();
   const scope=pid?project(pid).name:'全部项目';
   const global=pid?link('home','查看全部项目',ViewRoutes.change(q,'',db.flows),'strong'):'';
-  const focus=pid?link('project','项目设置',{p:pid},'strong'):to?link('home','只看下达项目',ViewRoutes.change(q,to,db.flows),'strong'):'';
-  return '<div class="project-scope" data-scope="'+esc(pid||'all')+'"><span>查看范围 <b>'+esc(scope)+'</b> · '+
-   data.tasks.length+' 条记录 · '+data.flows.length+' 组协作 · '+data.jobs.filter(j=>j.turn_id).length+' 回合</span>'+
+  const focus=pid?link('project','项目设置',{p:pid},'strong'):to?link('home','只看 '+(project(to)?.name||'下达项目'),ViewRoutes.change(q,to,db.flows),'strong'):'';
+  return '<div class="project-scope" data-scope="'+esc(pid||'all')+'"><span>当前查看 <b>'+esc(scope)+'</b> · '+
+   data.tasks.length+' 条记录 · '+data.flows.length+' 组协作 · '+data.jobs.length+' 次请求 · '+data.jobs.filter(j=>j.turn_id).length+' 回合</span>'+
    '<span class="scope-links">'+(pid?GitDesk.anchor(project(pid),'home'):'')+focus+global+'</span></div>';
  }
  function plan(){
@@ -25,12 +25,7 @@ const ProjectScope=(()=>{
   return strip;
  }
  function scopedDelivery(id){
-  const flows=db.flows.filter(f=>f.project_id===id&&Board.ended(f)&&f.development?.integration?.verified&&f.autonomy?.state!=='delivered');
-  return GoalDesk.deliveries(id)+box('其他本机交付',flows.length?flows.slice().reverse().map(f=>{
-   const t=task(id,f.task_id);
-   return line('<b>'+esc(t.title)+'</b>'+small(t.id+' · '+date(f.updated_at)),
-     link('task','核对交付',{p:id,t:t.id,flow:f.id},'button'));
-  }).join(''):empty('当前项目没有其他已核对的交付。'),link('quality','质量与版本',{p:id},'button'));
+  return GoalDesk.deliveries(id);
  }
  function activity(p){
   if(!p)return budgetInfo();

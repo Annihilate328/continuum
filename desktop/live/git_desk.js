@@ -20,6 +20,7 @@ const GitDesk=(()=>{
   const p=project(q.p);
   if(!p)return title('Git','请先选择已登记的项目。',link('projects','项目中心',{},'button'));
   const e=q.id&&ReceiptDesk.find(q.id,p.id);
+  if(q.id&&e&&e.kind!=='goal.delivered')return title('Git · '+p.name,'这份凭据仅支持只读查看。提交或推送须另行核对可用版本和范围。',ReceiptDesk.href(e));
   if(q.id&&!e)return title('Git · '+p.name,'交付编号与项目不匹配，请返回原项目。',link('project','项目中心',{p:p.id},'button'));
   if(q.view==='changes')return ChangeDesk.page(p,e);
   if(q.view==='push'&&p.id===db.execution)return PublishDesk.page(p,e);
@@ -57,6 +58,7 @@ const GitDesk=(()=>{
  }
  async function sync(force=false){
   const node=$('.git-place');
+  if(node?.closest('.first-options:not([open])'))return;
   if(!node)return;
   const {project:id,mode}=node.dataset,p=project(id);
   if(!p)return;

@@ -2,9 +2,9 @@
 const PlanEditor=(()=>{
  const meta=plan=>events(plan.p).findLast(e=>e.kind==='roadmap.saved'&&e.evidence.series===plan.series);
  const views={list:'步骤',table:'表格',board:'看板',timeline:'时间轴'};
- function bar(){
+ function bar(plan){
   return '<nav class="plan-switch tabs" aria-label="计划视图">'+Object.entries(views).map(([key,v])=>
-   link('plan',v,{...q,view:key},(q.view||'list')===key?'selected':'')).join('')+'</nav>';
+   link('plan',v,{...q,p:plan.p,series:plan.series,view:key},(q.view||'list')===key?'selected':'')).join('')+'</nav>';
  }
  const role=row=>row.role||'主控与分支';
  const badge=row=>pill(row.status,row.ready?'可开始':row.status==='open'&&row.waiting.length?'待前置验收':'');

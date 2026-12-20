@@ -29,6 +29,7 @@ const ReviewDesk=(()=>{
   return [effect,when?'截止 '+date(when):valid];
  }
  function sorted(items){
+  items=InboxControl.unique(items);
   const byKey=new Map(items.map(v=>[v.key,v]));
   return ActionOrder.rank(items.map(v=>{
    const g=v.kind==='permission'?gate(v.ref):null;
@@ -37,16 +38,14 @@ const ReviewDesk=(()=>{
  }
  function describe(item,button){
   const [effect,valid]=explain(item);
+  InboxControl.annotate(item,button);
   if(item.caption)button.querySelector('.inbox-kind').textContent=item.caption;
   const desc=button.querySelector('.inbox-description');
   const span=document.createElement('span');
   span.className='decision-effect';
   span.textContent=effect+' · '+valid;
   desc.append(span);
-  if(item.kind==='permission'&&gate(item.ref).mode!=='waiting'){
-   button.disabled=true;
-   button.querySelector('.inbox-action').textContent='不可重复答复';
-  }
+  if(item.kind==='permission'&&!InboxControl.canOpen(item))span.textContent='请核对原请求状态，不能在此重复答复。';
  }
  function log(e){
   const v=e.evidence,p=project(e.project_id),t=task(e.project_id,e.task_id);
@@ -61,16 +60,22 @@ const ReviewDesk=(()=>{
  function page(){
   const history=q.status==='recorded',done=approvals(q.p,q.t).filter(e=>e.reply&&matches(e.task_id,e.evidence.agent,e.evidence.reason,project(e.project_id).name));
   const records=db.events.filter(e=>e.kind==='permission'&&scoped(e,q.p,q.t)&&matches('#'+e.id,e.task_id,project(e.project_id)?.name,JSON.stringify(e.evidence))).reverse();
-  const items=HomeDesk.actions(q.p).filter(i=>(!q.t||q.t===i.task)&&matches(i.project,i.task,i.title,i.detail,i.ref?.evidence?.agent,i.action));
-  const current=items.length?HomeDesk.inbox(items):'<div class="decisions-clear">'+icon('checked',20)+'<div><b>当前范围没有待办</b>'+
-   small('仅显示已接入的任务。已处理的请求和历史授权在下方查看。')+'</div></div>';
+  const items=InboxControl.scopedItems(q.p,q.t).filter(i=>matches(i.project,i.task,i.title,i.detail,i.ref?.evidence?.agent,i.action,...TaskTree.matchesOwner(i.pid,i.task)));
+  const where=[project(q.p)?.name||'全部项目',q.t||'',q.text?'含“'+q.text+'”':''].filter(Boolean).join(' · ');
+  const current=items.length?HomeDesk.inbox(items):'<div class="decisions-clear">'+icon(offline?'info':'checked',20)+'<div><b>'+(offline?'离线 · 暂无可操作事项':'当前范围没有待办')+'</b>'+
+   small(offline?'这里只保留上次读取的记录。重连后重新核对，不会自动答复或重发。':'未发现等待你处理的权限、分工、恢复或验收。仅包含已接入的任务。')+'</div></div>';
+  const head=title('待办','权限请求由你本人逐条决定。需确认的分工、受阻和验收也在这里。')+
+    '<div class="inbox-meta"><span>'+esc(where)+'</span><span>上次读取 <time data-read-clock>'+clock(db.read_at)+'</time></span>'+
+    b('source.info','查看数据来源','database','plain')+'</div>';
+  if(db.landing)return head+current+'<p class="measurement-note" data-last-inbox>仅显示上次读取的待处理事项。重新连接后核对最新状态和历史记录。</p>'+
+    b('refresh','重新读取','restart')+' '+link('home','回到总览',{p:q.p},'button');
   const past='<details data-log="answered-requests" class="decision-history"><summary>处理记录 · '+done.length+'</summary>'+approvalList(done)+'</details>';
-  return title(names.approvals,'仅本人能在本机答复单次请求。分工、验收与结案各自确认。',b('ask','登记实际请求','plus','',{p:q.p,t:q.t}))+
-    filters([['waiting','待核对'],['recorded','已有回执']]).replace('名称、ID 或模型','任务、原因或授权编号')+
-    (history?'':current)+(history?box('处理记录',approvalList(done)):q.status==='waiting'?'':past)+
-    '<details class="decision-history" data-log="permission-history"><summary>历史授权依据 · '+records.length+'</summary>'+
+  const search=filters([['waiting','待核对'],['recorded','已有回执']]).replace('名称、ID 或模型','任务、原因或授权编号');
+  const register=offline?'':b('ask','登记实际请求','plus','plain',{p:q.p,t:q.t});
+  return head+(history?'':current)+search+(history?box('处理记录',approvalList(done)):q.status==='waiting'?'':past)+
+    '<details class="decision-history" data-log="permission-history"><summary>审批中心 · 历史授权依据 · '+records.length+'</summary>'+
     '<p>这里保留当时的适用项目、任务和范围。历史记录不能再次授权。Git 提交和推送需要分别确认。</p>'+
-    (records.map(log).join('')||empty('当前范围没有授权记录'))+'</details>';
+    (records.map(log).join('')||empty('当前范围没有授权记录'))+'</details>'+register;
  }
  return {gate,hint,sorted,describe,page};
 })();

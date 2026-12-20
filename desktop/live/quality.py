@@ -2,7 +2,9 @@
 import io
 import json
 import re
+import os
 import secrets
+import stat as filetype
 from pathlib import Path
 from zipfile import ZipFile, BadZipFile, ZIP_DEFLATED
 
@@ -17,6 +19,7 @@ SOURCE = '本机质量核对 · 验收版本'
 RESTORE = '本机管理台 · 恢复副本'
 HERE = Path(__file__).resolve().parent
 MAX_TOTAL = 32 * 1024 * 1024
+MAX_ARCHIVE = 4 * 1024 * 1024
 LIMIT = 800
 
 
@@ -35,8 +38,17 @@ def _valid(name):
 def _read_archive(folder, name, expected=None):
     require(re.fullmatch(r'\d{3,8}-(?:source|build)\.zip', name, re.ASCII), '备份编号无效')
     file = folder / name
-    stat = ws.safe(file)
-    raw = file.read_bytes()
+    # A version ZIP contains hundreds of files. Keep the individual workspace
+    # limit on every member; only this fixed, local archive has its own cap.
+    stat = file.lstat()
+    require(filetype.S_ISREG(stat.st_mode) and stat.st_nlink == 1
+            and not getattr(stat, 'st_file_attributes', 0) & filetype.FILE_ATTRIBUTE_REPARSE_POINT
+            and 0 < stat.st_size <= MAX_ARCHIVE, '备份须为 4 MiB 内的非空普通文件，禁止链接')
+    with file.open('rb') as stream:
+        current = os.fstat(stream.fileno())
+        require(os.path.samestat(stat, current) and current.st_size == stat.st_size
+                and current.st_nlink == 1, '备份文件已更换。', 'conflict')
+        raw = stream.read(MAX_ARCHIVE + 1)
     digest = ws.digest(raw)
     require(len(raw) == stat.st_size and (expected is None or expected == digest),
             '备份与登记摘要不符，已停止恢复。', 'conflict')
@@ -124,6 +136,24 @@ def register(dbpath, tag, *, next_start=False):
         evidence = dict(type='quality.version.v1', receipt=note['event'], workflow=note['workflow'],
                         before=first, after=last, record=ws.digest(record),
                         tests=[dict(name=k, exit=v['exit']) for k,v in accepted['tests'].items()])
+        if accepted.get('released'):
+            import workspace_package
+            release = next(e for e in data['events'] if e['id']==accepted['released'])
+            require(release['kind']=='quality.released' and release['source']=='本机质量核对 · 整版功能'
+                    and release['project_id']==pid and release['task_id']==task
+                    and release['evidence']['accepted']==note['event']
+                    and release['evidence']['sha256']==result['build_sha256'], '整版交付来源不一致。')
+            isolation = ws.read(ws.ROOT / '.gitignore')
+            external = folder / (tag+'-ignore.txt')
+            if not external.exists():
+                with external.open('xb') as stream:
+                    stream.write(isolation)
+            require(ws.read(external)==isolation, '运行数据隔离规则与存档不一致。')
+            evidence.update(bootstrap=dict(name=external.name,sha256=ws.digest(isolation)),
+                            release=dict(event=release['id'],sha256=result['build_sha256'],
+                                         count=release['evidence']['count']))
+            check = dict(project_id=pid,task_id=task,evidence=evidence,id=release['id'])
+            workspace_package.material(folder, data, check, after)
         cmd = dict(action='event.record',kind='quality.version',project_id=pid,task_id=task,
                    source=SOURCE,request_id='quality-version-'+str(note['event']),evidence=evidence)
         return store.apply_in(db,cmd)['event']['id']
@@ -151,7 +181,7 @@ def _destination(number,digest):
     return 'version-'+str(number)+'-'+digest[:12]
 
 
-def inspect(dbpath, number):
+def inspect(dbpath, number, *, include_workspace=True):
     import version_delta
     from datetime import datetime,timezone
     with jobs._transaction(dbpath) as db:
@@ -171,7 +201,11 @@ def inspect(dbpath, number):
         except (store.StoreError, OSError, UnicodeError):
             current = None
         file['current'] = ws.digest(current)
-    return dict(event=number, reviewed=reviewed, verified=verified, files=delta,
+    extra = {}
+    if include_workspace:
+        import workspace_package
+        extra['workspace'] = workspace_package.describe(_directory(dbpath), data, row, after)
+    return dict(event=number, reviewed=reviewed, verified=verified, files=delta, **extra,
                 captured=datetime.now(timezone.utc).isoformat(), backup=True,
                 target='records/live/recovered/'+_destination(number,value['after']['sha256'])+'/desktop/live')
 
@@ -188,13 +222,19 @@ def _match(destination, files):
 
 
 def restore(server, cmd):
-    require(set(cmd)=={'event','sha256'} and type(cmd['sha256']) is str,'只能选择登记的备份。','invalid')
+    runnable = cmd.get('mode') == 'workspace'
+    require(set(cmd)==({'event','sha256','mode'} if runnable else {'event','sha256'})
+            and type(cmd['sha256']) is str,'只能选择登记的备份。','invalid')
     folder = _directory(server.db)
     number = cmd['event']
     with server.gate, jobs._transaction(server.db,write=True) as db:
         data = orchestrator.data_in(db)
         row, _, files = _resolve(server.db,data,number)
         digest = row['evidence']['after']['sha256']
+        if runnable:
+            import workspace_package
+            files, metadata = workspace_package.material(folder, data, row, files)
+            digest = metadata['sha256']
         require(digest==cmd['sha256'] and server.access.get('project_id')==row['project_id']
                 and Path(server.access.get('root',''))==ws.ROOT, '本机授权或备份版本已变化。','conflict')
         require(not any(j['status'] in oversight.ACTIVE for j in jobs.read(db))
@@ -202,6 +242,16 @@ def restore(server, cmd):
                 and not any(q['state']=='waiting' for q in data['queue']),
                 '有协作或占位尚未结束，请在空闲时恢复副本。')
         base = ws.directory(folder/'recovered',create=True)
+        if runnable:
+            target = base / ('workspace-'+str(number)+'-'+digest[:12])
+            workspace_package.install(base, target, files)
+            record = dict(version=number, sha256=digest, count=len(files), mode='workspace',
+                          target=target.relative_to(ws.ROOT).as_posix(), program=metadata['program_sha256'],
+                          source=metadata['source_sha256'])
+            event = store.apply_in(db,dict(project_id=row['project_id'],task_id=row['task_id'],
+                                      action='event.record',kind='quality.workspace',source=RESTORE,
+                                      request_id='quality-workspace-'+str(number), evidence=record))['event']
+            return dict(record, receipt=event['id'])
         target = base / _destination(number,digest)
         if not target.exists():
             temporary = base / ('building-'+secrets.token_hex(12))

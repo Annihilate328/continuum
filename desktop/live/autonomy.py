@@ -138,7 +138,7 @@ def delivered(db,f,source=goals.SOURCE):
             {x['path']:x['after'] for x in result['files']}==
             {x['path']:x['sha256'] for x in a['checks']} and not dev.conflicts(f,after=True),
             '主工程读回与验收结论不一致，保留现场。')
-    record=dict(workflow=f['id'],goal=f['goal'],sha256=result['sha256'],files=result['files'],
+    record=dict(workflow=f['id'],goal=f['goal'],sha256=result['sha256'],files=result['files'],tier='branch',
                 checks=a['checks'],usage=a['usage'],review=dev.latest(f,'review'),
                 summary=f['review']['summary'],integrated=result['at'],template=d['template_event'])
     delivery=flow.event(db,f,f['task_id'],'goal.delivered',record,source)
@@ -147,5 +147,5 @@ def delivered(db,f,source=goals.SOURCE):
     e=store.apply_in(db,dict(action='task.transition',source=source,project_id=f['project_id'],
                      task_id=f['task_id'],expected_version=t['version'],status='completed',
                      evidence=dict(delivery=delivery['id'],workflow=f['id'],sha256=result['sha256'])))['event']
-    a.update(state='delivered',delivery=delivery['id'],closed=e['id'],at_end=e['recorded_at'])
-    f['reason']=('主控确认集成。' if source!=goals.SOURCE else '')+'预设检查和独立验收已通过，已写回本机、回读并结案。'
+    a.update(state='delivered',delivery=delivery['id'],closed=e['id'],at_end=e['recorded_at'],branch_only=True)
+    f['reason']=('主控确认集成。' if source!=goals.SOURCE else '')+'分支已通过独立验收和预设检查，已集成并回读。整版交付另核功能结果。'

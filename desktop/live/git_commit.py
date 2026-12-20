@@ -144,6 +144,27 @@ def changed_paths(repo,parent,tree):
     return sorted(path.decode('utf-8') for path in raw.split(b'\0') if path)
 
 
+def stage_objects(repo, temp, blobs, *, write):
+    """Give Git only approved bytes, never unverified worktree paths or filters."""
+    base=ws.directory(Path(temp))
+    require(base.parent==ws.ROOT/'records/live' and base.name.startswith('git-index-'),
+            '只允许在本次独立索引目录核对。')
+    paths=[]
+    args=['hash-object','--no-filters','--stdin-paths']
+    if write:
+        args.insert(1,'-w')
+    for i,body in enumerate(blobs.values()):
+        file=base/('source-'+str(i))
+        with file.open('xb') as stream:
+            stream.write(body)
+        require(ws.read(file)==body,'独立副本与确认内容不符。')
+        paths.append(file.relative_to(ws.ROOT).as_posix())
+    output=repo.run(*args,data=('\n'.join(paths)+'\n').encode('ascii'),timeout=25)
+    values=output.decode('ascii').splitlines()
+    require(len(values)==len(blobs) and all(git.oid(v) for v in values),'请核对实际文件对象数量和编号。')
+    return dict(zip(blobs,values,strict=True))
+
+
 def publish_local(server, repo, summary, blobs, signature):
     before=summary['workspace']
     parent=summary['parent']
@@ -157,16 +178,13 @@ def publish_local(server, repo, summary, blobs, signature):
         extra={'GIT_INDEX_FILE':str(Path(tmp)/'index')}
         repo.run('read-tree',parent,extra=extra)
         rows=[]
-        for path,body in blobs.items():
-            value=repo.text('hash-object','-w','--no-filters','--stdin',data=body)
-            require(git.oid(value),"无法核对 Git 文件对象。")
+        for path,value in stage_objects(repo,tmp,blobs,write=True).items():
             rows.append(('100644 '+value+'\t'+path+'\x00').encode())
         repo.run('update-index','-z','--index-info',extra=extra,data=b''.join(rows))
         tree=repo.text('write-tree',extra=extra)
         require(git.oid(tree) and changed_paths(repo,parent,tree)==sorted(blobs),
                 "实际写入清单与确认内容不一致，未发布分支。")
-        for path,body in blobs.items():
-            require(repo.run('cat-file','blob',tree+':'+path)==body, "Git 文件对象回读失败。")
+        inv.verify_files(repo,tree,summary['files'])
         require(inv.fingerprint(inv.pins(repo))==before,"提交前的 HEAD、索引或配置已改变。")
         commit=repo.text('commit-tree',tree,'-p',parent,'-F','-',data=(summary['message']+'\n').encode('utf-8'),extra=ident)
     require(git.oid(commit) and repo.text('rev-parse',commit+'^{tree}')==tree and repo.text('rev-parse',commit+'^')==parent,
@@ -190,19 +208,28 @@ def publish_local(server, repo, summary, blobs, signature):
 
 
 def command(server,cmd):
+    if cmd.get('action')=='preview':
+        # Preview is read-only. All pins and the signature are rechecked on confirmation.
+        try:
+            _,summary,_=selection(server.db,cmd)
+        except (git.Unavailable,subprocess.TimeoutExpired):
+            raise store.StoreError('blocked','预览暂不可用，请重新核对工作区。') from None
+        with server.gate:
+            return issue(server,'commit',cmd,summary)
     with server.gate:
         try:
             if cmd.get('action')=='discard':
                 return discard(server,'commit',cmd)
-            if cmd.get('action')=='preview':
-                _,summary,_=selection(server.db,cmd)
-                return issue(server,'commit',cmd,summary)
             require(cmd.get('action')=='commit',"请选择要核对的本地操作。")
             request,signature=consume(server,'commit',cmd)
             require(cmd['confirm']==request['branch'],"请输入刚才核对的完整新分支名。")
             idle(server,request['project'])
-            repo,summary,blobs=selection(server.db,request)
-            require(inv.fingerprint(summary)==signature,"提交预览与当前记录不符，未执行。")
-            return publish_local(server,repo,summary,blobs,signature)
+            server.checking_commit=True
+            try:
+                repo,summary,blobs=selection(server.db,request)
+                require(inv.fingerprint(summary)==signature,"提交预览与当前记录不符，未执行。")
+                return publish_local(server,repo,summary,blobs,signature)
+            finally:
+                server.checking_commit=False
         except (git.Unavailable,subprocess.TimeoutExpired):
             raise store.StoreError('blocked','Git 无法核对该操作，请先查看分支与原始记录。') from None

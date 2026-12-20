@@ -26,8 +26,11 @@
 <link rel="stylesheet" href="/quality.css">
 <link rel="stylesheet" href="/insights.css">
 <link rel="stylesheet" href="/local_desk.css">
+<link rel="stylesheet" href="/delivery_desk.css">
+<link rel="stylesheet" href="/home_focus.css">
 <link rel="stylesheet" href="/team_editor.css">
 <script src="/icons.js" defer></script>
+<script src="/idea_editor.js" defer></script>
 <script src="/navigation.js" defer></script>
 <script src="/change_view.js" defer></script>
 <script src="/revision_view.js" defer></script>
@@ -128,6 +131,36 @@
 <script src="/runtime_health.js" defer></script>
 <script src="/local_desk.js" defer></script>
 <script src="/source_selection.js" defer></script>
+<script src="/release_targets.js" defer></script>
+<script src="/setup_advice.js" defer></script>
+<script src="/delivery_runs.js" defer></script>
+<script src="/delivery_gate.js" defer></script>
+<script src="/delivery_route.js" defer></script>
+<script src="/delivery_desk.js" defer></script>
+<script src="/restart_advice.js" defer></script>
+<script src="/team_pacing.js" defer></script>
+<script src="/memory_badge.js" defer></script>
+<script src="/share_reason.js" defer></script>
+<script src="/home_direction.js" defer></script>
+<script src="/branch_keyboard.js" defer></script>
+<script src="/home_focus.js" defer></script>
+<script src="/repair_advice.js" defer></script>
+<script src="/effort_sums.js" defer></script>
+<script src="/effort_match.js" defer></script>
+<script src="/effort_desk.js" defer></script>
+<script src="/release_state.js" defer></script>
+<script src="/plan_focus.js" defer></script>
+<script src="/history_slice.js" defer></script>
+<script src="/delivery_index.js" defer></script>
+<script src="/evidence_spans.js" defer></script>
+<script src="/delivery_shelf.js" defer></script>
+<script src="/request_counts.js" defer></script>
+<script src="/usage_split.js" defer></script>
+<script src="/usage_book.js" defer></script>
+<script src="/state_updates.js" defer></script>
+<script src="/draft_text.js" defer></script>
+<script src="/goal_hint.js" defer></script>
+<script src="/goal_drafts.js" defer></script>
 <script src="/team_editor.js" defer></script>
 <script src="/board.js" defer></script>
 <script src="/action_inbox.js" defer></script>
@@ -135,7 +168,57 @@
 <script src="/home.js" defer></script>
 <script src="/goals.js" defer></script>
 <script src="/project_start.js" defer></script>
+<script src="/home_priority.js" defer></script>
+<script src="/home_brief.js" defer></script>
+<script src="/home_summary.js" defer></script>
+<script src="/work_role.js" defer></script>
+<script src="/work_words.js" defer></script>
+<script src="/work_guide.js" defer></script>
+<script src="/target_guard.js" defer></script>
+<script src="/target_words.js" defer></script>
+<script src="/target_panel.js" defer></script>
+<script src="/result_proof.js" defer></script>
+<script src="/result_lookup.js" defer></script>
+<script src="/result_desk.js" defer></script>
+<script src="/inbox_distinct.js" defer></script>
+<script src="/inbox_safety.js" defer></script>
+<script src="/status_info.js" defer></script>
+<script src="/inbox_control.js" defer></script>
+<script src="/first_goal.js" defer></script>
+<script src="/first_steps.js" defer></script>
+<script src="/first_entry.js" defer></script>
+<script src="/intent_signal.js" defer></script>
+<script src="/next_action.js" defer></script>
+<script src="/goal_check.js" defer></script>
+<script src="/route_owner.js" defer></script>
+<script src="/dispatch_impact.js" defer></script>
+<script src="/workspace_nav.js" defer></script>
+<script src="/stage_copy.js" defer></script>
+<script src="/menu_step.js" defer></script>
+<script src="/compact_access.js" defer></script>
+<script src="/work_search.js" defer></script>
+<script src="/work_rank.js" defer></script>
+<script src="/work_history.js" defer></script>
+<script src="/home_scope.js" defer></script>
+<script src="/frame_rule.js" defer></script>
+<script src="/home_read.js" defer></script>
+<script src="/journey_names.js" defer></script>
+<script src="/journey_gate.js" defer></script>
+<script src="/journey_view.js" defer></script>
 <script src="/app.js" defer></script>
+<link rel="stylesheet" href="/composer.css">
+<link rel="stylesheet" href="/landing.css">
+<link rel="stylesheet" href="/work_guide.css">
+<link rel="stylesheet" href="/target_panel.css">
+<link rel="stylesheet" href="/result_desk.css">
+<link rel="stylesheet" href="/inbox_control.css">
+<link rel="stylesheet" href="/first_entry.css">
+<link rel="stylesheet" href="/goal_check.css">
+<link rel="stylesheet" href="/workspace_nav.css">
+<link rel="stylesheet" href="/compact_access.css">
+<link rel="stylesheet" href="/work_history.css">
+<link rel="stylesheet" href="/journey_view.css">
+<link rel="stylesheet" href="/idea_editor.css">
 </head>
 <body>
 <aside>
@@ -150,8 +233,9 @@
     <div id="crumb"></div>
     <div class="tools">
       <span id="scope-label"></span><button data-op="search" aria-label="搜索项目、任务、执行单和 Agent">搜索 <kbd>Ctrl K</kbd></button>
+      <button type="button" id="dispatch-stop" data-op="dispatch.choose" aria-haspopup="dialog" hidden>暂停与恢复</button>
       <a href="#watch" id="watch-count" hidden></a>
-      <span id="health">正在连接</span>
+      <button id="health" type="button" data-op="source.info" title="查看服务状态、宿主回执和历史快照" aria-haspopup="dialog">正在连接</button>
       <button data-op="refresh" aria-label="刷新本机状态" id="reload">刷新</button>
     </div>
   </header>

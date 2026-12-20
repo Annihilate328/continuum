@@ -34,8 +34,11 @@ def guard(db, project, task, status):
             raise store.StoreError("blocked", "执行任务未完成 · " + target["id"])
         delivered = {i: row["sha256"] for i, row in entries(db, project, item["task"], "goal.delivered")
                      if row["workflow"] == item["workflow"]}
-        if not any(check > event and result.get("workflow") == item["workflow"] and
-                   result.get("receipt") in delivered and result.get("tests") and
-                   result.get("sha256") == delivered[result["receipt"]]
-                   for check, result in verified):
+        approval = next(((i, result) for i, result in reversed(verified) if i > event
+                         and result.get("workflow") == item["workflow"] and result.get("tests")
+                         and result.get("receipt") in delivered
+                         and result.get("sha256") == delivered[result["receipt"]]), None)
+        if not approval:
             raise store.StoreError("blocked", "等待主控核实交付和实测结果")
+        import release_checks
+        release_checks.require_release(db, project, task, item, approval)

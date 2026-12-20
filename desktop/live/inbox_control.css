@@ -1,0 +1,26 @@
+#health{border:1px solid transparent;font-weight:500;line-height:1.45;cursor:pointer;min-height:32px;white-space:normal}
+#health:after{content:'⌄';margin-left:5px}
+#health:hover,#health:focus-visible{outline:2px solid #4675d0;outline-offset:1px}
+.landing-status a.status-text{min-height:34px;text-decoration:none;gap:7px}
+.landing-status a.status-text:is(:hover,:focus-visible){box-shadow:inset 0 0 0 1.5px currentColor}
+#signal-sources{display:grid;gap:6px;overflow-wrap:anywhere}
+#signal-sources section{display:grid;grid-template-columns:1fr auto;align-items:start;gap:3px 15px;padding-block:10px;border-bottom:1px solid var(--line)}
+#signal-sources span{color:#234983;font-weight:600}
+#signal-sources small{grid-column:1/-1;line-height:1.65}
+#signal-sources p{margin:8px 0;color:#435879}
+.inbox-origin{font-size:13px;justify-self:end;min-height:32px;padding:5px 7px;margin-top:-5px}
+.action-inbox + .filters,.decisions-clear + .filters{margin-block:16px 0}
+#view .decision-history + [data-op=ask]{margin-block:0 14px;color:#375782}
+.offline + .decisions-clear svg{color:#a03a16}
+#view .decisions-clear{gap:14px;line-height:1.6;align-items:flex-start}
+#view .decisions-clear svg{flex:none;margin-top:3px}
+#view .decisions-clear b{font-size:17px}
+#view .decision-history summary{cursor:pointer}
+#view .inbox-meta{display:flex;gap:7px 13px;align-items:center;flex-wrap:wrap;margin:12px 0 2px;color:#4c617c;font-size:13px}
+#view .inbox-meta .plain{font-size:13px;padding:5px;color:#1d50a5}
+@media(max-width:660px){
+ #signal-sources section{grid-template-columns:1fr}
+ #health{max-width:180px}
+ .landing-status a.status-text{min-height:32px}
+ .inbox-origin{min-height:40px;padding-block:10px}
+}

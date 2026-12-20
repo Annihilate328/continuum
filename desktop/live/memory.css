@@ -1,3 +1,10 @@
+.mem-checks{display:grid;gap:7px;margin:10px 0;font-size:13px}
+.mem-checks button{justify-self:start}
+#mem-facts{min-width:0;color:var(--muted);overflow-wrap:anywhere}
+.mem-state{padding:10px 12px;background:#fff5e3;border-radius:9px;margin:4px 0}
+.mem-state[data-state=current]{background:#eef8f4;color:#116450}
+.mem-state code{display:block;white-space:normal}
+.mem-state a{display:inline-block;margin-left:6px}
 .memory-projects,.memory-line,#mem-query{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
 .memory-projects,#mem-query{justify-content:flex-start;margin:14px 0}
 #mem-query{align-items:flex-end}#mem-query label{flex:1 1 230px;min-width:0;display:grid;gap:5px}

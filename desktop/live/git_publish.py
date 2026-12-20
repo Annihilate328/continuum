@@ -75,7 +75,6 @@ def read_range(repo,rows,base,tip):
     receipts = [dict(sha=r['evidence']['commit'],parent=r['evidence']['parent'],id=r['id'],
                      files=[f['path'] for f in r['evidence']['files']]) for r in rows]
     by_sha={v['sha']:v for v in receipts}
-    allowed=inv.payload_names()
     changes=[]
     for sha in ids:
         parents=repo.text('show','-s','--format=%P',sha).split()
@@ -94,10 +93,7 @@ def read_range(repo,rows,base,tip):
         sha=v['commit']
         require(sha==change['sha'] and repo.text('rev-parse',sha+'^{tree}')==v['tree']
                 and repo.text('show','-s','--format=%B',sha)==v['message'],'实际版本与本机回执不一致。')
-        for f in v['files']:
-            path=f['path']
-            require(path in allowed and inv.safe_name(path) and inv.digest(inv.previous(repo,path,sha))==f['blob'],
-                    '提交包含未获准的文件或实际内容与回执不一致。')
+        inv.verify_files(repo,sha,v['files'])
         view.append(dict(sha=sha,receipt=number,message=v['message'],files=v['files']))
     files=commit.changed_paths(repo,base,tip)
     require(set(files)<=set(p for row in changes for p in row['files']), '存在额外变更，请先核对。')

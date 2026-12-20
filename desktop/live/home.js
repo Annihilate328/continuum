@@ -42,7 +42,8 @@ const HomeDesk=(()=>{
  }
  const requestView=r=>r.kind==='host.prompt'?ReviewDesk.gate(r):null;
  function approvalButton(r){
-  if(r.reply)return '';
+  if(r.reply||offline)return '';
+  if(r.kind!=='host.prompt'&&!InboxControl.pendingFor({...pathOf(r),ref:r.id}))return small('仅核对原记录');
   if(r.kind!=='host.prompt')return b('receipt','登记外部回执','edit','',{...pathOf(r),ref:r.id});
   const v=requestView(r);
   return (v?.mode==='waiting'?b('desk.permission','在本机核对','shield','',{ref:r.id}):'')+small(hostHint(r));
@@ -65,7 +66,8 @@ const HomeDesk=(()=>{
   for(const f of db.flows){
    const t=task(f.project_id,f.task_id);
    if(!t||closed(t)||Board.ended(f))continue;
-   const show=k=>()=>route==='home'?Navigation.branch(f,k):Navigation.go(target('home',{p:f.project_id,section:'collaboration',flow:f.id,pick:k,inspect:'1'}));
+   const show=k=>()=>route==='home'&&(!q.section||q.section==='collaboration')?Navigation.branch(f,k):
+    Navigation.go(target('home',{p:f.project_id,section:'collaboration',flow:f.id,pick:k,inspect:'1'}));
    const ref=[f.id,f.revision];
    if(f.phase==='confirm')add('plan',t,f.team?.waiting?'规划建议 '+f.team.proposed.length+' 人执行，等你确认':'确认两支目标与验收条件',
      '核对分工',ref,f.team?.waiting?()=>action('flow.coordinate',{id:f.id}):show('plan'));
@@ -203,6 +205,14 @@ const HomeDesk=(()=>{
     small('仅用现有 ChatGPT 套餐 · High · 确认前不建任务或线程')+'</div>';
    const prepare=async v=>{
     if(block)throw Error(block);
+    const checkDestination=()=>{
+     const actual=project(p.id);
+     if(offline||!actual||actual.name!==p.name||actual.root!==p.root||actual.status!=='active'||db.global_hold.paused||
+        !TargetGuard.matches(TargetPanel.ids(),p.id,v.project,p.id)||
+        (mode==='dev'?template(p.id)?.revision!==conf.revision||template(p.id)?.bound:p.id!==db.execution||actual.gate))
+      throw Error('下达项目或可执行范围已变化，请返回重新核对。');
+    };
+    checkDestination();
     const id=serial,dev=mode==='dev',team=mode==='team';
     const tid=t?.id||v.task_id.trim()||(dev?'DEV-':team?'TEAM-':'RUN-')+id.slice(0,10);
     const title=(t?.title??v.title).trim(),goal=v.goal.trim();
@@ -230,6 +240,7 @@ const HomeDesk=(()=>{
      small(mode==='one'?model(v.model)+' · High':'GPT-6.3 Astra High 规划与独立验收 · GPT-6.2 Sol High × 2')+
      '<p>'+instruction+'</p><button type="button" class="plain" id="desk-revise">返回修改</button></div>';
     openForm('确认下达 · '+kinds[mode],recap,async()=>{
+     checkDestination();
      if(mode==='one'){
       let version=t?.version;
       if(!t){
@@ -278,7 +289,7 @@ const HomeDesk=(()=>{
  const hostHint=r=>ReviewDesk.hint(r);
  async function permission(r,event){
   if(!r||!event?.isTrusted||!navigator.userActivation?.isActive||!document.hasFocus()||document.hidden)return;
-  if(opening||offline||r.kind!=='host.prompt'||r.reply)return;
+  if(opening||r.kind!=='host.prompt'||!InboxControl.canOpen({pid:r.project_id,task:r.task_id,ref:r,kind:'permission'}))return;
   const v=requestView(r);
   if(v?.mode!=='waiting'){notice(hostHint(r));return}
   opening=r.id;
@@ -307,7 +318,7 @@ const HomeDesk=(()=>{
   const item=e.target.closest('button[data-home-key]');
   if(!item||!db)return;
   const a=actions().find(v=>v.key===item.dataset.homeKey);
-  if(!a||offline){notice('状态已变化，请刷新核对。',true);return}
+  if(!a||!e.isTrusted||!InboxControl.canOpen(a)){notice('状态已变化，请刷新核对。',true);return}
   a.handle(e);
  });
  return {actions,inbox,singleJobs,statistics,activity,progress,approvalButton,handle,timeLabels};

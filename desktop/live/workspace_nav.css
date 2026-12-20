@@ -1,0 +1,41 @@
+/* Shared navigation stays in the same workspace. */
+#nav>.nav-main a{min-height:42px;font-weight:600}
+#nav details{margin-top:8px;padding-top:7px;border-top:1px solid var(--line)}
+#nav details>summary{display:flex;gap:10px;align-items:center;cursor:pointer;padding:9px 12px;border-radius:9px;color:#495974;font-weight:550}
+#nav details>summary:hover{background:var(--soft);color:var(--brand)}
+#nav details>summary svg:last-child{margin-left:auto}
+#nav details[open]>summary svg:last-child{transform:rotate(180deg)}
+#nav details .nav-group a{font-size:13px;padding-block:6px}
+#nav details+div{margin-top:6px}
+.task-hub{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:15px 0 10px;border-bottom:1px solid var(--line);padding-bottom:9px}
+.task-hub a{display:inline-flex;align-items:center;gap:6px;border-radius:8px;min-height:36px;padding:6px 11px;font-weight:550;color:var(--muted)}
+.task-hub a:hover,.task-hub a.selected{background:var(--soft);color:var(--brand);text-decoration:none}
+.task-hub .hub-all{margin-left:auto;color:var(--brand);font-size:13px}
+.dispatch-scope section{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-block:10px}
+.dispatch-scope .line>div{min-width:0;overflow-wrap:anywhere}
+.dispatch-scope section p{margin:6px 0 0;font-size:13px}
+.dispatch-scope section:first-of-type{border-color:#f0d6a1;background:#fffbf1}
+.dispatch-scope button{font-size:13px}
+#dispatch-stop{white-space:nowrap}
+#dispatch-stop[hidden]{display:none}
+.workspace>header{position:sticky;z-index:7;top:0}
+#view>.overview-nav:has(#compose-now){top:var(--tool-height,58px)}
+html{scroll-padding-top:calc(var(--tool-height,58px) + 5px)}
+@media(max-width:960px){
+ #nav>details{width:100%}
+ #nav>.nav-main{justify-content:space-around}
+ #nav>.nav-main a{gap:5px}
+ .workspace>header{gap:5px}
+}
+@media(max-width:600px){
+ .task-hub{gap:4px}
+ .task-hub a{padding:6px;font-size:13px}
+ .task-hub .hub-all{margin-left:0}
+ #dispatch-stop{padding:4px 6px;gap:4px}
+ .tools kbd{display:none}
+}
+@media(max-width:440px){
+ #dispatch-stop svg{display:none}
+ .workspace>header .tools{gap:3px}
+ .workspace>header .tools>button{padding-inline:5px}
+}

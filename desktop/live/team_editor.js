@@ -54,7 +54,7 @@ const TeamEditor=(()=>{
    const when=labels.length?labels.join(' · '):'未见同时执行';
    const previous=team.rows.some(r=>nodes[r.key].jobs.length>1);
    const history=previous&&f.overlaps?.length?' · 全程共 '+num(f.overlaps.length)+' 对回合重合':'';
-   const note='本任务内末次执行 · 峰值 '+num(order.peak)+' / '+num(order.limit)+' 人 · '+when+history;
+   const note='末次执行最多同时占用 '+num(order.peak)+' 席，上限 '+num(order.limit)+' 席 · '+when+history;
    return '<details class="execution-check '+(ok?'verified':'attention')+'" data-log="'+log+'">'+
     '<summary><strong>执行核对</strong><span class="execution-result">'+(ok?'两项通过':'需核对')+'</span>'+
     '<span class="execution-note">'+esc(note)+'</span></summary>'+
@@ -86,10 +86,10 @@ const TeamEditor=(()=>{
   const t=f.team,rows=t.rows||t.proposed||[];
   const waiting=t.waiting&&f.phase==='confirm';
   const title=waiting?'待确认 · '+kind(rows):rows.length?kind(rows):f.phase==='planning'?'正在规划':'未生成分工';
-  const details=rows.length?(rows.length>1?rows.length+' 人执行 · ':'')+(t.decision?'人工确认 #'+t.decision:t.waiting?'尚未派发开发':'自动分工'):'按目标和文件依赖决定人数';
+  const details=rows.length?(waiting?'拟定 '+rows.length+' 支 · ':RoleGuide.breakdown(f)+' · ')+(t.decision?'人工确认 #'+t.decision:t.waiting?'尚未派发开发':'自动分工'):'按目标和文件依赖决定人数';
   return '<div class="team-caption"><div><strong>'+esc(title)+'</strong><span>'+esc(details)+'</span>'+switches(f,rows)+'</div>'+
    (waiting?b('flow.coordinate','查看并调整分工','sliders','primary',{id:f.id}):f.summary?
-    '<details data-log="why-'+esc(f.id)+'"><summary>为什么这样分工</summary><p>'+esc(f.summary)+'</p></details>':'')+'</div>';
+    '<details data-log="why-'+esc(f.id)+'"><summary>为什么这样分工</summary><p>'+esc(f.summary)+'</p>'+Crew.explain(f)+'</details>':'')+'</div>';
  }
  function proposal(f){
   return '<div class="team-proposed">'+f.team.proposed.map(r=>'<section><strong>'+esc(upper(r.key)+' · '+r.title)+

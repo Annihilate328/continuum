@@ -21,6 +21,18 @@
 .pub-details{padding:9px 0}
 .pub-details summary{font-weight:600;font-size:13px;color:var(--brand);cursor:pointer}
 .pub-commit{padding-block:9px}
+.pub-paths summary,.pub-details summary{cursor:pointer;color:var(--brand);font-weight:600}
+.pub-paths ul,.pub-details[open] .pub-commit{max-height:min(30vh,300px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+.pub-paths summary{padding:4px 0}
+#pub-target-state{font-size:12px;color:var(--muted);line-height:1.6}
+#publish .pub-target em[data-state]{display:inline-block;font-weight:600;white-space:nowrap;font-size:12px;padding:3px 6px;color:#486491;background:#f2f5fa;border-radius:6px}
+#publish .pub-target em:is([data-state=verified],[data-state=included]){color:#056649;background:#e2f6ed}
+#publish .pub-target em:is([data-state=failed],[data-state=changed],[data-state=pending]){color:#834a00;background:#fff0d4}
+#publish .pub-target:has(em[data-state]){grid-template-columns:auto minmax(0,1fr) auto}
+@media(max-width:430px){
+ #publish .pub-target:has(em[data-state]){grid-template-columns:auto minmax(0,1fr)}
+ #publish .pub-target em[data-state]{grid-column:2;justify-self:start}
+}
 .pub-commit>div{margin-top:6px;padding-left:10px;border-left:2px solid var(--line)}
 .pub-targets{display:grid;gap:7px;padding:0;border:0;margin:0 0 14px;min-width:0}
 .pub-targets legend{padding-bottom:8px}

@@ -214,8 +214,8 @@ def _title_matches(goal, title):
     return _has_two_topics(goal_parts, common) and _has_two_topics(title_parts, common)
 
 
-def assess(goal, template, catalog) -> dict[str, bool | str | list[str]]:
-    """根据目标文本和模板数据返回候选范围的展示建议。"""
+def rejected(goal):
+    """Use the same exclusions for the suggestion and the execution paths."""
     if not isinstance(goal, str) or not goal.strip():
         return _answer(False, "请先填写目标。", "写下你要完成的功能，或填写模板中的目标文件名。")
     if any(category(char).startswith("C") and char not in "\t\r\n" for char in goal):
@@ -230,6 +230,15 @@ def assess(goal, template, catalog) -> dict[str, bool | str | list[str]]:
     if _OUTSIDE_SCOPE.search(safety_text):
         return _answer(False, "目标要求扩大修改范围。", "请把修改范围限定在模板列出的目标文件。")
 
+    return None
+
+
+def assess(goal, template, catalog) -> dict[str, bool | str | list[str]]:
+    """根据目标文本和模板数据返回候选范围的展示建议。"""
+    blocked = rejected(goal)
+    if blocked:
+        return blocked
+    goal = goal.strip().lower().replace("\\", "/")
     scope = _scope(template, catalog)
     if scope is None:
         return _answer(False, "模板或文件目录缺失、无效，无法确认范围。", "请重新选择项目，确认模板和文件目录已准备好。")

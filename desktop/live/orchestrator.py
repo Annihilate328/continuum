@@ -481,6 +481,8 @@ def recovery_matches(db,f,approved):
 
 
 def preflight(server,data,runs,pid,tid,model,*,scope=None,enqueue=False):
+    if getattr(server,'organizing',False):
+        return '正在整理想法，请稍后再确认派发'
     root=Path(scope['root']) if scope and 'root' in scope else bridge.ROOT
     if not any(p['id']==pid and root==Path(p['root']) for p in data['projects']):
         return '本机项目路径不匹配'
@@ -645,7 +647,7 @@ def send_waiting(server,row):
     uid,key=row['workflow'],row['node']
     if uid in server.standby:
         return '准备重启，保留原队号'
-    with jobs._transaction(server.db) as db:
+    with jobs._transaction(server.db,write=key=='plan') as db:
         f=current(db,uid)
         n=f['nodes'][key]
         require(key in phase_keys(f) and latest(n)==row['request_id'] and row['model']==n['model']
@@ -659,6 +661,11 @@ def send_waiting(server,row):
             return reason
         version=store._require(db,'tasks',project_id=f['project_id'],id=n['task_id'])['version']
         if scope:
+            if key=='plan':
+                import team_load
+                import project_memory
+                project_memory.validate_for_plan(f,data)
+                team_load.planner(db,data,jobs.read(db),f,row)
             env=development.prepare(db,f,key,server)
             text,schema=development.assignment(f,key)
         else:
@@ -762,6 +769,9 @@ def project(data,runs,permits):
             n['usage']=measured([by_id[rid] for rid in n['jobs'] if rid in by_id])
         f['usage']=measured(group)
         f['overlaps']=oversight.overlaps(group)
+        if f.get('team'):
+            import team_load
+            team_load.project(f)
         for member in members(f):
             t=tasks[f['project_id'],member]
             t['flow_id']=f['id']

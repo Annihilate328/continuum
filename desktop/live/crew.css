@@ -1,3 +1,10 @@
+.crew-sequence{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:baseline}
+.crew-sequence b{color:var(--ink);font-variant-numeric:tabular-nums}
+.crew-sequence span{font-size:12px;color:var(--muted)}
+.crew-pacing:not(:empty){padding:10px 12px;background:var(--canvas);border-radius:9px;margin-top:8px}
+.crew-fit .crew-pacing:not(:empty){background:var(--paper)}
+.crew-pacing small{margin-top:4px}
+.team-caption .crew-pacing{max-width:41em;line-height:1.55}
 .crew-impact,.crew-fit,.crew-info{overflow-wrap:anywhere;background:#f1f6ff;color:var(--muted);font-size:13px;border-radius:9px;padding:11px 13px;margin-block:10px}
 .crew-impact strong,.crew-info summary{color:#284495;font-weight:600}
 .crew-fit button{margin:9px 8px 3px 0}.crew-fit button:disabled{cursor:default}

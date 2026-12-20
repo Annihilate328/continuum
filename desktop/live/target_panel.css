@@ -1,0 +1,10 @@
+#goal-destination{display:flex;gap:6px 14px;align-items:center;flex-wrap:wrap;padding:9px 17px;background:#fff5dc;color:#714410;border-radius:14px 14px 0 0;font-size:14px;overflow-wrap:anywhere;line-height:1.55}
+#goal-destination[hidden],#goal-use-view[hidden]{display:none}
+#goal-destination span{flex:1 1 19em}
+#goal-use-view{min-height:34px;background:#fff;border:1px solid #e7cc97;color:#603700;white-space:normal}
+.goal-owner{display:block;line-height:1.5;overflow-wrap:anywhere}
+#goal-preview .confirm-target{display:block;margin:2px 0 7px;font-size:14px;line-height:1.5;color:#105b4e;overflow-wrap:anywhere}
+@media(max-width:660px){#goal-destination{padding:10px 12px;font-size:13px}#goal-use-view{min-height:40px}}
+#role-destination{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 12px;padding:6px 17px;background:#fff6df;color:#77430c;font-size:13px;overflow-wrap:anywhere}
+#role-destination button{padding:4px 6px;font-size:13px;color:#694009;white-space:normal}
+#goal-panel.has-target-message ~ #collaboration #role-destination{display:none}

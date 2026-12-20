@@ -18,7 +18,21 @@ def require(test, message, code='blocked'):
         raise store.StoreError(code, message)
 
 
+class _DisplayEvents(tuple):
+    """An immutable sequence and two lookups owned by a single read. Never shared with writers."""
+    def __init__(self, events):
+        self.by_kind = {}
+        self.by_scope = {}
+        for e in self:
+            self.by_kind.setdefault(e['kind'], []).append(e)
+            self.by_scope.setdefault((e['kind'], e['project_id'], e['task_id']), []).append(e)
+
+
 def relevant(events, kind, project=None, task=None):
+    if isinstance(events, _DisplayEvents):
+        if project is None:
+            return list(events.by_kind.get(kind, ()))
+        return list(events.by_scope.get((kind, project, task), ()))
     return [e for e in events if e['kind']==kind and
             (project is None or (e['project_id'], e['task_id'])==(project, task))]
 
@@ -364,21 +378,22 @@ def overlaps(runs):
 def project(data, runs, usage, cfg):
     rows=allocations(data,usage,cfg,runs)
     limits=budget(usage,runs,cfg)
-    events=data['events']
+    events=_DisplayEvents(data['events'])
     resource_pool.project(data)
+    display={**data, 'events':events}
     limits['parallel']=data['capacity']['limit']
     for j in runs:
         j.update(outcome(j,events))
     for p in data['projects']:
         pid=p['id']
         p['policy']=policy(events,pid)
-        p['gate']=gate(data,runs,rows,limits,pid,None,None,cfg)
+        p['gate']=gate(display,runs,rows,limits,pid,None,None,cfg)
     for t in data['tasks']:
         pid,tid=t['project_id'],t['id']
         t['stage']=task_stage(t,task_rows(data,runs,pid,tid),events)
         t['policy']=policy(events,pid,tid)
         t['holds']={m:model_hold(events,pid,tid,m) for m in CHANNELS}
-        t['gates']={m:gate(data,runs,rows,limits,pid,tid,m,cfg) for m in CHANNELS}
+        t['gates']={m:gate(display,runs,rows,limits,pid,tid,m,cfg) for m in CHANNELS}
     return dict(global_hold=global_hold(events),approvals=requests(events),allocations=rows,overlaps=overlaps(runs),
                 budget=limits,historical=cfg.get('historical'),models=CHANNELS)
 

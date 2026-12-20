@@ -60,20 +60,6 @@
 @media(max-width:520px){#view .project-guide>button{width:100%}}
 dialog:has(.project-intake){width:min(490px,94vw)}
 #goal-panel :focus-visible,.goal-progress summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
-@media(min-width:1051px){
- #goal-panel .goal-entry{grid-template-columns:minmax(258px,27%) minmax(0,1fr) auto}
- #goal-panel #goal-run{grid-column:3;grid-row:1}
- #goal-panel #goal-preview{grid-column:1/-1;grid-row:2}
- #goal-panel #goal-preview[data-state=ready]~#goal-run{grid-row:3}
- #goal-panel .goal-entry:has([data-state=ready])>div:nth-child(2){grid-column:2/-1}
-}
-@media(max-width:1050px){
- #goal-panel .goal-entry{grid-template-columns:minmax(0,1fr) auto}
- #goal-panel .goal-entry-projects,#goal-panel #goal-preview{grid-column:1/-1}
- #goal-panel #goal-run{grid-row:2;grid-column:2}
- #goal-panel .goal-entry:has([data-state=ready])>div:nth-child(2){grid-column:1/-1}
- #goal-panel #goal-preview[data-state=ready]~#goal-run{grid-row:4;grid-column:1/-1}
-}
 @media(max-width:600px){
  #goal-panel .goal-entry{padding:12px;display:flex;flex-direction:column;align-items:stretch}
  #goal-panel #goal-input{min-height:66px}
@@ -82,3 +68,9 @@ dialog:has(.project-intake){width:min(490px,94vw)}
  #goal-panel #goal-preview{font-size:12px}
  #goal-panel .goal-help{margin:0}
 }
+#goal-preview .scope-advice{display:grid;gap:6px;min-width:0;margin-block:9px;padding:12px 14px;border-radius:10px;background:var(--soft);color:var(--ink);font-size:13px;line-height:1.6;overflow-wrap:anywhere}
+.scope-advice>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}
+.scope-advice code{font-size:12px;padding:2px 6px;color:var(--brand);background:var(--surface,#fff);border-radius:6px;white-space:normal;overflow-wrap:anywhere}
+.scope-advice :is(button,summary){color:var(--brand);font-weight:600;cursor:pointer}
+.scope-advice textarea{width:100%;resize:vertical}
+.scope-advice small{font-size:12px}

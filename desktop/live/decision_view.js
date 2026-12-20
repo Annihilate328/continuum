@@ -28,6 +28,11 @@
       return "唯一候选";
     }
     const [winner] = seat.eligible;
+    if (winner.project_busy === false && seat.eligible.some(other =>
+        other.project_busy === true && other.project_id !== winner.project_id &&
+        other.effective === winner.effective && other.seq < winner.seq)) {
+      return "跨项目首位分配（同级项目尚未占位，优先取得首个执行位）";
+    }
     if (winner.parent_busy === false && seat.eligible.some(other =>
         other.parent_busy === true && other.project_id === winner.project_id &&
         other.parent !== winner.parent && other.effective === winner.effective && other.seq < winner.seq)) {

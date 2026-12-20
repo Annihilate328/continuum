@@ -1,16 +1,5 @@
 'use strict';
 const Finder=(()=>{
- const meta={home:'home',projects:'folder',plan:'checked',memory:'database',quality:'shield',tasks:'tasks',watch:'pulse',
-  agents:'agents',approvals:'inbox',usage:'usage',local:'sliders'};
- function navigation(selected){
-  return NavSections.build(Object.keys(meta),selected).map(group=>{
-   const links=group.items.map(k=>{
-    const n=k==='approvals'?waiting().length:0;
-    return link(k,names[k]+(n?' · '+n:''),{},selected===k?'selected':'',meta[k]);
-   }).join('');
-   return '<div class="nav-group" role="group" aria-label="'+esc(group.title)+'"><strong>'+esc(group.title)+'</strong>'+links+'</div>';
-  }).join('');
- }
  const roots=()=>TaskTree.list([...db.tasks].reverse(),false);
  function rows(){
   const list=[];
@@ -33,10 +22,11 @@ const Finder=(()=>{
     [t.id,t.title,TaskTree.root(t.project_id,t.id)?.id,project(t.project_id).name,model(a.model),a.model,a.node,a.heading],
     [t.id,model(a.model),labels[a.stage]||a.stage].filter(Boolean).join(' · '));
   }
-  if(q.text||q.kind==='receipt')for(const e of ReceiptDesk.receipts().reverse()){
-   const {review,version}=ReceiptDesk.chain(e);
+  if(q.text||q.kind==='receipt')for(const e of ReceiptDesk.browse().reverse()){
+   const {review,version}=e.kind==='goal.delivered'?ReceiptDesk.chain(e):{};
    const ids=[e.id,review?.id,version?.id].filter(Boolean).flatMap(id=>[String(id),'#'+id]);
-   add('receipt',e.project_id,e,ids,'交付 #'+e.id,[e.task_id,review?.task_id,task(e.project_id,e.task_id)?.title],
+   const main=task(e.project_id,review?.task_id)||TaskTree.root(e.project_id,e.task_id);
+   add('receipt',e.project_id,e,[...ids,main?.id],main?main.id+' · '+main.title:'交付 #'+e.id,[e.task_id,review?.task_id,task(e.project_id,e.task_id)?.title],
     (review?review.task_id+' · 验收 #'+review.id+' · ':'')+e.task_id);
   }
   return list;
@@ -52,7 +42,7 @@ const Finder=(()=>{
   if(kind==='task'){
    const ids=TaskTree.ids(t);
    const flow=db.flows.findLast(f=>f.project_id===p&&ids.includes(f.task_id));
-   more=(flow?link('home','分支图',{p,flow:flow.id,section:'collaboration'},'button','agents'):
+   more=(flow?ResultDesk.action(flow):'')+(flow?link('home','分支图',{p,flow:flow.id,section:'collaboration'},'button','agents'):
     link('task','分工',{...args,section:'team'},'button','agents'))+
     link('usage','用量',{...args,group:'agent'},'button','usage');
   }else if(kind==='agent'){
@@ -79,5 +69,5 @@ const Finder=(()=>{
     box((!q.text&&!q.kind?'项目与近期任务':'搜索结果')+' · '+keys.length,
       results?'<ul class="finder-hits">'+results+'</ul>'+nav:empty('没有匹配项。可缩短关键词或清除筛选。'));
  }
- return {navigation,page};
+ return {page};
 })();

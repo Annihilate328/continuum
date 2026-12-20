@@ -40,9 +40,10 @@ const RecordHelp=(()=>{
  }
  function status(t,x,summary,command){
   const start=x.status==='running'&&t.status==='open',end=['completed','cancelled'].includes(x.status);
-  const label=start?'标记为进行中':x.status==='completed'?'验收结案':x.status==='paused'?'暂停新派发':x.status==='running'?'恢复任务':labels[x.status];
+  const impact=DispatchImpact.describe('task',t.status==='paused');
+  const label=start?'标记为进行中':x.status==='completed'?'验收结案':['paused','running'].includes(x.status)?impact.title:labels[x.status];
   const explanation=start?'<p>只更新这条任务的登记状态。不会派发 Agent、修改项目文件或授予执行权限。</p>':
-   end?ProjectConsole.completionHint(t):x.status==='paused'?'<p>只阻止本任务的新派发。在途回合继续执行。</p>':'<p>恢复后，已获授权的协作可继续未发送的步骤。已发回合不会重发。</p>';
+   end?ProjectConsole.completionHint(t):['paused','running'].includes(x.status)?'<p>'+esc(impact.note)+'</p>':'';
   const body=end?textArea('evidence',x.status==='completed'?'验收证据':'取消原因'):field('evidence','备注（可选）','<textarea rows="2" maxlength="3500" name="evidence"></textarea>');
   return openForm(label+' · '+x.t,summary+explanation+body,
    v=>command('task.transition',{...(v.evidence.trim()?{evidence:v.evidence.trim()}:{}),status:x.status,expected_version:t.version}),label);

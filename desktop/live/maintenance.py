@@ -17,6 +17,7 @@ import orchestrator
 import oversight
 import store
 import template_access
+import startup_status
 import workspaces as ws
 from oversight import require
 
@@ -199,6 +200,46 @@ def _template(server):
         return t,policy
 
 
+def _in_path(executables):
+    """Discover a local entry point, without running it or looking up an account."""
+    for value in os.get_exec_path():
+        folder=Path(value.strip('"'))
+        if (not folder.is_absolute() or '.private' in str(folder).casefold()
+                or folder.is_relative_to(ws.ROOT)
+                or os.name=='nt' and not re.fullmatch('[a-zA-Z]:',folder.drive)):
+            continue
+        for name in executables:
+            try:
+                exe=folder/name
+                if (exe.is_file() and not exe.is_symlink() and
+                        not exe.resolve().is_relative_to(ws.ROOT) and os.access(exe,os.X_OK)):
+                    return True
+            except (OSError, ValueError):
+                continue
+    return False
+
+
+def tools(server=None):
+    import git_workspace
+    import preset_checks
+    try:
+        git_workspace._exe(ws.ROOT)
+        git_ok=True
+    except (OSError,ValueError):
+        git_ok=False
+    js=preset_checks.NODE.is_file()
+    linked=bool(server and template_access.trusted(server.db,server.access)
+                and Path(server.access.get('exe','')).is_file())
+    found=linked or _in_path(('codex.exe','codex.cmd') if os.name=='nt' else ('codex',))
+    return [
+        ('git','Git',git_ok,'已找到本机 Git。没有连接远端。' if git_ok else '未定位到本机 Git，仍可登记项目。'),
+        ('node','JavaScript 预设检查',js,'找到预设检查实际使用的 Node.js。' if js else '未找到配套的 Node.js。相关文件不能使用自动语法检查。'),
+        ('codex','Codex 程序',found,'已找到程序入口。未启动或检查登录。' if found else '未在可检查的位置发现程序，仍可手工管理任务。'),
+        ('host','Codex 执行入口',linked,'已配置本机入口。未检查登录，实际派发仍需逐任务授权。' if linked else
+         '尚未接入本机执行入口。仍可登记项目与管理任务。' if server else '请在控制台的本机维护中核对项目执行入口。')
+    ]
+
+
 def summary(server, files):
     items=[]
     def item(key,label,status,text,required=True):
@@ -231,14 +272,8 @@ def summary(server, files):
             ready=local
         except (sqlite3.Error,OSError,ValueError):
             item('database','管理数据库','fail','请保留原件，核对管理库与本机备份。')
-    import preset_checks
-    js=preset_checks.NODE.is_file()
-    item('node','JavaScript 预设检查','ok' if js else 'unknown',
-         '找到预设检查实际使用的 Node.js。' if js else '未找到配套的 Node.js。相关文件不能使用自动语法检查。',False)
-    linked=template_access.trusted(server.db,server.access) and Path(server.access.get('exe','')).is_file()
-    item('host','Codex 执行入口','ok' if linked else 'unknown',
-         '已配置本机入口。未检查登录，实际派发仍需逐任务授权。' if linked else
-         '尚未接入本机执行入口。仍可登记项目与管理任务。',False)
+    for key,label,available,text in tools(server):
+        item(key,label,'ok' if available else 'unknown',text,False)
     profile=revision=None
     if ready:
         try:
@@ -256,7 +291,11 @@ def summary(server, files):
             backups,bad=_list()
         except (OSError,ValueError):
             bad+=1
-    return dict(at=stamp(),items=items,counts=counts,can_backup=ready,backups=backups,
+    coverage=None
+    if ready:
+        import backup_health
+        coverage=backup_health.diagnose(server)
+    return dict(at=stamp(),items=items,coverage=coverage,startup=startup_status.summarize(items),counts=counts,can_backup=ready,backups=backups,
                 unavailable=bad,profile=profile,revision=revision)
 
 
@@ -266,6 +305,12 @@ def command(server,cmd):
         ws.directory(DB.parent)
         action=cmd.get('action')
         try:
+            if action in ('release.check','release.create'):
+                import local_release
+                return local_release.command(server,cmd)
+            if action=='protect':
+                import backup_health
+                return backup_health.protect(server,cmd)
             if action=='backup' and set(cmd)=={'action','id'}:
                 return backup(cmd['id'])
             if action=='recover' and set(cmd)=={'action','id','sha256'}:

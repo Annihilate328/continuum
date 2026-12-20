@@ -13,7 +13,7 @@
 
   function render() {
     return `<div class="project-intake">
-  <p id="intake-path-help">选择本机已有的文件夹，或粘贴文件夹路径，两种方式任选其一。</p>
+  <p id="intake-path-help">选择本机已有的文件夹，或粘贴完整路径。项目还没有文件夹？请先在文件资源管理器里创建，再回来选择。</p>
   <button id="intake-pick" type="button">选择文件夹</button>
   <label for="intake-root">文件夹路径
     <input id="intake-root" type="text" name="root" required aria-describedby="intake-path-help">

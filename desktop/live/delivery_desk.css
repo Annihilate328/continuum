@@ -1,0 +1,15 @@
+.goal-progress .dt-stage{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:6px 12px;margin-top:8px;border-top:1px solid var(--line);padding-top:7px}
+.goal-progress .dt-stage details{min-width:0;flex:1 1 270px;padding:0;margin:0}
+.goal-progress .dt-stage details[open]{flex-basis:100%}
+.dt-stage summary{line-height:1.7;padding:6px 0}
+.dt-stage :is(.dt-moments,.dt-grid){padding:0;margin:9px 0;list-style:none}
+.dt-moments,.dt-links{display:flex;align-items:center;gap:5px 8px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+.dt-moments li{background:var(--canvas);border-radius:6px;padding:4px 8px}
+.dt-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:8px}
+.dt-grid li{padding:12px;border:1px solid var(--line);border-radius:10px;min-width:0}
+.dt-grid li>div:first-child{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:5px;font-size:13px}
+.dt-grid li span{font-size:12px;color:var(--muted)}
+.dt-links .button{font-size:12px;min-height:32px;padding:4px 6px}
+.dt-links .button:hover{background:var(--soft)}
+.dt-stage[data-stage=blocked]{border-top-color:#d89839}
+@media(max-width:620px){.dt-stage .dt-links .button{min-height:40px}}

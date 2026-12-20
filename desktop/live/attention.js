@@ -51,7 +51,7 @@ const Attention=(()=>{
   const subject=project(p).name+' · '+owner.title+(j?' · '+Board.label(j):'');
   const actions=(kind==='approval'?link('approvals','本人处理',{p,t,status:'waiting'},'button primary'):'')+
    (j?link('agent','核对回执',jobPath(j),'button'):'')+
-   (f?link('home','查看协作',{flow:f.id,section:'collaboration'},'button'):'')+
+   (f?link('home','查看分工',{p,flow:f.id,section:'collaboration'},'button'):'')+
    link('task','任务详情',{p,t:owner.id},'button');
   const next=f?.continuation?.refusal||f?.reason;
   return '<div class="watch-row '+esc(row.level)+'">'+line('<b>'+esc(title)+'</b>　'+esc(subject)+
@@ -69,12 +69,12 @@ const Attention=(()=>{
   counter.textContent=offline?'离线快照':alerts.length+' 项需关注';
   const toast=$('#watch-notice');
   const text=newAlerts.length?newAlerts[0].title+(newAlerts[0].t?' · '+newAlerts[0].t:''):
-   previous&&complete.length?'交付已回读 · '+complete.at(-1).task_id:'';
+   previous&&complete.length?ResultDesk.label(complete.at(-1))+' · '+ResultDesk.owner(complete.at(-1)).id:'';
   if(text&&text!==message){
    message=text;toast.textContent=text;toast.hidden=false;
    clearTimeout(sync.timer);sync.timer=setTimeout(()=>{message='';toast.textContent='';toast.hidden=true},9000);
   }
-  previous=keys;closedIds=new Set(db.flows.filter(f=>f.autonomy?.state==='delivered').map(f=>f.id));
+  previous=keys;closedIds=new Set(db.landing?.delivered||db.flows.filter(f=>f.autonomy?.state==='delivered').map(f=>f.id));
  }
  function page(){
   const rows=read(db,offline);

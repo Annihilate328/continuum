@@ -15,6 +15,8 @@ import resources
 import template_access
 import goals
 import local_folder
+import local_service
+import idea_assistant
 import git_workspace
 import git_inventory
 import git_commit
@@ -28,6 +30,7 @@ import maintenance
 import workspaces
 import resource_advice
 import resource_pool
+import share_monitor
 import delivery
 import revision_history
 import revisions
@@ -45,6 +48,56 @@ import store
 HERE = Path(__file__).resolve().parent
 DB = HERE.parents[1] / 'records/live/control.db'
 FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
+         '/idea_editor.js': ('idea_editor.js', 'text/javascript'),
+         '/idea_editor.css': ('idea_editor.css', 'text/css'),
+         '/journey_names.js': ('journey_names.js', 'text/javascript'),
+         '/journey_gate.js': ('journey_gate.js', 'text/javascript'),
+         '/journey_view.js': ('journey_view.js', 'text/javascript'),
+         '/journey_view.css': ('journey_view.css', 'text/css'),
+         '/home_scope.js': ('home_scope.js', 'text/javascript'),
+         '/frame_rule.js': ('frame_rule.js', 'text/javascript'),
+         '/home_read.js': ('home_read.js', 'text/javascript'),
+         '/work_search.js': ('work_search.js', 'text/javascript'),
+         '/work_rank.js': ('work_rank.js', 'text/javascript'),
+         '/work_history.js': ('work_history.js', 'text/javascript'),
+         '/work_history.css': ('work_history.css', 'text/css'),
+         '/stage_copy.js': ('stage_copy.js', 'text/javascript'),
+         '/menu_step.js': ('menu_step.js', 'text/javascript'),
+         '/compact_access.js': ('compact_access.js', 'text/javascript'),
+         '/compact_access.css': ('compact_access.css', 'text/css'),
+         '/route_owner.js': ('route_owner.js', 'text/javascript'),
+         '/dispatch_impact.js': ('dispatch_impact.js', 'text/javascript'),
+         '/workspace_nav.js': ('workspace_nav.js', 'text/javascript'),
+         '/workspace_nav.css': ('workspace_nav.css', 'text/css'),
+         '/intent_signal.js': ('intent_signal.js', 'text/javascript'),
+         '/next_action.js': ('next_action.js', 'text/javascript'),
+         '/goal_check.js': ('goal_check.js', 'text/javascript'),
+         '/goal_check.css': ('goal_check.css', 'text/css'),
+         '/first_goal.js': ('first_goal.js', 'text/javascript'),
+         '/first_steps.js': ('first_steps.js', 'text/javascript'),
+         '/first_entry.js': ('first_entry.js', 'text/javascript'),
+         '/first_entry.css': ('first_entry.css', 'text/css'),
+         '/inbox_distinct.js': ('inbox_distinct.js', 'text/javascript'),
+         '/inbox_safety.js': ('inbox_safety.js', 'text/javascript'),
+         '/status_info.js': ('status_info.js', 'text/javascript'),
+         '/inbox_control.js': ('inbox_control.js', 'text/javascript'),
+         '/inbox_control.css': ('inbox_control.css', 'text/css'),
+         '/result_proof.js': ('result_proof.js', 'text/javascript'),
+         '/result_lookup.js': ('result_lookup.js', 'text/javascript'),
+         '/result_desk.js': ('result_desk.js', 'text/javascript'),
+         '/result_desk.css': ('result_desk.css', 'text/css'),
+         '/target_guard.js': ('target_guard.js', 'text/javascript'),
+         '/target_words.js': ('target_words.js', 'text/javascript'),
+         '/target_panel.js': ('target_panel.js', 'text/javascript'),
+         '/target_panel.css': ('target_panel.css', 'text/css'),
+         '/work_role.js': ('work_role.js', 'text/javascript'),
+         '/work_words.js': ('work_words.js', 'text/javascript'),
+         '/work_guide.js': ('work_guide.js', 'text/javascript'),
+         '/work_guide.css': ('work_guide.css', 'text/css'),
+         '/home_priority.js': ('home_priority.js', 'text/javascript'),
+         '/home_brief.js': ('home_brief.js', 'text/javascript'),
+         '/home_summary.js': ('home_summary.js', 'text/javascript'),
+         '/landing.css': ('landing.css', 'text/css'),
          '/icons.js': ('../icons.js', 'text/javascript'),
          '/board.js': ('board.js', 'text/javascript'),
          '/team_graph.js': ('team_graph.js', 'text/javascript'),
@@ -152,6 +205,39 @@ FILES = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascrip
          '/local_desk.js': ('local_desk.js', 'text/javascript'),
          '/local_desk.css': ('local_desk.css', 'text/css'),
          '/source_selection.js': ('source_selection.js', 'text/javascript'),
+         '/release_targets.js': ('release_targets.js', 'text/javascript'),
+         '/setup_advice.js': ('setup_advice.js', 'text/javascript'),
+         '/delivery_runs.js': ('delivery_runs.js', 'text/javascript'),
+         '/delivery_gate.js': ('delivery_gate.js', 'text/javascript'),
+         '/delivery_route.js': ('delivery_route.js', 'text/javascript'),
+         '/delivery_desk.js': ('delivery_desk.js', 'text/javascript'),
+         '/delivery_desk.css': ('delivery_desk.css', 'text/css'),
+         '/restart_advice.js': ('restart_advice.js', 'text/javascript'),
+         '/team_pacing.js': ('team_pacing.js', 'text/javascript'),
+         '/memory_badge.js': ('memory_badge.js', 'text/javascript'),
+         '/share_reason.js': ('share_reason.js', 'text/javascript'),
+         '/home_direction.js': ('home_direction.js', 'text/javascript'),
+         '/branch_keyboard.js': ('branch_keyboard.js', 'text/javascript'),
+         '/home_focus.js': ('home_focus.js', 'text/javascript'),
+         '/home_focus.css': ('home_focus.css', 'text/css'),
+         '/repair_advice.js': ('repair_advice.js', 'text/javascript'),
+         '/effort_sums.js': ('effort_sums.js', 'text/javascript'),
+         '/effort_match.js': ('effort_match.js', 'text/javascript'),
+         '/effort_desk.js': ('effort_desk.js', 'text/javascript'),
+         '/release_state.js': ('release_state.js', 'text/javascript'),
+         '/plan_focus.js': ('plan_focus.js', 'text/javascript'),
+         '/history_slice.js': ('history_slice.js', 'text/javascript'),
+         '/delivery_index.js': ('delivery_index.js', 'text/javascript'),
+         '/evidence_spans.js': ('evidence_spans.js', 'text/javascript'),
+         '/delivery_shelf.js': ('delivery_shelf.js', 'text/javascript'),
+         '/request_counts.js': ('request_counts.js', 'text/javascript'),
+         '/usage_split.js': ('usage_split.js', 'text/javascript'),
+         '/usage_book.js': ('usage_book.js', 'text/javascript'),
+         '/state_updates.js': ('state_updates.js', 'text/javascript'),
+         '/draft_text.js': ('draft_text.js', 'text/javascript'),
+         '/goal_hint.js': ('goal_hint.js', 'text/javascript'),
+         '/goal_drafts.js': ('goal_drafts.js', 'text/javascript'),
+         '/composer.css': ('composer.css', 'text/css'),
          '/team_editor.js': ('team_editor.js', 'text/javascript'),
          '/team_editor.css': ('team_editor.css', 'text/css'),
          '/home.js': ('home.js', 'text/javascript'),
@@ -184,6 +270,7 @@ FIELDS = {
     'project.create': {'name', 'root'},
     'project.transition': {'expected_version', 'status'},
     'task.create': {'task_id', 'title', 'evidence'},
+    'task.amend': {'task_id', 'title', 'evidence', 'expected_version'},
     'task.transition': {'task_id', 'expected_version', 'status', 'evidence'},
     'event.record': {'task_id', 'kind', 'evidence'},
 }
@@ -198,6 +285,8 @@ def goal_ready():
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
     def setup(self):
         super().setup()
         self.connection.settimeout(5)
@@ -210,7 +299,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
+        # Reuse connections only for ordinary, bodyless GET requests to local assets.
+        # API responses, malformed requests and writes close their connection.
+        if not (status == 200 and self.command == 'GET' and self.request_version == 'HTTP/1.1'
+                and (self.path in FILES or self.path in PROJECT_UI or self.path in GOAL_UI)
+                and not any(k in self.headers for k in ('Transfer-Encoding', 'Content-Length', 'Expect'))
+                and all(v.lower()=='keep-alive' for v in self.headers.get_all('Connection',[]))):
+            self.send_header('Connection', 'close')
         self.send_header('Cache-Control', 'no-store')
+        if self.path == '/api/identity':
+            self.send_header('X-Continuum-Page','open' if self.server.life.open_page() else 'absent')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy',
                          "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -234,6 +332,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {})
         if self.path=='/api/identity':
             return self.reply(200,maintenance.identity())
+        if self.path=='/api/git/activity':
+            # This liveness check must not wait for the mutation lock.
+            if self.headers.get_all('X-Continuum') != [self.server.nonce]:
+                return self.reply(403,{})
+            return self.reply(200,dict(checking=getattr(self.server,'checking_commit',False)))
         if self.path=='/api/local':
             if self.headers.get_all('X-Continuum')!=[self.server.nonce]:
                 return self.reply(403,{'error':'管理服务已更新，请刷新。'})
@@ -249,6 +352,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(404, {})
             body=(HERE / name).read_bytes()
             if self.path=='/':
+                if self.headers.get('Sec-Fetch-Mode') == 'navigate':
+                    self.server.life.arrive()
                 with self.server.gate:
                     features=(GOAL_UI if goal_ready() else {}) | (PROJECT_UI if ready(PROJECT_UI) else {})
                     assets=''.join(f'<script src="{url}" defer></script>' if url.endswith('.js')
@@ -308,40 +413,87 @@ class Handler(BaseHTTPRequestHandler):
             return self.report()
         if self.path.startswith('/api/recovery?'):
             return self.flow_detail('recovery')
+        if self.path.startswith('/api/checks?'):
+            return self.flow_detail('checks')
         if self.path.startswith('/api/revisions?'):
             return self.flow_detail('revisions')
-        if self.path != '/api/state':
+        if self.path.startswith('/api/job-result?'):
+            return self.job_result()
+        if self.path not in ('/api/state','/api/pulse'):
             return self.reply(404, {})
+        self.server.life.visit(self.headers.get('X-Continuum-Page'), self.headers.get('X-Continuum-Hidden')=='1')
+        pulse=self.path=='/api/pulse'
+        landing=self.headers.get_all('X-Continuum-View')==['home']
+        base=None
+        if pulse:
+            versions=self.headers.get_all('X-Continuum-Base',[])
+            if self.headers.get_all('X-Continuum') != [self.server.nonce] or len(versions)!=1:
+                return self.reply(200,dict(type='reset'))
+            base=versions[0]
+            if len(base)!=32 or any(d not in '0123456789abcdef' for d in base):
+                return self.reply(200,dict(type='reset'))
         try:
             with self.server.gate:
-                data,runs = snapshot(self.server.db)
-                data['host_actions']=home_approvals.status(self.server)
-                data['git_push']=git_recovery.timeline(data['events'],getattr(self.server,'active_push',None))
-                data['goal_ready']=goal_ready()
-                data['memory']=project_memory.sources(data)
-                permits=set(self.server.permits)
-                usage = bridge.totals(self.server.db, runs, self.server.access)
-                controls = oversight.project(data,runs,usage,self.server.access)
-                orchestrator.project(data,runs,permits)
-                checkpoint.project(self.server,data,runs)
-                scopes=[g for pid in development.grants(self.server.db,self.server.access,data)
-                        if (g:=development.options(self.server,data,pid))]
-                data['development_permits']=scopes
-                data['templates']=template_access.project(self.server,data)
-                data['delivery_ready']=delivery.ready(data)
-                data['resource_advice']=resource_advice.inspect(self.server,data,runs)
-                data['reconcilable_flows']=[f['id'] for f in data.get('flows',[])
-                                            if live_scope(self.server,data,f)]
-                data['development_permit']=next((g for g in scopes if g['project_id']==self.server.access.get('project_id')),None)
-                for g in scopes:
-                    g['gate']=orchestrator.preflight(self.server,data,runs,g['project_id'],g['task_id'],
-                                                      orchestrator.PLANNER,scope=g,enqueue=True)
+                if landing:
+                    payload=self.server.home_stream.sample(self.server,self.state_view,goal_ready(),base)
+                elif pulse or self.headers.get_all('X-Continuum-View')==['1']:
+                    payload=self.server.stream.sample(self.server,self.state_view,goal_ready(),base)
+                else:
+                    payload=self.state_view()
         except (sqlite3.Error, OSError, ValueError,store.StoreError):
             return self.reply(503, {'error': '数据库不可用'})
+        return self.reply(200,payload)
+
+    def state_view(self):
+        data,runs = snapshot(self.server.db)
+        data['share_summary']=share_monitor.summary(data,runs)
+        data['host_actions']=home_approvals.status(self.server)
+        data['git_push']=git_recovery.timeline(data['events'],getattr(self.server,'active_push',None))
+        data['goal_ready']=goal_ready()
+        data['memory']=project_memory.sources(data)
+        permits=set(self.server.permits)
+        usage = bridge.totals(self.server.db, runs, self.server.access)
+        controls = oversight.project(data,runs,usage,self.server.access)
+        orchestrator.project(data,runs,permits)
+        checkpoint.project(self.server,data,runs)
+        data['restart_readiness']=checkpoint.global_readiness(data,runs,
+            busy=bool(getattr(self.server,'active_push',None) or self.server.callbacks))
+        scopes=[g for pid in development.grants(self.server.db,self.server.access,data)
+                if (g:=development.options(self.server,data,pid))]
+        data['development_permits']=scopes
+        data['templates']=template_access.project(self.server,data)
+        data['delivery_ready']=delivery.ready(data)
+        data['resource_advice']=resource_advice.inspect(self.server,data,runs)
+        data['reconcilable_flows']=[f['id'] for f in data.get('flows',[])
+                                    if live_scope(self.server,data,f)]
+        data['development_permit']=next((g for g in scopes if g['project_id']==self.server.access.get('project_id')),None)
+        for g in scopes:
+            g['gate']=orchestrator.preflight(self.server,data,runs,g['project_id'],g['task_id'],
+                                              orchestrator.PLANNER,scope=g,enqueue=True)
         workspace_tag=hashlib.sha256(str(self.server.db.resolve()).encode('utf-8')).hexdigest()[:24]
-        self.reply(200, dict(data, workspace_tag=workspace_tag, nonce=self.server.nonce, usage=usage, jobs=runs, **controls,
-                             execution=self.server.access.get('project_id'), metering=self.server.metering,
-                             read_at=datetime.now(timezone.utc).isoformat()))
+        return dict(data, workspace_tag=workspace_tag, nonce=self.server.nonce, usage=usage, jobs=runs, **controls,
+                    execution=self.server.access.get('project_id'), metering=self.server.metering,
+                    read_at=datetime.now(timezone.utc).isoformat())
+
+    def job_result(self):
+        if self.headers.get_all('X-Continuum')!=[self.server.nonce]:
+            return self.reply(403,{'error':'管理服务已更新，请刷新。'})
+        try:
+            from state_stream import stamp
+            keys=parse_qsl(self.path.partition('?')[2],keep_blank_values=True,
+                           strict_parsing=True,max_num_fields=2)
+            args=dict(keys)
+            if len(keys)!=2 or set(args)!={'request','version'} or len(args['version'])!=64:
+                raise ValueError()
+            with closing(store._connect(self.server.db,readonly=True)) as db:
+                row=db.execute("""SELECT result FROM jobs WHERE request_id=? AND status IN ('completed','failed')""",
+                              (args['request'],)).fetchone()
+            value=json.loads(row[0]) if row and row[0] else None
+            if not value or stamp(value).hex()!=args['version']:
+                raise ValueError()
+            return self.reply(200,dict(request=args['request'],version=args['version'],result=value))
+        except (TypeError,ValueError,OSError,sqlite3.Error,store.StoreError):
+            return self.reply(404,{'error':'此回合结果已变化或无法核对，请刷新。'})
 
     def report(self):
         if self.headers.get_all('X-Continuum') != [self.server.nonce]:
@@ -372,6 +524,11 @@ class Handler(BaseHTTPRequestHandler):
                 if kind=='recovery':
                     development.authorized(self.server,f,orchestrator.data_in(connection))
                     result=development.recovery(connection,f)
+                elif kind=='checks':
+                    import release_checks
+                    if f['project_id'] != self.server.access.get('project_id'):
+                        return self.reply(403,{'error':'仅核对本项目整版检查。'})
+                    result=release_checks.inspect(connection,f)
                 elif kind=='revisions':
                     entries=revision_history.build_history(revisions.records(connection,f))
                     result=dict(entries=entries)
@@ -419,14 +576,22 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         if not self.allowed(True):
             return self.reply(403, {})
-        if self.path not in ('/api/command','/api/flow','/api/run','/api/control','/api/measure','/api/reconcile',
-                             '/api/setup','/api/dispatch','/api/delivery','/api/permission','/api/goal','/api/folder','/api/inventory','/api/plan','/api/quality','/api/local','/api/git/commit','/api/git/publish'):
+        if not self.server.life.begin():
+            return self.reply(409, {'error':'服务正在停止，请重新打开控制台。'})
+        try:
+            return self.post_command()
+        finally:
+            self.server.life.end()
+
+    def post_command(self):
+        if self.path not in ('/api/command','/api/idea','/api/flow','/api/run','/api/control','/api/measure','/api/reconcile',
+                             '/api/setup','/api/dispatch','/api/delivery','/api/permission','/api/goal','/api/memory','/api/folder','/api/inventory','/api/plan','/api/quality','/api/local','/api/git/commit','/api/git/publish'):
             return self.reply(404, {})
         if self.headers.get_content_type() != 'application/json':
             return self.reply(415, {})
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= (49152 if self.path in ('/api/flow','/api/git/commit') else 16384) or self.headers.get('Transfer-Encoding'):
+            if not 0 < size <= (49152 if self.path in ('/api/flow','/api/git/commit','/api/idea') else 16384) or self.headers.get('Transfer-Encoding'):
                 return self.reply(413, {})
             # An operator must see one unambiguous value for every field.
             def unique(pairs):
@@ -439,11 +604,23 @@ class Handler(BaseHTTPRequestHandler):
             cmd = json.loads(self.rfile.read(size),object_pairs_hook=unique)
             if type(cmd) is not dict:
                 raise ValueError()
+            if self.path == '/api/idea':
+                return self.reply(200,idea_assistant.command(self.server,cmd))
             if self.path == '/api/git/publish':
                 return self.reply(200,git_publish.command(self.server,cmd))
             if self.path == '/api/git/commit':
                 return self.reply(200,git_commit.command(self.server,cmd))
             if self.path == '/api/local':
+                if set(cmd)=={'action','page'} and cmd['action']=='leave' and type(cmd['page']) is str:
+                    self.server.life.leave(cmd['page'])
+                    return self.reply(200, {})
+                if cmd=={'action':'stop','confirm':'idle-only'}:
+                    self.server.life.stop(self.server)
+                    try:
+                        self.reply(200, {'stopping':True})
+                    finally:
+                        self.server.shutdown()
+                    return
                 return self.reply(200,maintenance.command(self.server,cmd))
             if self.path == '/api/quality':
                 return self.reply(200,quality.run(self.server,cmd,write=True))
@@ -460,6 +637,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200,{'checked':measured['checked']})
             if self.path == '/api/setup':
                 return self.reply(200,template_access.configure(self.server,cmd))
+            if self.path == '/api/memory':
+                return self.reply(200,project_memory.preview(self.server,cmd))
             if self.path == '/api/goal':
                 if not goal_ready():
                     return self.reply(409,{'error':'自动执行组件未完成验收。请先使用分步下达。'})
@@ -511,7 +690,8 @@ class Handler(BaseHTTPRequestHandler):
             with self.server.gate:
                 result = store.apply(self.server.db, dict(cmd, source='本机管理台'),
                                      validate=lambda db:orchestrator.guard(db,cmd))
-                orchestrator.tick(self.server)
+                if action!='task.amend':
+                    orchestrator.tick(self.server)
         except store.StoreError as exc:
             return self.reply({'conflict':409,'blocked':409,'not_found':404}.get(exc.code,400),
                               {'error': str(exc), 'code': exc.code,
@@ -636,6 +816,13 @@ class LocalServer(ThreadingHTTPServer):
     # runs again. The default TCP backlog of five can refuse even local clients.
     request_queue_size = 64
 
+    def server_close(self):
+        super().server_close()
+        if hasattr(self,'stream'):
+            with self.gate:
+                self.stream.close()
+                self.home_stream.close()
+
     if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
         allow_reuse_address=False
 
@@ -648,6 +835,11 @@ def make_server(db, port=0):
     server = LocalServer(('127.0.0.1', port), Handler)
     server.db = Path(db)
     server.gate = threading.RLock()
+    server.life = local_service.Lifecycle()
+    from state_stream import Stream
+    server.stream = Stream()
+    from home_view import project as landing
+    server.home_stream = Stream(landing)
     server.permits = set()
     server.standby = set()
     server.continuation_errors = {}
@@ -676,10 +868,11 @@ def run_local(*, on_ready=None, isolated=False):
         permit=DB.with_name('access.json')
         if not isolated and permit.is_file():
             cfg=json.loads(permit.read_text('utf8'))
-            if (Path(cfg['root'])==bridge.ROOT and Path(cfg['exe']).is_file()
+            executable=local_service.executable(cfg['exe'])
+            if (Path(cfg['root'])==bridge.ROOT and executable
                     and 'limit' in cfg and (cfg['limit'] is None or
                     (type(cfg['limit']) is int and cfg['limit']>=0))):
-                server.access=cfg
+                server.access=dict(cfg,exe=str(executable))
         checkpoint.restore(server,blocker=blocker)
         url='http://127.0.0.1:'+str(server.server_port)+'/'
         print(url, flush=True)

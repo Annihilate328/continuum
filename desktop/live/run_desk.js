@@ -10,7 +10,7 @@ const RunDesk=(()=>{
   return lead.length>=4&&lead.length<=32?lead:raw;
  }
  const journal=f=>f.continuation&&window.RunDetails&&window.SeatView?
-  link('home','续跑与排队',{flow:f.id,section:'run-record'},'button','timer'):'';
+  link('home','续跑与排队',{p:ProjectScope.current(),flow:f.id,section:'run-record'},'button','timer'):'';
  function spare(cfg){
   if(!cfg?.value)return false;
   if(!cfg.bound)return true;
@@ -66,30 +66,45 @@ const RunDesk=(()=>{
   };
   return '<details class="run-parallel" data-log="run-parallel-'+esc(flows.map(f=>f.id).join('-'))+'">'+
    '<summary>跨任务并行开发 · '+pairs.length+' 对回合重叠，最长 '+num(Math.max(...pairs.map(o=>o.host_s)))+' 秒</summary>'+
-   small('限上面列出的任务。只比较有独立宿主回执的开发回合。协作图中的峰值只统计所选任务。')+
+   small('包含本页列出的任务和折叠的长任务记录。只比较有独立宿主回执的开发回合。协作图中的峰值只统计所选任务。')+
    [...pairs].reverse().map(o=>'<div>'+receipt(o.first)+' <span>与</span> '+receipt(o.second)+
     small('宿主重叠 '+num(o.host_s)+' 秒 · 本机观测 '+num(o.observed_s)+' 秒')+'</div>').join('')+'</details>';
+ }
+ function restartNote(){
+  const snap=db.restart_readiness;
+  if(offline||!snap||!window.RestartAdvice)
+   return '<div class="restart-note">无法核对全局状态，请先恢复连接并刷新。</div>';
+  const {title,action}=window.RestartAdvice.describe(snap.state);
+  const info=snap.counts,actual=[['unknown','待核实回合'],['active','在途'],['approvals','审批'],['writes','待回读'],['refused','受阻'],['manual','需人工'],['waiting','未就绪']];
+  const labels=actual.filter(([key])=>info[key]).map(([key,label])=>label+' '+info[key]);
+  return '<section class="restart-note" data-state="'+esc(snap.state)+'" aria-label="重启前检查">'+
+    '<div><b>全部项目 · '+esc(title)+'</b><span>'+esc(date(db.read_at))+'</span></div>'+
+    '<p>'+esc(action)+'</p>'+small(['有效检查点 '+snap.checked+' / '+snap.workflows,...labels].join(' · '))+'</section>';
  }
  function panel(){
   const rows=db.flows.filter(f=>scoped(f,ProjectScope.current()));
   const activeFlows=rows.filter(open);
-  const finished=rows.filter(f=>f.continuation&&Board.ended(f)).slice(-2).reverse();
-  if(!activeFlows.length&&!finished.length)return '';
+  const finished=rows.filter(f=>f.continuation&&Board.ended(f)).reverse();
+  if(!activeFlows.length&&!finished.length&&!(q.section==='run-watch'&&db.restart_readiness))return '';
   const n=db.jobs.filter(active).length,cap=db.capacity.limit;
-  const ready=activeFlows.length&&activeFlows.every(f=>f.continuation?.standby&&f.continuation.ready);
-  const note=ready&&!n&&!offline?'当前任务均已保存检查点，无在途回合。服务重新启动时会复核授权和文件。':
-    activeFlows.some(f=>f.continuation?.standby)?'准备重启只影响所选任务。请等全部回合结束，并确认各任务的检查点。':
+  const note=activeFlows.some(f=>f.continuation?.standby)?'准备重启只影响所选任务。重启前请同时核对其他项目。':
     '同级任务优先分到首个执行位，等待满 '+(db.aging_seconds/60)+' 分钟可晋级。';
   const selected=Board.chosen()?.id;
-  const past=finished.map(f=>'<div class="run-past" data-run-id="'+esc(f.id)+'"><div>'+link('task',shortTitle(f),
+  const row=f=>'<div class="run-past" data-run-id="'+esc(f.id)+'"><div>'+link('task',shortTitle(f),
     {p:f.project_id,t:f.task_id,flow:f.id})+(selected===f.id?'<span class="run-selected">当前查看</span>':'')+
     small(f.task_id+' · '+(f.autonomy.state==='delivered'?'已交付':Board.phase(f))+
-     ' · 安全接续 '+f.continuation.restored+' 次')+'</div><span class="run-cost">'+esc(usageLine(f.usage))+'</span>'+journal(f)+detail(f)+'</div>').join('');
+     ' · 安全接续 '+f.continuation.restored+' 次')+'</div><span class="run-cost">'+esc(usageLine(f.usage))+'</span>'+journal(f)+detail(f)+'</div>';
+  const recent=finished.slice(0,2),older=finished.slice(2);
+  const past=recent.map(row).join('')+(older.length?
+   '<details data-log="run-older-'+esc(ProjectScope.current()||'all')+'" class="run-older"'+
+   (older.some(f=>f.id===selected)?' open':'')+'><summary>更早的长任务 · '+older.length+' 项</summary>'+
+   older.map(row).join('')+'</details>':'');
   return '<article id="run-watch" aria-label="任务调度">'+
    line('<h2>'+(activeFlows.length?'正在处理':'最近的长任务')+'</h2>',
     '<span class="run-cap">'+(offline?'上次记录 · ':'')+'执行位 '+n+' / '+cap+'</span>')+
+    (activeFlows.length||q.section==='run-watch'?restartNote():'')+
     (activeFlows.length?'<div class="run-list">'+activeFlows.map(card).join('')+'</div>'+small(note):'')+
-    (activeFlows.length&&past?'<details data-log="run-past"><summary>最近结束的长任务</summary>'+past+'</details>':past)+parallel(activeFlows.length?activeFlows:finished)+'</article>';
+    (activeFlows.length&&past?'<details data-log="run-past"><summary>已结束的长任务 · '+finished.length+' 项</summary>'+past+'</details>':past)+parallel([...activeFlows,...finished])+'</article>';
  }
  // Scope the renderers to the selected workflow. Keep results, host identifiers,
  // tool output, credentials and command bodies out of both components.

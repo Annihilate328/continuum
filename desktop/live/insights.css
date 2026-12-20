@@ -1,4 +1,15 @@
 .insight-scope,.insight-cards,.insight-figures,.trend-bars{display:flex;gap:10px}
+#repeat-cost .effort-note{padding:12px 14px;background:#edf3ff;color:#183f94;border-radius:10px;margin-top:10px}
+#repeat-cost .effort-note small{margin-top:5px;line-height:1.6;color:#405473}
+#repeat-cost summary{cursor:pointer;color:var(--brand);font-weight:600;line-height:1.65;padding:6px 0}
+#repeat-cost summary:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+#repeat-cost details details{padding-left:10px;border-left:3px solid var(--line);border-top:0}
+#repeat-cost details details[open]{border-left-color:var(--brand)}
+#repeat-cost table{font-variant-numeric:tabular-nums}
+#repeat-cost table th:not(:first-child),#repeat-cost table td:not(:first-child){text-align:right}
+#repeat-cost .table a{display:inline-block;min-height:26px;line-height:1.65;overflow-wrap:anywhere}
+@media(max-width:760px){#repeat-cost td:before{width:117px;padding-right:6px}#repeat-cost td small{padding-left:117px}#repeat-cost table td:not(:first-child){text-align:left}#repeat-cost article{padding:13px}#repeat-cost details details{padding-left:6px}}
+
 .insight-scope{flex-wrap:wrap;margin:16px 0;align-items:center}
 .insight-scope span{flex:1}
 .insights article{margin:13px 0}
@@ -24,3 +35,11 @@
 .insights-break{padding-top:12px;border-top:1px solid var(--line)}
 @media(max-width:1100px){.insight-cards,.insight-figures{grid-template-columns:repeat(2,minmax(0,1fr))}.insight-scope span{display:none}}
 @media(max-width:560px){.insight-scope{gap:6px}.insight-card{padding:9px 10px}.insight-card small{font-size:11px}.insight-cards{gap:7px}.insights article{padding:12px}.insights .line>div{max-width:100%}.insight-scope .button{padding-inline:9px}.insight-card strong{font-size:17px}.trend-bar{min-width:68px}}
+.usage-book{font-variant-numeric:tabular-nums;margin-block:14px;overflow-wrap:anywhere}
+.usage-book h2{font-size:16px;margin-bottom:7px}
+.usage-book p{margin:9px 0}
+.usage-book details summary{color:var(--brand);font-weight:650;cursor:pointer;padding:8px 0}
+.usage-book [role=status]{line-height:1.7}
+[data-project-cost] small{display:block}
+[data-project-cost] a{font-variant-numeric:tabular-nums}
+@media(max-width:660px){.usage-book{line-height:1.65}.usage-book summary{line-height:1.85}}
