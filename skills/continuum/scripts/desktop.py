@@ -32,7 +32,7 @@ SAFE_REASONS = {
     "low", "invalid threshold", "wrong project", "no unbound ticket", "invalid input",
     "not the fixed request", "no live sample", "missing transcript", "duplicate key",
     "request already issued", "no issued request", "wrong turn", "wrong scope",
-    "unsupported permission mode", "no newer sample", "window changed",
+    "unsupported permission mode", "no newer sample", "window changed", "context changed",
 }
 COLUMNS = """SELECT r.ticket,r.checkpoint,r.digest,r.created,s.issued,s.used,s.window,
              s.threshold,s.observed,r.scope,s.turn_hash FROM relay r JOIN hook_signal s
@@ -114,7 +114,9 @@ def proposal(root, listing, threshold, audit, review_create):
         "## 本项目的 Codex 桌面自动交接\n\n"
         f"用户已明确授权本机项目 {root} 每条任务链最多自动新建一次同项目独立聊天接手。"
         "仅在授权仍有效、用户未另作要求时执行。接手者按首条接手指令先验票，禁止再转交。"
-        "普通工作直接推进。禁止主动查用量、手动执行 Hook、读会话日志或伪造信号。\n\n"
+        "普通工作直接推进。禁止主动查用量、手动执行 Hook、读会话日志或伪造信号。"
+        "长回合需要保存并独立回读时，先完成保存，依据结果在下一批工具中回读。"
+        "没有信号时照常工作，不额外调用工具等待触发。\n\n"
         f"仅当宿主 PostToolUse 送来本次 {threshold}% 阈值信号、仍有待办且可安全交出时，"
         f"按 {HERE.parent / 'SKILL.md'} 和 {HERE.parent / 'references/codex.md'} 操作。"
         f"先用桌面 list_projects 核实本机唯一路径与单根项目 ID {project}，确认工具可用。"
@@ -265,18 +267,18 @@ def review(event, root, project_id, threshold):
     # A fresh reading is independently verified by the permission hook, never by the Agent.
     path = event.get("transcript_path")
     require(isinstance(path, str) and Path(path).is_absolute(), "missing transcript")
-    measurement = handoff.check(sid, threshold, path)
+    measurement = handoff.check(sid, threshold, path, turn=event["turn_id"])
     require(measurement["action"] == "handoff" and
             0 < measurement["used"] <= measurement["window"], "no live sample")
     with closing(handoff.ledger(root, timeout=0.6)) as db:
         db.execute("BEGIN IMMEDIATE")
         ticket, digest, turn, observed, issued, window = eligible(db, root, sid, threshold)
         require(turn == handoff.turn_digest(root, sid, event["turn_id"]), "wrong turn")
-        # The first tool event can still see the previous turn's last token count.
-        # Re-reading that same sample cannot establish current usage for approval.
+        # A second report of the same reading is not an independent update.
         current = handoff.timestamp(measurement["observed_at"])
         require(current > handoff.timestamp(observed) and current.timestamp() >= issued, "no newer sample")
         require(measurement["window"] == window, "window changed")
+        require(handoff.after_compaction(measurement, observed), "context changed")
         expected = fixed_request(root, project_id, sid, ticket, digest)
         require(payload == expected, "not the fixed request")
         body_hash = request_hash(expected)

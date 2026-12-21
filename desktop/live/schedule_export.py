@@ -2,12 +2,10 @@
 
 import re
 from datetime import datetime
-from hashlib import sha256
 
-from receipt_export import build_receipts
+from receipt_export import build_receipts, execution_digest, execution_id, owner_id
 
 
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,119}")
 _UTC = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?Z")
 
 
@@ -17,14 +15,8 @@ def _object(value):
     return value
 
 
-def _id(value):
-    if type(value) is not str or not _ID.fullmatch(value):
-        raise ValueError("项目或任务标识无效")
-    return value
-
-
 def _owner(row):
-    return _id(row.get("project_id")), _id(row.get("task_id"))
+    return owner_id(row.get("project_id")), owner_id(row.get("task_id"))
 
 
 def _integer(value, minimum, maximum=None):
@@ -42,23 +34,8 @@ def _time(value):
     raise ValueError("调度时间须为有效的 UTC 秒或六位微秒时间")
 
 
-def _execution_id(value):
-    if type(value) is not str or not value:
-        raise ValueError("执行标识缺失或格式无效")
-    return value
-
-
-def _digest(value):
-    identifier = _execution_id(value)
-    try:
-        return sha256(identifier.encode("utf-8")).hexdigest()
-    except UnicodeEncodeError:
-        pass
-    raise ValueError("执行标识无法编码为 UTF-8")
-
-
 def _interrupted_row(job):
-    _execution_id(job.get("thread_id"))
+    execution_id(job.get("thread_id"))
     receipts = _object(job.get("receipts"))
     started = _object(receipts.get("started"))
     finished = _object(receipts.get("finished"))
@@ -82,8 +59,8 @@ def _interrupted_row(job):
     return {
         "project": project,
         "task": task,
-        "request": _digest(job.get("request_id")),
-        "turn": _digest(job.get("turn_id")),
+        "request": execution_digest(job.get("request_id")),
+        "turn": execution_digest(job.get("turn_id")),
         "status": "interrupted",
         "host_start": host_start,
         "host_end": host_end,
@@ -148,7 +125,7 @@ def _eligible(candidates, admitted_seq, owners, parents):
             raise ValueError("候选队号重复或归属与本批队列不符")
         seen.add(seq)
 
-        parent = _id(candidate.get("parent"))
+        parent = owner_id(candidate.get("parent"))
         if parents.setdefault(owner, parent) != parent:
             raise ValueError("候选主任务归属不一致")
         eligible.append({

@@ -1,7 +1,7 @@
 """Exercise handoff coordination with fake metering and temporary projects only."""
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stderr
+from contextlib import closing, redirect_stderr
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 from threading import Barrier
@@ -54,6 +55,41 @@ class HandoffTests(unittest.TestCase):
         return handoff.reserve(self.root, sid, self.checkpoint.name, limit,
                                dict(reading(80), action="handoff"))
 
+    def test_monitor_can_only_confirm_a_matching_prior_push(self):
+        turn = "first-test-turn"
+        data = dict(reading(79.99), action="monitor")
+        start = int(time.time()) - 1
+        args = (self.root, A, 80, turn, start, 1, {(7999, 10000)})
+        self.assertFalse(handoff.confirm_monitor(*args))
+        self.assertFalse((self.root / ".pw-handoff").exists())
+        self.assertIsNone(handoff.record_hook(self.root, A, 80, data, audit=True, turn=turn))
+        path = self.root / ".pw-handoff/local.sqlite3"
+        before = path.read_bytes()
+        with patch.object(handoff, "sample", side_effect=AssertionError):
+            self.assertTrue(handoff.confirm_monitor(*args))
+            for index, bad in ((1, B), (2, 81), (3, "other"), (4, start+5), (5, 2),
+                               (6, set()), (6, {(7998, 10000)}), (6, {(7999, 9999)})):
+                self.assertFalse(handoff.confirm_monitor(*args[:index], bad, *args[index+1:]))
+            self.assertEqual(handoff.health(self.root, A)["action"], "monitor")
+        self.assertEqual(before, path.read_bytes())
+        self.assertNotIn(turn.encode(), before)
+        self.assertNotIn(data["observed_at"], str(handoff.health(self.root, A)))
+        with closing(sqlite3.connect(path)) as db:
+            self.assertFalse(db.execute("SELECT * FROM hook_signal").fetchall())
+        handoff.record_hook(self.root, A, 80, dict(action="unavailable"), True, turn=turn)
+        self.assertFalse(handoff.confirm_monitor(*args))
+        self.assertFalse(handoff.confirm_monitor(*args[:5], 2, args[6]))
+
+    def test_untrusted_or_expired_monitor_evidence_never_confirms(self):
+        args = (self.root, A, 80, "turn", None)
+        for n, (percent, age) in enumerate(((79, 601), (80, 0), (79, -100)), 1):
+            data = dict(reading(percent, age), action="monitor")
+            handoff.record_hook(self.root, A, 80, data, True, turn="turn")
+            self.assertFalse(handoff.confirm_monitor(*args, n, {(data["used"], 10000)}))
+        with closing(sqlite3.connect(self.root / ".pw-handoff/local.sqlite3", isolation_level=None)) as db:
+            db.execute("UPDATE hook_health SET detail='malformed'")
+        self.assertFalse(handoff.confirm_monitor(*args, 3, {(7900, 10000)}))
+
     def test_pending_without_session_does_not_create_or_sample(self):
         with patch.dict(os.environ, {}, clear=True), \
                 patch.object(sys, "argv", [str(SCRIPT), "pending", "--root", str(self.root)]):
@@ -78,6 +114,9 @@ class HandoffTests(unittest.TestCase):
     def test_expired_inspection_never_releases_the_reservation(self):
         ticket = self.reserve()["ticket"]
         with patch.object(handoff.time, "time", return_value=time.time()+1900):
+            status = self.cli(A, "status")
+            self.assertEqual(status["action"], "reserved")
+            self.assertTrue(status["expired"])
             self.assertEqual(handoff.pending(self.root),
                              dict(action="pending", stage="reserved", ticket_prefix=ticket[:8],
                                   expired=True))
@@ -171,7 +210,7 @@ class HandoffTests(unittest.TestCase):
             self.assertEqual(self.cli(A, "reserve", "--sample", "--at", "90")["action"], "monitor")
             self.assertFalse((self.root / ".pw-handoff").exists())
             self.assertEqual(self.cli(A, "reserve", "--sample")["action"], "create_once")
-            self.assertEqual([call.args for call in sample.call_args_list], [(A,)] * 3)
+            self.assertEqual([call.args for call in sample.call_args_list], [(A, None)] * 3)
 
     def test_invalid_samples_do_not_reserve(self):
         samples = [reading(99, 610), reading(99, -45), ValueError("missing"), OSError("no access"),
@@ -225,6 +264,22 @@ class HandoffTests(unittest.TestCase):
             self.checkpoint.write_bytes(content)
             with self.assertRaises(ValueError):
                 handoff.reserve(self.root, A, name, 1, {"action": "handoff"})
+        self.assertFalse((self.root / ".pw-handoff").exists())
+
+    def test_multiple_link_metadata_blocks_checkpoint_before_open(self):
+        original = Path.stat
+
+        def multiple(path, *args, **kwargs):
+            result = original(path, *args, **kwargs)
+            if path != self.checkpoint:
+                return result
+            fields = list(result)
+            fields[stat.ST_NLINK] = 2
+            return os.stat_result(fields)
+
+        with patch.object(Path, "stat", multiple), patch.object(Path, "open") as opened:
+            self.assertRaisesRegex(ValueError, "invalid checkpoint", self.reserve)
+            opened.assert_not_called()
         self.assertFalse((self.root / ".pw-handoff").exists())
 
     def test_changed_or_expired_ticket_keeps_writes_blocked(self):

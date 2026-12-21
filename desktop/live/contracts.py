@@ -11,6 +11,19 @@ from oversight import require
 PLANNER = 'gpt-6.3-astra'
 WORKER = 'gpt-6.2-sol'
 TEXT = {'type':'string'}
+# Pin the wording when a flow is created. Old dispatches must still reproduce
+# their original instruction bytes when verifying a host request.
+PLAN_NAMES = 'deliverable-v1'
+
+
+def name_guidance(flow, *, writing):
+    if flow.get('plan_names') != PLAN_NAMES:
+        return ''
+    task = ('开发时说清要写或改什么工具、页面或规则。负责测试时说清给什么写测试、测什么行为。'
+            '写清测试会交付什么，整组成果由独立验收者另行复核。' if writing else
+            '只读核对写清要查的具体问题，避免让人误以为会改代码。')
+    return ('除用户指定的名称外，title 用一句短话写出这个人要做的动作和交付物，'
+            '让人只看名字就能区分各人的工作。'+task+'不要只描述功能用途，不要用分支字母、模型名或角色代替工作名。')
 
 
 def obj(**fields):
@@ -164,10 +177,11 @@ def assignment(flow,key):
     if key=='plan':
         schema=PLAN
         action=('你是规划主控。先核对列出的源码与目标是否匹配，再决定如何分成两个可独立并行的只读研究任务。'
-                'summary 说明目标、两条分工的互补关系与汇合条件。a 和 b 各给出短标题 title（12 字以内）、'
+                'summary 说明目标、两条分工的互补关系与汇合条件。a 和 b 各给出短标题 title（12 字以内，用动词和对象说明要核对什么，保留用户指定名称）、'
                 '具体分析目标 objective、可据原件验收的标准 criterion。每支聚焦一个核心问题，'
                 '产物是一个有行号和源码片段支撑的发现、改动建议和复查步骤。'
                 '不能在只读范围内拆分或缺文件就用 blocked 并说明原因。不要代替分支工作。')
+        action+=name_guidance(flow,writing=False)
     elif key in KEYS:
         schema=REPORT
         data['branch']=flow['branches'][key]

@@ -1,0 +1,321 @@
+"""Small read model for the viewer. No dispatch, project scans or host calls."""
+from collections import defaultdict
+from contextlib import closing
+import re
+import sqlite3
+
+import agent_models
+import creation_contract as contract
+import creation_versions as versions
+import jobs
+import dispatch_queue
+import oversight
+import project_links
+import retry_policy
+import store
+
+
+def snapshot(path, *, links=False):
+    if path.is_file():
+        with closing(store._connect(path, readonly=True)) as db:
+            db.execute('BEGIN')
+            if store._schema(db):
+                data = dispatch_queue.data_in(db)
+                if links:
+                    data['projects'].extend(project_links.entries(db))
+                return data, jobs.read(db, include_results=False)
+    return dict(projects=[], tasks=[], flows=[], queue=[], events=[]), []
+
+
+def headline(title, goal=None):
+    """Display only. Keep original text, hashes and previously assigned IDs intact."""
+    original = ' '.join(goal.split()) if isinstance(goal, str) else ''
+    subject = original if original.startswith(title) else title
+    text = re.split(r'[。！？\n]|(?<=[.!?])\s+', subject.strip(), 1)[0]
+    text = re.sub(r'^(?:保留|保持|沿用)[^，,]{2,30}[，,]\s*再?(?=增加|新增|添加|支持|允许|修改|修复|完善|实现|优化|改为)', '', text)
+    # A conditional preamble alone rarely says what the task is about.
+    issue = re.fullmatch(r'(修复|排查|修正|解决|避免|处理)\s*[^，,]{3,40}(?:时|下|后)[，,]\s*(.+)', text)
+    if issue:
+        text = issue[1] + ' ' + issue[2].removesuffix('的问题')
+    if len(text) > 26:
+        clauses = re.split(r'[，；]|[,;]\s+', text)
+        if len(clauses[0]) >= 8:
+            text = clauses[0]
+        elif len(clauses) > 2:
+            text = text[:text.find(clauses[2])].rstrip('，；,; ')
+    if len(text) > 36 and sum(1 if ch.isascii() else 2 for ch in text) > 70:
+        cut = text.rfind(' ', 26, 37)
+        text = text[:cut if cut > 0 else 36].rstrip('、，, ') + '…'
+    return text or title[:36]
+
+
+def compact(job, events, title):
+    state = oversight.outcome(job, events)
+    proof = job['receipts'].get('thread', {})
+    finding = (state['finding'] or {}).get('evidence', {})
+    return dict(title=title, status=job['status'], stage=state['stage'], requested=job['model'],
+                actual=proof.get('model'), effort=proof.get('effort'), used=job['used'], cached=job['cached'],
+                started=job['created_at'], updated=job['updated_at'],
+                duration=job['receipts'].get('finished', {}).get('duration_ms'),
+                progress=(job['progress'] or '')[:220], summary=str(finding.get('summary') or '')[:360])
+
+
+def report(check):
+    fields = ('passed','runner','tests','duration_ms','exit_code','scope')
+    return dict({k: check[k] for k in fields if k in check}, evidence=check['evidence'][:1600])
+
+
+def file_work(history):
+    """Project one attempt onto the task. Earlier attempts stay in its job timeline."""
+    start = next((e for e in reversed(history) if e['kind'] == 'creation.start'), None)
+    if not start:
+        return None, {}
+    group = start['evidence']
+    steps = {}
+    for event in history:
+        kind = event['kind']
+        if not kind.startswith('creation.') or event['evidence'].get('uid') != group['uid']:
+            continue
+        if kind == 'creation.continued':
+            steps.pop('stop', None)
+        steps[kind[9:]] = event
+    detail = {}
+    owner = group.get('owner')
+    if owner:
+        detail.update(owner=owner, lead=group.get('host', {}), limit=group['limit'],
+                      feedback=group.get('feedback', {}).get('focus', '')[:360], pinned=group.get('pinned'))
+        if group.get('repair'):
+            state = {k: v['evidence'] for k, v in steps.items()}
+            used = sum(e['kind'] in ('creation.candidate','creation.test','creation.audit','creation.review')
+                       for e in history)
+            detail['repair'] = retry_policy.decision(state, group['limit'] - used)
+            if state.get('audit'):
+                detail['audit'] = state['audit']['summary'][:400]
+            detail['history'] = group['history']
+        detail['handoffs'] = [dict(stage=e['kind'].split('.')[1], at=e['recorded_at'],
+                                    **{k: e['evidence'][k] for k in ('owner','target','remaining','threshold','used','window')
+                                       if k in e['evidence']})
+                              for e in history if e['kind'] in ('dialogue.frozen','dialogue.accepted','dialogue.transferred')]
+    parent = group.get('parent')
+    if parent:
+        detail['parent'] = {k: parent[k] for k in ('task_id','event','edition')}
+    if group.get('draft'):
+        detail['draft_task'] = group['draft']['task_id']
+    earlier = group.get('feedback', {}).get('verification')
+    if earlier:
+        detail['before'] = report(earlier)
+    if 'verification' in steps:
+        check = steps['verification']['evidence']
+        if 'saved' in steps and check['digest'] != steps['saved']['evidence']['digest']:
+            check = group.get('feedback', {}).get('verification')
+        if check:
+            detail['verification'] = report(check)
+    if 'saved' in steps:
+        saved = steps['saved']
+        returned = bool(owner and any(
+            e['kind'] == 'dialogue.returned' and e['id'] > saved['id']
+            and e['evidence'].get('owner') == owner and e['evidence'].get('receipt') == saved['id']
+            and e['evidence'].get('outcome') == 'completed'
+            for e in history))
+        detail.update(files=[f['name'] for f in saved['evidence']['manifest']],
+                      changes=versions.changes(group, saved['evidence']['manifest']),
+                      receipt=saved['id'], returned=returned, edition=saved['evidence'].get('edition', 1))
+        return ('saved' if owner and not returned else None), detail
+    if 'stop' in steps:
+        detail['stop'] = steps['stop']['evidence'].get('reason', '')[:320]
+        if steps['stop']['evidence'].get('manual'):
+            detail['manual'] = True
+    if {'reject', 'stop', 'partial'} & steps.keys():
+        return 'blocked', detail
+    if detail.get('handoffs') and detail['handoffs'][-1]['stage'] == 'frozen':
+        return 'handoff', detail
+    if 'candidate' not in steps:
+        return None, detail
+    stages = {k: e['evidence'] for k, e in steps.items()}
+    states = versions.checks(stages).values()
+    return next(s for s in ('reviewed', 'checking', 'blocked') if s in states), detail
+
+
+def attempts(rows, details, history, prior):
+    """Keep a stopped attempt reachable from its verified delivery without counting it twice."""
+    failed, by_id = {}, {r['id']:r for r in rows}
+    for row in rows:
+        key = row['id']
+        d = details[key]
+        if not d.get('owner') or not d.get('parent'):
+            continue
+        start = next(e['evidence'] for e in reversed(history[key]) if e['kind'] == 'creation.start')
+        scope = (d['owner'], d['parent']['event'], start['goal_sha256'])
+        if row['status'] == 'blocked' and d.get('stop') and start.get('turn'):
+            failed[(scope, start['turn'])] = row
+    for row in rows:
+        d = details[row['id']]
+        draft = by_id.get(d.get('draft_task'))
+        if d.get('returned') and draft and draft['status'] == 'blocked':
+            original = details[draft['id']]
+            if original.get('stop') and original.get('owner') == d['owner']:
+                draft['history_of'] = row['id']
+        if not (d.get('returned') and d.get('parent')):
+            continue
+        start = next(e['evidence'] for e in reversed(history[row['id']]) if e['kind'] == 'creation.start')
+        scope = (d['owner'], d['parent']['event'], start['goal_sha256'])
+        turn = prior.get((d['owner'], start.get('turn')))
+        while (old := failed.pop((scope, turn), None)):
+            old['history_of'] = row['id']
+            d.setdefault('attempts', []).append(dict(id=old['id'], updated=old['updated'], jobs=old['jobs'],
+                                                     reason=details[old['id']]['stop']))
+            turn = prior.get((d['owner'], turn))
+
+
+def read(path, pid=None, tid=None):
+    data, runs = snapshot(path, links=True)
+    events = oversight._DisplayEvents(data['events'])
+    projects, trash = [], []
+    for item in data['projects']:
+        (trash if item['status'] == 'trashed' else projects).append(item)
+    response = dict(projects=projects, trash=trash, tasks=[], detail=None, roles=agent_models.ROLES, ledger=str(path),
+                    channels=oversight.CHANNELS, paused=oversight.global_hold(events)['paused'])
+    if not projects:
+        return response
+    project = next((p for p in projects if p['id'] == pid), projects[0])
+    response['project'] = project['id']
+    if project.get('linked'):
+        try:
+            with project_links.source(path, project['root'], project['runtime'], project) as (db, foreign):
+                data, runs = project_links.records(db, foreign)
+            return project_view(data, runs, response, foreign['id'], tid)
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
+            return dict(response, linkError='请核对项目和程序目录，确认记录库可用后刷新。原记录仍在原位置。')
+    return project_view(data, runs, response, project['id'], tid)
+
+
+def project_view(data, runs, response, pid, tid):
+    events = oversight._DisplayEvents(data['events'])
+    response = dict(response, tasks=[], preference=agent_models.selection(events, pid),
+                    repair=retry_policy.preferences(events, pid),
+                    policy=agent_models.selection(events, pid, agent_models.CONTEXT))
+    # Group legacy branch tasks under their real parent. Keep every receipt in order.
+    parents, labels, checks, graphs, goals = {}, {}, {}, {}, {}
+    for flow in data['flows']:
+        if flow['project_id'] != pid:
+            continue
+        root = flow['task_id']
+        if flow.get('goal'):
+            goals[root] = flow['goal']
+        nodes = {}
+        for key, node in flow['nodes'].items():
+            parents[node['task_id']] = root
+            nodes[key] = dict(title=node['title'], depends=node['depends'], model=node['model'],
+                              jobs=node['jobs'], feedback=str(node.get('feedback') or '')[:260])
+            labels.update({rid: node['title'] for rid in node['jobs']})
+        graphs[root] = dict(phase=flow['phase'], nodes=nodes, reason=flow.get('reason', '')[:320])
+    parent = lambda k: parents.get(k, k)
+    by_task, evidence, assigned = defaultdict(list), defaultdict(list), defaultdict(list)
+    prior, owners = {}, set()
+    for event in events:
+        if event['project_id'] == pid:
+            evidence[parent(event['task_id'])].append(event)
+            if event['kind'] in ('task.create','task.amend') and isinstance(event['evidence'], str):
+                goals[event['task_id']] = event['evidence']
+            elif event['kind'] == 'dialogue.accepted' or (
+                    event['kind'] == 'dialogue.opened' and not event['evidence'].get('predecessor')):
+                owners.add(event['evidence']['owner'])
+            elif event['kind'] == 'dialogue.frozen':
+                owners.discard(event['evidence']['owner'])
+            elif event['kind'] == 'dialogue.started':
+                entry = event['evidence']
+                prior[entry['owner'], entry['turn']] = entry.get('prior')
+            elif event['kind'] == 'dialogue.context':
+                response['context'] = dict(event['evidence'], at=event['recorded_at'], task=event['task_id'])
+            elif event['kind'] == 'creation.start':
+                group = event['evidence']
+                names = group.get('brief', {}).get('names', [])
+                target = '、'.join(names)
+                labels[contract.role_id(group['uid'], 'audit')] = '独立诊断评审'
+                for role, title in contract.ROLES.items():
+                    if target and role != 'plan':
+                        action = {'build':'返工修改' if group.get('feedback') else
+                                  '开发' if group.get('run_tests') else
+                                  '修改' if group.get('parent') else '制作',
+                                  'test':'复测' if group.get('feedback') else '测试', 'review':'独立验收'}
+                        title = action[role] + ' ' + target
+                    labels[contract.role_id(group['uid'], role)] = title
+            elif event['kind'] in ('creation.test', 'creation.review', 'creation.audit'):
+                body = event['evidence']
+                checks[body['job']] = body['verdict']
+    if len(owners) == 1:
+        response['owner'] = next(iter(owners))
+    for item in data['tasks']:
+        if item['project_id'] == pid:
+            assigned[parent(item['id'])].extend(item['assignments'])
+    for job in runs:
+        if job['project_id'] == pid:
+            by_task[parent(job['task_id'])].append(job)
+    approvals = {parent(e['task_id']) for e in oversight.requests(events)
+                 if e['project_id'] == pid and not e['reply']}
+    waiting = {parent(q['task_id']) for q in data['queue'] if q['project_id'] == pid and q['state'] == 'waiting'}
+    details = {}
+    for t in data['tasks']:
+        key = t['id']
+        if t['project_id'] != pid or parent(key) != key:
+            continue
+        history, rows = evidence[key], by_task[key]
+        active = [j for j in rows if j['status'] in oversight.ACTIVE]
+        progress, details[key] = file_work(history)
+        status = t['status']
+        if any(j['status'] == 'unknown' for j in active):
+            status = 'unknown'
+        elif key in approvals:
+            status = 'approval'
+        elif active:
+            status = 'executing'
+        elif key in waiting:
+            status = 'queued'
+        elif progress == 'saved':
+            status = progress
+        elif status not in ('completed', 'cancelled'):
+            if progress:
+                status = progress
+            elif rows:
+                status = oversight.outcome(rows[-1], events)['stage']
+        updated = max([t['updated_at']] + [j['updated_at'] for j in rows]
+                      + [e['recorded_at'] for e in history])
+        working = '、'.join(labels[j['request_id']].split(' ')[0] for j in active if j['request_id'] in labels)
+        response['tasks'].append(dict(id=key, title=t['title'], headline=headline(t['title'], goals.get(key)),
+            status=status, updated=updated, working=working,
+            edition=details[key].get('edition'), returned=details[key].get('returned'),
+            jobs=len(rows), active=len(active), assignments=len(assigned[key])))
+    attempts(response['tasks'], details, evidence, prior)
+    rank = dict(executing=4, approval=4, unknown=4, handoff=4, running=3, cancelled=-1)
+    response['tasks'].sort(key=lambda row: (-2 if 'history_of' in row else rank.get(row['status'], 2),
+                                             row['updated']), reverse=True)
+    if not response['tasks']:
+        return response
+    selected = next((row for row in response['tasks'] if row['id'] == tid), response['tasks'][0])
+    key = selected['id']
+    last = {e['kind']: e for e in evidence[key]}
+    graph = graphs.get(key)
+    jobs_by_id = {j['request_id']: dict(compact(j, events, labels.get(j['request_id'], '执行回合')),
+                                     verdict=checks.get(j['request_id']))
+                  for j in by_task[key]}
+    if graph:
+        selected_flow = next(f for f in reversed(data['flows']) if f['project_id'] == pid and f['task_id'] == key)
+        for name, node in graph['nodes'].items():
+            brief = (selected_flow.get('branches') or {}).get(name, {})
+            finding = (selected_flow.get('reports') or {}).get(name, {})
+            if isinstance(brief, dict) and isinstance(finding, dict):
+                node.update(objective=str(brief.get('objective') or '')[:520],
+                            finding=str(finding.get('finding') or '')[:520],
+                            check=str(finding.get('check') or '')[:520])
+            node['latest'] = next((jobs_by_id[k] for k in reversed(node.pop('jobs')) if k in jobs_by_id), None)
+    detail = dict(id=key, graph=graph, goal=goals.get(key), jobs=list(jobs_by_id.values()), assignments=[
+        {k: a[k] for k in ('title', 'status', 'model', 'reasoning')} for a in assigned[key]])
+    if 'dialogue.native' in last:
+        detail['native'] = last['dialogue.native']['evidence']['owner']
+    detail.update(details[key])
+    detail['history_of'] = selected.get('history_of')
+    if detail.get('owner'):
+        detail['roles'] = [dict(title=j['title'].split(' ')[0], status=j['verdict'] or j['status'])
+                           for j in detail['jobs']]
+    response['detail'] = detail
+    return response

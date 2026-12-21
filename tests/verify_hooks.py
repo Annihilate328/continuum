@@ -18,10 +18,12 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "continuum" / "script
 sys.path.insert(0, str(SCRIPTS))
 import context_hook
 import handoff
+import usage as metering
 
 SENDER_PROTOCOL = """只执行本机交接协议验证。仅调用 handoff_check，每次调用一个动作。
 先调用 checkpoint，value 为空串。只接受宿主当次 PostToolUse 附加上下文的 --from-hook 交接码。
-首次无信号时调用一次 readback，value 为空串，核对刚保存的检查点。仍无信号就停止。
+首次无信号时先简报已保存，再单独调用一次 readback，value 为空串，核对检查点。
+禁止把两步放进同一段代码或同一批次。仍无信号就停止。
 收到信号后调用 reserve，value 仅传当次交接码。禁止显示或转发交接码。
 仅在 create_once 且 trigger 为 PostToolUse 时依次调用 create_next、receipt、result，value 都为空串。
 禁止主动采样、手动调用 Hook、其他工具和额外操作。任何错误立即停止，不得重试。"""
@@ -87,6 +89,7 @@ class HookCheck:
         self.command, self.at = command, threshold
         self.seq, self.responses = 0, {}
         self.seen, self.codes, self.done, self.timings = {}, {}, {}, []
+        self.meters, self.responses_to_start = {}, {}
         self.usage = set()
         self.hook_counts = {}
         self.routing = {}
@@ -117,8 +120,10 @@ class HookCheck:
             return
         method, params = msg["method"], msg.get("params", {})
         sid = params.get("threadId")
+        active = self.meters.get(sid)
         if "id" in msg:
-            if method != "item/tool/call" or params.get("tool") != "handoff_check" or sid not in self.seen:
+            if (method != "item/tool/call" or params.get("tool") != "handoff_check" or sid not in self.seen
+                    or not active or sid in self.done or params.get("turnId") != active.turn):
                 self.send({"id": msg["id"], "error": {"code": -32601, "message": "outside protocol"}})
                 raise ValueError("unexpected request, no approval granted")
             answer = self.act(sid, **params["arguments"])
@@ -126,17 +131,28 @@ class HookCheck:
             if params.get("supportedResultFormat") == "contentItems":
                 result = dict(success=True, contentItems=[dict(type="inputText", text=json.dumps(answer))])
             self.send(dict(id=msg["id"], result=result))
-        elif method == "thread/tokenUsage/updated" and sid == self.source and sid in self.seen:
+        elif method == "turn/started" and sid in self.seen:
+            require(not active, "duplicate turn start")
+            active = self.meters[sid] = metering.TurnMeter(sid)
+            active.feed(method, params)
+            if sid in self.responses_to_start:
+                active.bind(self.responses_to_start.pop(sid))
+        elif (method == "thread/tokenUsage/updated" and sid == self.source and active
+              and params.get("turnId") == active.turn and sid not in self.codes and sid not in self.done):
             # Independent host telemetry for this test only. It never authorizes a reservation.
             usage = params["tokenUsage"]
             used, window = usage["last"]["totalTokens"], usage.get("modelContextWindow")
             if type(used) is int and type(window) is int and 0 <= used <= window and window > 0:
                 self.usage.add((used, window))
         elif method == "hook/completed" and sid in self.seen:
+            require(active and sid not in self.done and params.get("turnId") in (None, active.turn),
+                    "wrong hook turn")
             self.observe(sid, params["run"])
         elif method == "model/rerouted" and sid in self.seen:
             self.routing.setdefault(sid, []).append((params.get("fromModel"), params.get("toModel")))
         elif method == "turn/completed" and sid in self.seen:
+            require(active and sid not in self.done and params["turn"]["id"] == active.turn
+                    and params["turn"].get("error") is None, "missing or mismatched turn")
             self.done[sid] = params["turn"]["status"]
             log("turn", thread=sid, status=self.done[sid], hooks=self.hook_counts.get(sid, 0),
                 signals=int(sid in self.codes), audit=handoff.health(self.root, sid))
@@ -162,6 +178,8 @@ class HookCheck:
     def new_thread(self, recipient):
         info = self.rpc("project/read", projectId=self.project)["project"]
         require(info["roots"] == [{"path": str(self.root)}], "project root mismatch")
+        if recipient:
+            handoff.verify_pending(self.root, self.source, self.reservation)
         th = self.rpc("thread/start", cwd=str(self.root), projectId=self.project,
                       sandbox="read-only", approvalPolicy="on-request",
                       dynamicTools=[tool_spec(recipient)])["thread"]
@@ -177,7 +195,12 @@ class HookCheck:
         return sid
 
     def turn(self, sid, task):
-        self.rpc("turn/start", threadId=sid, input=[dict(type="text", text=task)])
+        require(sid not in self.meters and sid not in self.done, "one turn per thread")
+        reply = self.rpc("turn/start", threadId=sid, input=[dict(type="text", text=task)])["turn"]
+        if sid in self.meters:
+            self.meters[sid].bind(reply)
+        else:
+            self.responses_to_start[sid] = dict(id=reply["id"], startedAt=reply.get("startedAt"))
         while sid not in self.done:
             self.step()
         require(self.done[sid] == "completed", "turn did not finish")
@@ -234,7 +257,9 @@ class HookCheck:
                     and hmac.compare_digest(self.codes[sid], hashlib.sha256(value.encode()).digest()),
                     "no matching event")
             digest = self.verify_record()
-            result = handoff.reserve(self.root, sid, self.relative, 1, {"threshold": self.at}, value)
+            meter = self.meters[sid]
+            result = handoff.reserve(self.root, sid, self.relative, 1, {"threshold": self.at}, value,
+                                     hook_turn=meter.turn, started_at=meter.started_at)
             require(result["action"] == "create_once" and result["trigger"] == "PostToolUse"
                     and result["remaining"] == 0 and result["sha256"] == digest, "reservation refused")
             self.reservation = result
@@ -250,6 +275,7 @@ class HookCheck:
             result = handoff.update(self.root, sid, ticket, "bind", self.target)
             require(result["action"] == "bound" and result["target"] == self.target, "binding failed")
             log("bound", target=self.target)
+            handoff.verify_pending(self.root, self.source, self.reservation, self.target)
             self.turn(self.target, RECEIVER_PROTOCOL + "\n" + json.dumps({"ticket": ticket}))
             return {"target": self.target, "status": self.done[self.target]}
         if action == "accept":

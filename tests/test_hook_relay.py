@@ -42,12 +42,13 @@ class EventRelayTests(unittest.TestCase):
                           tool_response="NEVER_PRINT")
         self.write_sample(8000)
 
-    def write_sample(self, used):
-        info = {"last_token_usage": {"total_tokens": used}, "model_context_window": 10000,
+    def write_sample(self, used, turn="one", window=10000):
+        info = {"last_token_usage": {"total_tokens": used}, "model_context_window": window,
                 "total_token_usage": {"total_tokens": 12345678}}
         entry = dict(type="event_msg", timestamp=datetime.now(timezone.utc).isoformat(),
                      payload=dict(type="token_count", info=info))
-        self.transcript.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id=turn))
+        self.transcript.write_text(json.dumps(start) + "\n" + json.dumps(entry) + "\n", encoding="utf-8")
 
     def invoke(self, *args, evt=None, sid=A, cwd=None, command=None, fail=False):
         args = command or [sys.executable, "-B", *args]
@@ -112,12 +113,28 @@ class EventRelayTests(unittest.TestCase):
     def test_new_turn_replaces_unspent_signal_and_invalid_reading_removes_it(self):
         first = self.code(self.hook())
         self.assertIsNone(self.hook())
+        self.assertIsNone(self.hook("--audit", turn_id="two"))
+        self.assertEqual(self.invoke(RELAY, "health")["stage"], "turn")
+        self.assertEqual(self.reserve(first, fail=True)["action"], "blocked")
+        self.write_sample(8100, turn="two")
         second = self.code(self.hook(turn_id="two"))
         self.assertNotEqual(first, second)
         self.assertEqual(self.reserve(first, fail=True)["action"], "blocked")
-        self.write_sample(10001)
+        self.write_sample(10001, turn="two")
         self.assertIsNone(self.hook(turn_id="two"))
         self.assertEqual(self.reserve(second, fail=True)["action"], "blocked")
+
+    def test_tool_batch_before_count_revokes_old_signal_without_resampling(self):
+        code = self.code(self.hook("--audit"))
+        with self.transcript.open("ab") as stream:
+            for payload in (dict(type="task_complete"), dict(type="task_started", turn_id="two")):
+                stream.write(json.dumps(dict(type="event_msg", payload=payload)).encode() + b"\n")
+        for _ in range(2):
+            self.assertIsNone(self.hook("--audit", turn_id="two"))
+            self.assertEqual(self.invoke(RELAY, "health")["stage"], "awaiting_count")
+        self.assertEqual(self.reserve(code, fail=True)["action"], "blocked")
+        self.write_sample(8200, turn="two")
+        self.assertNotEqual(self.code(self.hook("--audit", turn_id="two")), code)
 
     def test_readonly_health_distinguishes_missing_audit_and_failed_stage(self):
         self.assertEqual(self.invoke(RELAY, "health"), {"action": "unverified"})
@@ -134,6 +151,34 @@ class EventRelayTests(unittest.TestCase):
         self.transcript.unlink()
         self.assertIsNone(self.hook("--audit"))
         self.assertEqual(self.invoke(RELAY, "health")["stage"], "path")
+
+    def test_compaction_replaces_an_unspent_code_even_without_an_intervening_hook(self):
+        first = self.code(self.hook())
+
+        def append(used):
+            info = dict(last_token_usage=dict(total_tokens=used), model_context_window=10000)
+            entry = dict(type="event_msg", timestamp=datetime.now(timezone.utc).isoformat(),
+                         payload=dict(type="token_count", info=info))
+            with self.transcript.open("ab") as stream:
+                stream.write(json.dumps(entry).encode()+b"\n")
+
+        with self.transcript.open("ab") as stream:
+            stream.write(b'{"type":"compacted"}\n')
+        append(150)
+        append(8200)
+        second = self.code(self.hook())
+        self.assertNotEqual(first, second)
+        self.assertEqual(self.reserve(first, fail=True)["action"], "blocked")
+        append(8300)
+        self.assertIsNone(self.hook())
+        self.assertEqual(self.reserve(second)["action"], "create_once")
+
+    def test_new_window_replaces_unspent_code_without_changing_turn(self):
+        first = self.code(self.hook())
+        self.write_sample(9000, window=11000)
+        second = self.code(self.hook())
+        self.assertEqual(self.reserve(first, fail=True)["action"], "blocked")
+        self.assertEqual(self.reserve(second)["window"], 11000)
 
     def test_wrong_code_session_project_and_threshold(self):
         code = self.code(self.hook())

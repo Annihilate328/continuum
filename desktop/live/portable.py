@@ -10,14 +10,19 @@ from source_manifest import normalize
 import workspaces as ws
 
 MODULES = """
-adaptive autonomy backup_delta backup_health brand_assets bridge change_summary checkpoint contracts coordination delivery development local_service idea_assistant
-dispatch_queue exchange goal_match goals git_workspace remote_display tracking_state git_inventory git_changes change_scope git_commit git_publish git_targets push_refs push_scope git_recovery push_outcome home_approvals jobs launch local_folder local_release release_scope maintenance
-memory_digest memory_scope meter operator_prompt orchestrator oversight plan_bindings plan_editor portable preset_checks
+adaptive autonomy backup_delta backup_health brand_assets bridge checkpoint contracts coordination delivery development local_service
+creation creation_check creation_contract creation_files creation_html creation_render creation_versions creation_motion project_trash
+agent_models dialogue chat_host dialogue_relay observer project_tests project_links retry_policy
+dispatch_queue goal_match goals git_workspace remote_display tracking_state git_inventory git_changes change_scope git_commit
+git_targets push_refs git_recovery push_outcome home_approvals jobs launch local_folder local_release release_scope maintenance
+memory_digest memory_scope orchestrator oversight portable preset_checks
 project_inventory project_memory quality receipt_export resource_advice resource_pool resources share_monitor share_evidence
-revision_history revisions roadmap schedule_export server store team_load team_pacing team_rules
-git_batch source_manifest startup_status restart_guard template_access template_migration scope_names scope_history scope_proposal build_identity check_matrix release_checks workspace_index version_alignment workspace_package state_channels state_positions state_stream home_view version_delta wait_metrics workspaces
+roadmap schedule_export server store team_load team_pacing team_rules
+git_batch source_manifest startup_status restart_guard template_access template_migration scope_names scope_history scope_proposal
+build_identity check_matrix release_checks workspace_index version_alignment workspace_package version_delta wait_metrics workspaces
 """.split()
-WEB = (server.FILES | server.GOAL_UI | server.PROJECT_UI)
+WEB = server.FILES
+SKILL_MODULES = ('handoff', 'context_meter', 'dispatch', 'feedback', 'usage')
 MANIFEST = 'CONTINUUM-MANIFEST.json'
 
 
@@ -32,6 +37,11 @@ def payloads():
     files = {'desktop/live/'+name:ws.read(ws.source('desktop/live/'+name)
              if name!='start.cmd' else ws.directory(server.HERE)/'start.cmd') for name in required}
     files['desktop/icons.js']=ws.read(ws.directory(server.HERE.parent)/'icons.js')
+    # Include the Skill's handoff helpers and their dependencies only at build time.
+    folder = server.HERE if (ws.ROOT/MANIFEST).is_file() else ws.ROOT / 'skills/continuum/scripts'
+    for module in SKILL_MODULES:
+        name = module + '.py'
+        files['desktop/live/'+name] = ws.read(ws.directory(folder) / name)
     # The runtime ships its guide at the root. Never substitute the repository README.
     guide=ws.read(ws.source('desktop/live/LOCAL.md'),optional=True)
     if guide is None:

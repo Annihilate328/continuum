@@ -104,7 +104,8 @@ class UsageTests(unittest.TestCase):
         meter, turn, _ = measure(self.sid, self.data)
         rows = self.billing["threadUsage"]["groups"]
         rows[0]["totalTokens"] -= 1
-        rows.append(dict(model=uid(), totalTokens=1))
+        rows[0]["outputTokens"] -= 1
+        rows.append(dict(model=uid(), totalTokens=1, inputTokens=0, outputTokens=1))
         _, sample = meter.finish(turn, self.billing)
         self.assertIsNone(sample["route"])
         self.assertTrue(sample["costs"])
@@ -112,6 +113,75 @@ class UsageTests(unittest.TestCase):
             meter.finish(dict(turn, id=uid()))
         with self.assertRaises(ValueError):
             meter.feed("turn/started", dict(threadId=self.sid, turn=dict(id=uid())))
+
+    def test_turn_start_is_optional_but_cannot_change(self):
+        meter, turn, _ = measure(self.sid, self.data)
+        for start in (None, 100, 100, None):
+            meter.feed("turn/started", dict(threadId=self.sid, turn=dict(turn, startedAt=start)))
+        self.assertEqual(meter.started_at, 100)
+        for start in (True, 101, -1, "100"):
+            with self.assertRaises(ValueError):
+                meter.feed("turn/started", dict(threadId=self.sid, turn=dict(turn, startedAt=start)))
+
+    def test_repeated_baseline_never_counts_zero_or_bills_the_gap_to_the_next_turn(self):
+        meter, turn, _ = measure(self.sid, self.data)
+        saved, first = meter.finish(turn, self.billing)
+        totals = {}
+        usage.accumulate(totals, first)
+        for scale in (1, 1, None, 1, 6, 7):
+            if scale is None:
+                meter = usage.TurnMeter(self.sid, saved)
+                turn = dict(id=uid(), status="interrupted")
+                meter.feed("turn/started", dict(threadId=self.sid, turn=turn))
+                saved, sample = meter.finish(turn)
+                usage.accumulate(totals, sample)
+                continue
+            total = {key: value * scale for key, value in self.data.items()}
+            meter, turn, _ = measure(self.sid, total, saved)
+            saved, sample = meter.finish(turn, bill(self.sid, total, self.model, self.effort))
+            usage.accumulate(totals, sample)
+            if scale < 7:
+                self.assertIsNone(sample["tokens"])
+                self.assertIsNone(sample["route"])
+                self.assertFalse(sample["costs"])
+                self.assertNotIn("baseline", saved)
+            else:
+                self.assertEqual(sample["tokens"], self.data)
+                self.assertEqual(sample["route"], first["route"])
+        self.assertEqual(totals["turns"], 7)
+        self.assertEqual(totals["coverage"]["totalTokens"], 2)
+        self.assertEqual(totals["tokens"]["totalTokens"], self.data["totalTokens"] * 2)
+
+    def test_group_totals_cannot_mask_invalid_components(self):
+        meter, turn, _ = measure(self.sid, self.data)
+        rows = self.billing["threadUsage"]["groups"]
+        original = rows[0]
+        for override in (dict(cachedInputTokens=True), dict(cachedInputTokens=self.data["inputTokens"] + 1),
+                         dict(inputTokens=1, outputTokens=None), dict(outputTokens=-1)):
+            rows[:] = [dict(original, **override)]
+            _, sample = meter.finish(turn, self.billing)
+            self.assertEqual(sample["tokens"], self.data)
+            self.assertIsNone(sample["route"])
+            self.assertFalse(sample["costs"])
+        rows[:] = [dict(original, totalTokens=self.data["totalTokens"] - 1),
+                   dict(model=uid(), totalTokens=1)]
+        self.assertFalse(meter.finish(turn, self.billing)[1]["costs"])
+
+    def test_reclassified_group_is_not_a_unique_model_delta(self):
+        meter, turn, _ = measure(self.sid, self.data)
+        saved, first = meter.finish(turn, self.billing)
+        total = {key: value * 2 for key, value in self.data.items()}
+        meter, turn, _ = measure(self.sid, total, saved)
+        other = uid()
+        rows = self.billing["threadUsage"]["groups"]
+        rows.append(dict(rows[0], model=other))
+        self.assertEqual(meter.finish(turn, self.billing)[1]["route"]["model"], other)
+        for i, change in enumerate((-1, 1)):
+            rows[i]["inputTokens"] += change
+            rows[i]["outputTokens"] -= change
+        _, sample = meter.finish(turn, self.billing)
+        self.assertIsNone(sample["route"])
+        self.assertEqual(sample["tokens"], first["tokens"])
 
     def test_no_baseline_never_attributes_history(self):
         meter = usage.TurnMeter(self.sid)

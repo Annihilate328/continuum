@@ -164,6 +164,8 @@ def _resolve(dbpath, data, number):
     row = next((e for e in data['events'] if e['id']==number and e['kind']=='quality.version'
                 and e['source']==SOURCE), None)
     require(row, '版本未登记。', 'not_found')
+    require(any(p['id'] == row['project_id'] and p['status'] != 'trashed' for p in data['projects']),
+            '请先从回收站恢复项目。')
     value = row['evidence']
     receipt = _receipt(data,value['receipt'])
     require(value['type']=='quality.version.v1' and (receipt['project_id'], receipt['task'], receipt['workflow'])

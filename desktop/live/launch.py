@@ -56,7 +56,7 @@ def probe():
 
 def start_background():
     """A child of this explicit launch only. No login, autostart or installation."""
-    print('正在打开本机控制台，请稍候…',flush=True)
+    print('正在启动本机查看服务，请稍候…',flush=True)
     process=subprocess.Popen([sys.executable,'-E','-s','-B','-X','utf8',str(Path(__file__).resolve()),'--no-browser'],
         cwd=ws.ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
@@ -72,7 +72,7 @@ def start_background():
 
 
 def check():
-    files=server.FILES | server.PROJECT_UI | server.GOAL_UI
+    files=server.FILES
     missing=[f for f,_ in files.values() if not (server.HERE/f).is_file()]
     if missing:
         raise ValueError('控制台缺少本地资源。请从原始交付包恢复到单独目录。')
@@ -156,14 +156,15 @@ def main():
             'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
     if args.check:
         check()
-        for _,label,_,text in maintenance.tools():
-            print(label+' · '+text)
-        print('以上检查没有运行 Git、Node.js 或 Codex。首次使用可先添加已有文件夹。')
+        for key,label,_,text in maintenance.tools():
+            if key in ('git', 'codex'):
+                print(label+' · '+text)
+        print('本次检查未执行 Git 或 Codex。请在原对话提出任务，查看页只用于核对进度与调控。')
         print(dict(same='当前工作区已在运行 · '+ADDRESS,free='本机服务可启动。',**reason)[state])
         return 2 if state in reason else 0
     if args.backup or args.restore_missing:
         if state!='free':
-            raise ValueError('离线备份或恢复前请关闭本机服务。运行中可在控制台创建备份。')
+            raise ValueError('离线备份或恢复前请先停止查看服务。')
         if args.backup:
             result=maintenance.backup(str(uuid.uuid4()))
             print(result['id'],result['sha256'])
@@ -188,7 +189,7 @@ def main():
         if not opened and not args.no_browser:
             browse(ADDRESS)
         return
-    print('关闭浏览器不会停止服务。空闲时可从「本机维护」停止，或在此按 Ctrl+C。',flush=True)
+    print('关闭浏览器不会停止服务。空闲时可用「停止查看服务」，或在此按 Ctrl+C。',flush=True)
     server.run_local(on_ready=None if args.no_browser else browse)
 
 

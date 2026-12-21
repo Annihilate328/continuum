@@ -17,6 +17,7 @@ import goals
 import contracts
 import development
 import dispatch_queue
+from dispatch_queue import END, data_in, members, owner, workflows as read
 import jobs
 import oversight
 import store
@@ -26,7 +27,6 @@ from contracts import KEYS, PLANNER, WORKER
 from oversight import require
 
 AUTO = {'planning','working','reviewing'}
-END = {'accepted','stopped'}
 SOURCE = 'Continuum · 协作调度'
 PHASE = {'planning':('plan',),'working':KEYS,'reviewing':('review',)}
 
@@ -47,27 +47,8 @@ def install(db):
     dispatch_queue.install(db)
 
 
-def read(db):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflows'").fetchone():
-        return []
-    return [json.loads(r[0]) for r in db.execute("SELECT document FROM workflows ORDER BY rowid")]
-
-
-def data_in(db):
-    return dict(store.read(db),flows=read(db),queue=dispatch_queue.read(db))
-
-
 def current(db,uid):
     return json.loads(store._require(db,'workflows',id=uid)['document'])
-
-
-def members(f):
-    return {f['task_id'],*(n['task_id'] for n in f['nodes'].values())}
-
-
-def owner(data,pid,tid):
-    return next((f for f in reversed(data.get('flows',[])) if f['project_id']==pid
-                 and tid in members(f) and f['phase'] not in END),None)
 
 
 def guard(db,cmd):
@@ -75,6 +56,8 @@ def guard(db,cmd):
     if cmd.get('kind')=='job.review':
         evidence=cmd.get('evidence')
         require(isinstance(evidence,dict),'验收内容无效','invalid')
+        require(not str(evidence.get('job','')).startswith('create-'),
+                '请在原任务的文件预览中验收本次创作。')
         require(not any(evidence.get('job') in n['jobs'] for f in read(db) for n in f['nodes'].values()),
                 '协作回合使用组内裁决，不能单独覆盖结论')
     if (cmd.get('kind')=='job.review' or cmd.get('action')=='task.transition'
@@ -161,7 +144,7 @@ def start(db,server,cmd,uid,source):
     reason=preflight(server,data,runs,pid,tid,planner,scope=g,enqueue=True)
     require(not reason,reason)
     f=dict(id=uid,project_id=pid,task_id=tid,revision=0,goal=goal,files=files,
-           confirm_plan=cmd['confirm_plan'],phase='planning',reason='',nodes={},reports={},
+           confirm_plan=cmd['confirm_plan'],plan_names=contracts.PLAN_NAMES,phase='planning',reason='',nodes={},reports={},
            created_at=jobs._now(),branches={},review=None,paused=False)
     node(f,'plan',tid,'主控规划',[])
     if cmd.get('mode')==development.MODE:

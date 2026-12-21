@@ -38,9 +38,9 @@ def fresh(stamp):
     return -30 <= (datetime.now(timezone.utc) - timestamp(stamp)).total_seconds() <= 600
 
 
-def check(sid, threshold, transcript=None, *, audit=False):
+def check(sid, threshold, transcript=None, *, audit=False, turn=None):
     try:
-        data = sample(sid) if transcript is None else sample(sid, transcript)
+        data = sample(sid, transcript, turn=turn)
         if not fresh(data["observed_at"]) or not 0 <= data["used"] <= data["window"]:
             raise ValueError("stale sample")
     except (ValueError, TypeError, OSError, OverflowError) as exc:
@@ -168,6 +168,39 @@ def turn_digest(root, sid, turn):
     return hook_digest(root, sid, "turn:" + turn)
 
 
+def after_compaction(data, observed):
+    since = data.get("since_compaction")
+    return since is None or timestamp(observed) >= timestamp(since)
+
+
+def _monitor_digest(root, sid, turn, threshold, used, window, observed):
+    # A diagnostic match never creates a signal or a credential for reserve().
+    key = json.dumps(["monitor", turn, threshold, used, window, observed], separators=(",", ":"))
+    return hook_digest(root, sid, key)
+
+
+def confirm_monitor(root, sid, threshold, turn, started_at, events, samples):
+    """Compare only pushes already received for this turn with the last audited low reading."""
+    if (not isinstance(turn, str) or not turn.strip() or type(events) is not int or events < 1
+            or type(threshold) is not int or not 1 <= threshold <= 100):
+        return False
+    try:
+        with closing(ledger(root, readonly=True)) as db:
+            row = db.execute("""SELECT detail FROM hook_health
+                              WHERE source=? AND events=? AND status='monitor'""", (sid, events)).fetchone()
+        if not row or not isinstance(row[0], str):
+            return False
+        digest, stamp = row[0].split(" ", 1)
+        if not fresh(stamp) or (started_at is not None and (
+                type(started_at) is not int or timestamp(stamp).timestamp() < started_at)):
+            return False
+        return any(type(used) is int and type(window) is int and 0 <= used * 100 < threshold * window
+                   and hmac.compare_digest(digest, _monitor_digest(root, sid, turn, threshold, used, window, stamp))
+                   for used, window in samples)
+    except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error):
+        return False
+
+
 def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
     """Issue a short-lived correlation code. No tool arguments or chat text are stored."""
     action = data["action"]
@@ -192,10 +225,11 @@ def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
             if "turn_hash" not in {r[1] for r in db.execute("PRAGMA table_info(hook_signal)")}:
                 db.execute("ALTER TABLE hook_signal ADD COLUMN turn_hash TEXT")
             scope = turn_digest(root, sid, turn) if turn is not None else None
-            previous = db.execute("SELECT threshold, observed, ticket, turn_hash FROM hook_signal WHERE source=?",
-                                  (sid,)).fetchone()
+            previous = db.execute("""SELECT threshold, observed, ticket, turn_hash, window
+                                     FROM hook_signal WHERE source=?""", (sid,)).fetchone()
             if previous and (previous[2] or
-                             (previous[0] == threshold and previous[3] == scope and fresh(previous[1]))):
+                             (previous[0] == threshold and previous[3] == scope and fresh(previous[1])
+                              and previous[4] == data["window"] and after_compaction(data, previous[1]))):
                 action = "suppressed"
             else:
                 code = uuid.uuid4().hex
@@ -204,6 +238,10 @@ def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
                             data["used"], data["window"], data["observed_at"], now, scope))
                 action = "issued"
         if audit:
+            detail = data.get("detail")
+            if action == "monitor" and turn:
+                stamp = data["observed_at"]
+                detail = _monitor_digest(root, sid, turn, threshold, data["used"], data["window"], stamp) + " " + stamp
             db.execute("""CREATE TABLE IF NOT EXISTS hook_health (
                 source TEXT PRIMARY KEY, events INTEGER NOT NULL, status TEXT NOT NULL,
                 updated INTEGER NOT NULL, detail TEXT)""")
@@ -211,7 +249,7 @@ def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
                 db.execute("ALTER TABLE hook_health ADD COLUMN detail TEXT")
             db.execute("""INSERT INTO hook_health VALUES (?,1,?,?,?) ON CONFLICT(source)
                        DO UPDATE SET events=events+1, status=excluded.status, updated=excluded.updated,
-                       detail=excluded.detail""", (sid, action, now, data.get("detail")))
+                       detail=excluded.detail""", (sid, action, now, detail))
         db.commit()
         return code
 
@@ -230,12 +268,13 @@ def health(root, sid):
             or row["status"] not in ("monitor", "unavailable", "issued", "suppressed", "ineligible")):
         return unknown
     result = dict(action=row["status"], events=row["events"], updated=row["updated"])
-    if "detail" in row.keys() and row["detail"] in ("event", "path", "open", "snapshot", "reading"):
+    if "detail" in row.keys() and row["detail"] in (
+            "event", "path", "open", "snapshot", "reading", "turn", "awaiting_count", "compaction", "replay"):
         result["stage"] = row["detail"]
     return result
 
 
-def hook_measurement(db, root, sid, threshold, code, turn=None):
+def hook_measurement(db, root, sid, threshold, code, turn=None, started_at=None):
     """Validate the event inside the reservation transaction. Never resample here."""
     if len(code) != 32 or uuid.UUID(hex=code).hex != code:
         raise ValueError("invalid hook code")
@@ -248,6 +287,9 @@ def hook_measurement(db, root, sid, threshold, code, turn=None):
         if not actual or actual[0] != turn_digest(root, sid, turn):
             raise ValueError("different hook turn")
     _, at, used, window, observed, issued = row
+    if started_at is not None and (not turn or type(started_at) is not int
+                                   or timestamp(observed).timestamp() < started_at):
+        raise ValueError("check hook observation against turn start")
     if (at != threshold or type(used) is not int or type(window) is not int or window <= 0
             or used > window or used * 100 < at * window or type(issued) is not int
             or not -30 <= time.time() - issued <= 600 or not fresh(observed)):
@@ -256,7 +298,7 @@ def hook_measurement(db, root, sid, threshold, code, turn=None):
                 observed_at=observed, threshold=at)
 
 
-def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=None):
+def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=None, started_at=None):
     if hook_code is None and measurement["action"] != "handoff":
         return measurement
     name, data = read_checkpoint(root, name)
@@ -284,7 +326,8 @@ def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=No
         if db.execute(f"SELECT 1 FROM relay WHERE {outstanding(db)}").fetchone():
             return {"action": "pending"}
         if hook_code is not None:
-            measurement = hook_measurement(db, root, sid, measurement["threshold"], hook_code, hook_turn)
+            measurement = hook_measurement(db, root, sid, measurement["threshold"], hook_code,
+                                           hook_turn, started_at)
         columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
         if "scope" not in columns:
             db.execute("ALTER TABLE relay ADD COLUMN scope TEXT")
@@ -327,10 +370,9 @@ def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
             db.execute("UPDATE relay SET closed=? WHERE ticket=?", (closed, ticket))
             db.commit()
             return dict(action="closed", ticket=ticket, closed_at=closed)
-        if not accepted and not reading:
-            age = time.time() - row["created"]
-            if not -30 <= age <= ACCEPT_TTL:
-                return {"action": "expired"}
+        expired = not accepted and not -30 <= time.time() - row["created"] <= ACCEPT_TTL
+        if expired and not reading:
+            return {"action": "expired"}
         if command == "bind":
             thread_id(target)
             if sid != src or target == src or (dst and dst != target):
@@ -354,9 +396,24 @@ def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
         elif not reading or sid not in (src, dst):
             raise ValueError("wrong session")
         db.commit()
-        return {"action": "accepted" if accepted else ("bound" if dst else "reserved"),
-                "source": src, "target": dst, "ticket": ticket, "checkpoint": row["checkpoint"],
-                "sha256": row["digest"], "remaining": row["remaining"], "accepted_at": accepted}
+        result = {"action": "accepted" if accepted else ("bound" if dst else "reserved"),
+                  "source": src, "target": dst, "ticket": ticket, "checkpoint": row["checkpoint"],
+                  "sha256": row["digest"], "remaining": row["remaining"], "accepted_at": accepted}
+        if not accepted:
+            result["expired"] = expired
+        return result
+
+
+def verify_pending(root, source, grant, target=None):
+    """Check a reservation immediately before creating a thread or starting its turn."""
+    status = update(root, target if target is not None else source, grant["ticket"], "status")
+    if (status["action"] != ("reserved" if target is None else "bound") or status["expired"]
+            or grant["action"] != "create_once" or status["target"] != target
+            or status["source"] != source or grant["source"] != source
+            or status["remaining"] != grant["remaining"]
+            or status["checkpoint"] != grant["checkpoint"] or status["sha256"] != grant["sha256"]
+            or fingerprint(root, status["checkpoint"]) != (status["checkpoint"], status["sha256"])):
+        raise ValueError("verify pending handoff")
 
 
 def main():

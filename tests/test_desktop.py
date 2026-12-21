@@ -43,7 +43,7 @@ class DesktopTests(unittest.TestCase):
         env = patch.dict(os.environ, CODEX_HOME=str(self.home), CODEX_THREAD_ID=A)
         env.start()
         self.addCleanup(env.stop)
-        self.measurement = desktop.handoff.check(A, 80, str(self.path))
+        self.measurement = desktop.handoff.check(A, 80, str(self.path), turn="turn")
         code = desktop.handoff.record_hook(self.root, A, 80, self.measurement, turn="turn")
         self.relay = desktop.handoff.reserve(self.root, A, "STATE.md", 1, {"threshold": 80}, code)
         self.ticket = self.relay["ticket"]
@@ -53,11 +53,12 @@ class DesktopTests(unittest.TestCase):
                           session_id=A, transcript_path=str(self.path), permission_mode="default",
                           cwd=str(self.root), tool_name=desktop.TOOL, tool_input=self.payload)
 
-    def sample(self, percent):
-        stamp = datetime.now(timezone.utc).isoformat()
-        info = {"last_token_usage": {"total_tokens": percent}, "model_context_window": 100}
-        self.path.write_text(json.dumps(dict(type="event_msg", timestamp=stamp,
-                             payload=dict(type="token_count", info=info)))+"\n", encoding="utf-8")
+    def sample(self, percent, *, stamp=None, window=100, turn="turn"):
+        start = dict(type="event_msg", payload=dict(type="task_started", turn_id=turn))
+        info = {"last_token_usage": {"total_tokens": percent}, "model_context_window": window}
+        event = dict(type="event_msg", timestamp=stamp or datetime.now(timezone.utc).isoformat(),
+                     payload=dict(type="token_count", info=info))
+        self.path.write_text(json.dumps(start)+"\n"+json.dumps(event)+"\n", encoding="utf-8")
 
     def review(self, **changes):
         return desktop.review(dict(self.event, **changes), self.root, PROJECT, 80)
@@ -158,14 +159,13 @@ class DesktopTests(unittest.TestCase):
             self.review()
 
     def test_live_gate_requires_a_new_sample_after_issuance_in_the_same_window(self):
-        record = json.loads(self.path.read_bytes())
-        record["timestamp"] = self.measurement["observed_at"]
-        self.path.write_text(json.dumps(record), "utf-8")
+        self.sample(80, turn="other")
+        with self.assertRaisesRegex(ValueError, "no live sample"):
+            self.review()
+        self.sample(80, stamp=self.measurement["observed_at"])
         with self.assertRaisesRegex(ValueError, "no newer sample"):
             self.review()
-        record["timestamp"] = datetime.now(timezone.utc).isoformat()
-        record["payload"]["info"]["model_context_window"] = 90
-        self.path.write_text(json.dumps(record), "utf-8")
+        self.sample(80, window=90)
         with self.assertRaisesRegex(ValueError, "window changed"):
             self.review()
         self.sample(80)
@@ -183,6 +183,17 @@ class DesktopTests(unittest.TestCase):
         desktop.handoff.update(self.root, A, self.ticket, "bind", B)
         with self.assertRaises(ValueError):
             self.review()
+
+    def test_post_compaction_usage_cannot_approve_an_earlier_request(self):
+        with self.path.open("ab") as stream:
+            stream.write(b'{"type":"compacted"}\n')
+            info = dict(last_token_usage=dict(total_tokens=85), model_context_window=100)
+            new = dict(type="event_msg", timestamp=datetime.now(timezone.utc).isoformat(),
+                       payload=dict(type="token_count", info=info))
+            stream.write(json.dumps(new).encode()+b"\n")
+        with self.assertRaisesRegex(ValueError, "context changed"):
+            self.review()
+        self.assertEqual(desktop.receipt(self.root, PROJECT, self.ticket)["decision"], "unverified")
 
     def test_concurrent_replays_pass_once(self):
         def call(_):
@@ -220,6 +231,8 @@ class DesktopTests(unittest.TestCase):
             desktop.request(self.root, PROJECT, A, 80, self.ticket)
 
     def test_stale_and_untrusted_diagnostics_do_not_create_approval_evidence(self):
+        # The reading belongs to this request, but the reserved ticket does not.
+        self.sample(80, turn="other")
         event = dict(self.event, turn_id="other")
         self.assertIsNone(self.invoke("review", "--audit", data=json.dumps(event).encode()))
         result = self.invoke("receipt", "--ticket", self.ticket)
@@ -313,10 +326,7 @@ class DesktopTests(unittest.TestCase):
             out.write(b'{"type":"compacted"}\n')
         with self.assertRaises(ValueError):
             self.review()
-        self.sample(80)
-        sample = json.loads(self.path.read_bytes())
-        sample["timestamp"] = "2000-01-01T00:00:00+00:00"
-        self.path.write_bytes(json.dumps(sample).encode())
+        self.sample(80, stamp="2000-01-01T00:00:00+00:00")
         with self.assertRaises(ValueError):
             self.review()
         self.sample(80)

@@ -293,20 +293,31 @@ def snapshot(path):
         return read(db)
 
 
-def read(db):
+def read(db, *, include_results=True, project_id=None, task_id=None):
     if not _has_jobs(db):
         return []
+    fields = PUBLIC_FIELDS if include_results else PUBLIC_FIELDS.replace(
+        'result,', """CASE WHEN result IS NULL OR result IN ('null','""','') THEN NULL ELSE 'true' END AS result,""")
+    args = (project_id,) if project_id is not None else ()
+    scope = ' WHERE project_id=?' if args else ''
+    if task_id is not None:
+        if not project_id:
+            raise ValueError('A task belongs to a specific project')
+        args += (task_id,)
+        scope += ' AND task_id=?'
+    children = f' WHERE request_id IN (SELECT request_id FROM jobs{scope})' if args else ''
     entries = {row['request_id']:dict(_public(row),receipts={})
-               for row in db.execute(f"SELECT {PUBLIC_FIELDS} FROM jobs ORDER BY rowid")}
+               for row in db.execute(f"SELECT {fields} FROM jobs{scope} ORDER BY rowid", args)}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_receipts'").fetchone():
-        for row in db.execute("SELECT * FROM job_receipts ORDER BY rowid"):
+        for row in db.execute("SELECT * FROM job_receipts" + children + " ORDER BY rowid", args):
             entries[row['request_id']]['receipts'][row['kind']] = dict(
                 at=row['observed_at'], **json.loads(row['detail']))
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_delivery'").fetchone():
-        for row in db.execute("SELECT * FROM job_delivery WHERE sending_at IS NOT NULL"):
+        for row in db.execute("SELECT * FROM job_delivery" + children +
+                              (" AND" if args else " WHERE") + " sending_at IS NOT NULL", args):
             entries[row['request_id']]['receipts']['sending'] = {'at':row['sending_at']}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_context'").fetchone():
-        for row in db.execute("SELECT * FROM job_context"):
+        for row in db.execute("SELECT * FROM job_context" + children, args):
             entries[row['request_id']]['context'] = dict(at=row['observed_at'],last=row['last_tokens'],
                                                          window=row['window'])
     return list(entries.values())

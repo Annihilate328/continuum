@@ -21,6 +21,7 @@ def require(test, message, code='blocked'):
 class _DisplayEvents(tuple):
     """An immutable sequence and two lookups owned by a single read. Never shared with writers."""
     def __init__(self, events):
+        self.settings = getattr(events, 'settings', {})
         self.by_kind = {}
         self.by_scope = {}
         for e in self:
@@ -55,6 +56,9 @@ def model_hold(events, pid, tid, model):
 
 def global_hold(events):
     event = last(events,'control.global')
+    revision, paused = getattr(events, 'settings', {}).get('control.global', (0, 0))
+    if revision and (not event or revision > event['id']):
+        return dict(paused=bool(paused), revision=revision)
     return dict(paused=bool(event and event['evidence']['paused']),revision=event['id'] if event else 0)
 
 
@@ -166,7 +170,7 @@ def record(path, cmd, *, source='本机人工登记'):
         store._text(value,'reason')
 
     def validate(db):
-        events=[store._event(row) for row in db.execute('SELECT * FROM events ORDER BY id')]
+        events=store.read_events(db)
         if kind=='control.global':
             prior=global_hold(events)['revision']
         elif kind=='control.model':
@@ -264,7 +268,9 @@ def budget(usage, runs, cfg):
                 missing=[r for r in usage['rows'] if r.get('used') is None]
                 if all(any(j['status']!='unknown' and r.get('request_id')==j['request_id'] for j in active)
                        for r in missing) and len(known)>=len(cfg['threads']):
-                    check=sum(known)
+                    retained = usage.get('retained_used', 0)
+                    if type(retained) is int and retained >= 0:
+                        check=sum(known) + retained
         except (ValueError,TypeError,KeyError):
             pass
     if unlimited:

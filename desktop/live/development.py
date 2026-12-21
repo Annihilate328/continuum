@@ -486,7 +486,8 @@ def assignment(f,k):
             '一个内聚的小改动只设一人；独立成果可并行；下游需要上游的实际产物才设依赖，'
             '依赖可分层、分叉和汇合。不因同属项目、计划顺序或共享只读输入添加假依赖。'
             'summary 简短解释复杂度、人数与前提。rows 为 1 到 maxWorkers 人，按顺序以小写 a 起连续编号 key，'
-            '每人给短标题 title、职责 objective、可核对的验收标准 criterion。每行 files 为 files 清单中本人'
+            '每人的 title 用简短的动词加对象说明这次做什么，用用户能懂的中文，不写角色、编号、文件名或术语堆叠。'
+            '保留用户指定的名称。objective 先写要交付的结果，再说明具体职责。给出可核对的验收标准 criterion。每行 files 为 files 清单中本人'
             '负责的 1 到 4 个完整相对路径。全体恰好分完全部目标，每个文件只出现一次。未存在的文件需要新建。'
             'depends 只填需要其真实产物的前置执行者小写 key 数组，无前提填空数组。不能成环或自指。'
             '不分配规划和验收角色，不指定模型。能按现有授权完成则 ready 和 within_scope，'
@@ -510,7 +511,7 @@ def assignment(f,k):
     elif k=='plan':
         instructions+=('你负责只读规划。根据现有源码和 goal 将实现拆成独立的 A 与 B 两项代码开发工作，'
              '保持 targets 中的文件分配，未存在的目标是要新建的文件。不要自己改文件。'
-             'summary 概括衔接和汇合条件，a,b 分别给 12 字内短标题 title、具体实现 objective 和可独立核对的 criterion。'
+             'summary 概括衔接和汇合条件，a,b 分别给 12 字内短标题 title（用动词和对象说明本次工作，保留用户指定名称）、具体实现 objective 和可独立核对的 criterion。'
              '明确双方数据格式、测试和边界，测试只用提供的真实文件。可以分解则 ready，否则 blocked 并说明缺口。')
         schema=contracts.PLAN
     elif k in adaptive.workers(f):
@@ -559,6 +560,8 @@ def assignment(f,k):
         if k=='review':
             instructions+=('若偏离目标、需要用户权限或关键取舍，用 blocked。'
                            '仅把当前目标文件范围内可直接修复的缺口判为 revise。')
+    if k=='plan':
+        instructions+=contracts.name_guidance(f,writing=True)
     return instructions+'\n'+json.dumps(data,ensure_ascii=False,sort_keys=True),schema
 
 

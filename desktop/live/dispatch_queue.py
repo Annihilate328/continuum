@@ -1,6 +1,38 @@
 """Persistent ordering of workflow requests. Waiting here never starts a Codex thread."""
+import json
 import jobs
-from oversight import require
+import store
+from oversight import ACTIVE, requests, require
+
+
+END = {'accepted','stopped'}
+
+
+def workflows(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflows'").fetchone():
+        return []
+    return [json.loads(r[0]) for r in db.execute("SELECT document FROM workflows ORDER BY rowid")]
+
+
+def data_in(db):
+    return dict(store.read(db),flows=workflows(db),queue=read(db))
+
+
+def busy(db):
+    """Shared idle boundary for backup and shutdown. Never fetch job bodies."""
+    if jobs._has_jobs(db) and any(r[0] in ACTIVE for r in db.execute('SELECT status FROM jobs')):
+        return True
+    return (bool(read(db, waiting=True)) or any(f['phase'] not in END for f in workflows(db))
+            or any(not r['reply'] for r in requests(store.read_events(db))))
+
+
+def members(f):
+    return {f['task_id'],*(n['task_id'] for n in f['nodes'].values())}
+
+
+def owner(data,pid,tid):
+    return next((f for f in reversed(data.get('flows',[])) if f['project_id']==pid
+                 and tid in members(f) and f['phase'] not in END),None)
 
 
 def install(db):
@@ -38,9 +70,9 @@ def enqueue(db,flow,key):
         return
     at=jobs._now()
     seq=db.execute("""INSERT INTO dispatch_queue
-        (workflow,request_id,project_id,task_id,node,model,state,reason,queued_at,updated_at)
-        VALUES (?,?,?,?,?,?,'waiting','',?,?)""",
-        (flow['id'],rid,flow['project_id'],n['task_id'],key,n['model'],at,at)).lastrowid
+        (seq,workflow,request_id,project_id,task_id,node,model,state,reason,queued_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,'waiting','',?,?)""",
+        (store.next_record_id(db,'dispatch_queue'),flow['id'],rid,flow['project_id'],n['task_id'],key,n['model'],at,at)).lastrowid
     log(db,seq,at,'waiting','')
 
 

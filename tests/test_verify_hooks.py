@@ -54,13 +54,19 @@ class VerificationTests(unittest.TestCase):
     def initial(self):
         self.host.source = A
         self.host.seen[A] = set()
+        self.started(A)
         self.host.act(A, "checkpoint", "")
+
+    def started(self, sid):
+        message = dict(method="turn/started", params=dict(threadId=sid, turn=dict(id=uuid.uuid4().hex)))
+        self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(message) + "\n"))
+        self.host.step()
 
     def signal(self):
         return verifier.handoff.record_hook(self.root, A, 3, {
             "action": "handoff", "used": 300, "window": 10000,
             "observed_at": datetime.now(timezone.utc).isoformat(),
-        })
+        }, turn=self.host.meters[A].turn)
 
     def event(self, code, kind="context"):
         return dict(eventName="postToolUse", status="completed", durationMs=10,
@@ -79,7 +85,8 @@ class VerificationTests(unittest.TestCase):
     def test_passive_usage_event_is_diagnostic_only(self):
         self.initial()
         usage = dict(last=dict(totalTokens=432), total=dict(totalTokens=98765), modelContextWindow=1000)
-        msg = dict(method="thread/tokenUsage/updated", params=dict(threadId=A, tokenUsage=usage))
+        msg = dict(method="thread/tokenUsage/updated",
+                   params=dict(threadId=A, turnId=self.host.meters[A].turn, tokenUsage=usage))
         self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(msg) + "\n"))
         self.host.step()
         self.assertEqual(self.host.usage, {(432, 1000)})
@@ -95,6 +102,26 @@ class VerificationTests(unittest.TestCase):
         self.host.step()
         self.assertEqual(self.host.routing, {A: [(source, target)]})
         self.assertFalse(self.host.codes)
+
+    def test_wrong_turn_cannot_match_or_reserve(self):
+        self.initial()
+        wrong = uuid.uuid4().hex
+        code = verifier.handoff.record_hook(self.root, A, 3, dict(action="handoff", used=300, window=10000,
+                    observed_at=datetime.now(timezone.utc).isoformat()), turn=wrong)
+        data = dict(last=dict(totalTokens=300), modelContextWindow=10000)
+        events = [dict(method="thread/tokenUsage/updated", params=dict(threadId=A, turnId=wrong, tokenUsage=data)),
+                  dict(method="hook/completed", params=dict(threadId=A, turnId=wrong, run=self.event(code)))]
+        self.host.cli = SimpleNamespace(stdout=io.StringIO("".join(json.dumps(e) + "\n" for e in events)))
+        self.host.step()
+        self.assertFalse(self.host.usage)
+        with self.assertRaisesRegex(ValueError, "wrong hook turn"):
+            self.host.step()
+        self.assertFalse(self.host.codes)
+        self.host.observe(A, self.event(code))
+        with self.assertRaisesRegex(ValueError, "different hook turn"):
+            self.host.act(A, "reserve", code)
+        self.assertFalse(self.host.reservation)
+        self.assertNotIn(code, self.log.getvalue())
 
     def test_unresolved_handoff_prevents_a_live_attempt(self):
         self.reserve()
@@ -131,6 +158,7 @@ class VerificationTests(unittest.TestCase):
             self.fail(method)
 
         def turn(sid, protocol):
+            self.started(sid)
             if sid == B:
                 self.assertTrue(protocol.startswith(verifier.RECEIVER_PROTOCOL + "\n"))
                 return self.accept_and_confirm(sid, protocol)

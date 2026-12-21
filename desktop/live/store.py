@@ -182,11 +182,41 @@ def _task(db, row):
     return result
 
 
+class Events(list):
+    """The current console switches can outlive the project that set them."""
+
+
+def console_settings(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='console_settings'").fetchone():
+        return {k: (revision, value) for k, revision, value in db.execute(
+            'SELECT key,revision,value FROM console_settings')}
+    return {}
+
+
+RECORD_KEYS = {'events': 'id', 'dispatch_queue': 'seq', 'publications': 'id'}
+
+
+def next_record_id(db, table):
+    """Existing databases use SQLite rowids. Never reuse an externally linked id after purge."""
+    column = RECORD_KEYS[table]
+    floor = console_settings(db).get(table, (0, 0))[0]
+    if not floor:
+        return None
+    current = db.execute(f'SELECT COALESCE(MAX({column}),0) FROM {table}').fetchone()[0]
+    return max(floor, current) + 1
+
+
+def read_events(db):
+    rows = Events(_event(row) for row in db.execute("SELECT * FROM events ORDER BY id"))
+    rows.settings = console_settings(db)
+    return rows
+
+
 def read(db):
     return {
         "projects": [_project(row) for row in db.execute("SELECT * FROM projects ORDER BY rowid")],
         "tasks": [_task(db, row) for row in db.execute("SELECT * FROM tasks ORDER BY rowid")],
-        "events": [_event(row) for row in db.execute("SELECT * FROM events ORDER BY id")],
+        "events": read_events(db),
     }
 
 
@@ -279,6 +309,9 @@ def _project_change(db, command, action, project_id, at):
     if action == "project.create":
         name = _text(command, "name")
         root = _root(command)
+        if db.execute("SELECT 1 FROM projects WHERE status='trashed' AND (id=? OR root_key=?)",
+                      (project_id, _path_key(root))).fetchone():
+            raise StoreError("conflict", "项目编号或文件夹仍在回收站，请先在项目中心恢复或永久清除记录")
         db.execute(
             "INSERT INTO projects VALUES (?, ?, ?, ?, 'active', 1, ?, ?)",
             (project_id, name, root, _path_key(root), at, at),
@@ -437,6 +470,9 @@ def apply_in(db, command, *, validate=None):
         raise StoreError("invalid", "未知命令")
     project_id = _text(command, "project_id")
     source = _text(command, "source")
+    if action != 'project.create' and db.execute(
+            "SELECT 1 FROM projects WHERE id=? AND status='trashed'", (project_id,)).fetchone():
+        raise StoreError('blocked', '项目在回收站，请先恢复项目')
     evidence = _evidence(command, required=action == "event.record")
     request_id = _text(command, "request_id", optional=True)
     request_hash = hashlib.sha256(_json(command).encode("utf-8")).hexdigest() if request_id else None
@@ -473,13 +509,14 @@ def apply_in(db, command, *, validate=None):
                 raise StoreError("invalid", "事件类型已由状态命令保留")
     status = entity["status"] if entity is not None else None
     version = entity["version"] if entity is not None else None
+    next_id = next_record_id(db, 'events')
     event_id = db.execute(
         """INSERT INTO events (
-            project_id, task_id, assignment_id, kind, source, evidence, status, version,
+            id, project_id, task_id, assignment_id, kind, source, evidence, status, version,
             observed_at, recorded_at, request_id, request_hash, entity
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
-            project_id, task_id, assignment_id, kind, source, _json(evidence), status, version,
+            next_id, project_id, task_id, assignment_id, kind, source, _json(evidence), status, version,
             observed_at, at, request_id, request_hash, _json(entity),
         ),
     ).lastrowid

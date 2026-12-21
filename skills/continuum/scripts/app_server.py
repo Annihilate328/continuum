@@ -1,5 +1,6 @@
 """Start or wake an authorized, persistent read-only worker on the same local Codex project."""
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -61,19 +62,33 @@ class Client:
         current = self.turns.get(sid)
         if not current:
             return
+        if "end" in current:
+            require(method not in ("turn/started", "turn/completed", "hook/completed"),
+                    "unexpected notification after turn completion")
+            return
         meter = current["meter"]
+        if method == "turn/started":
+            require(meter.turn is None, "unexpected second turn start")
         meter.feed(method, params)
+        if method == "turn/started" and "response" in current:
+            meter.bind(current.pop("response"))
         transfer = current.get("transfer")
-        if method == "hook/completed" and current["watch_hook"] and transfer:
-            transfer.on_hook(params)
-        if method == "item/completed" and params.get("turnId") == meter.turn:
+        if current.get("watch_hook") and meter.turn:
+            _watch_window(current, method, params)
+            if method == "hook/completed" and transfer:
+                transfer.on_hook(params)
+        if method == "item/completed" and meter.turn and params.get("turnId") == meter.turn:
             item = params["item"]
             if item["type"] == "agentMessage" and item.get("phase") in (None, "final_answer"):
                 current["answer"] = item["text"]
-        if method == "turn/completed" and params["turn"]["id"] == meter.turn:
-            current["end"] = params["turn"]
+        if method == "turn/completed":
+            end = params["turn"]
+            require(meter.turn and end["id"] == meter.turn
+                    and (end["status"] != "completed" or end.get("error") is None),
+                    "missing or conflicting host turn notifications")
+            current["end"] = end
             if transfer:
-                transfer.completed = params["turn"]["status"] == "completed"
+                transfer.completed = end["status"] == "completed"
 
     def step(self):
         raw = self.child.stdout.readline()
@@ -93,7 +108,12 @@ class Client:
         try:
             turn = self.rpc("turn/start", threadId=sid, input=[dict(type="text", text=prompt)],
                             **options)["turn"]
-            meter.feed("turn/started", dict(threadId=sid, turn=turn))
+            # An RPC response can also acknowledge input added to an existing turn.
+            # Only a real start notification opens the turn for work or transfer.
+            if meter.turn:
+                meter.bind(turn)
+            else:
+                current["response"] = dict(id=turn["id"], startedAt=turn.get("startedAt"))
             while "end" not in current:
                 self.step()
             require(turn["id"] == meter.turn, "wrong host turn")
@@ -162,9 +182,7 @@ class Client:
         th = info["thread"]
         sid = thread_id(th["id"]) if new else run["worker"]
         check_identity(th, sid, project, self.root, run.get("provider"))
-        require(info["sandbox"]["type"] == "readOnly" and info["approvalPolicy"] == "on-request"
-                and info["model"] == requested["model"] and th.get("canAcceptDirectInput") is not False,
-                "check the loaded worker, model and permissions")
+        check_ready(info, requested["model"])
         if not new:
             self.inspect(sid, project, run["meter"]["turn"], loaded=True, provider=run["provider"])
         return sid, th["modelProvider"]
@@ -179,8 +197,40 @@ def check_identity(thread, sid, project, root, provider=None):
             "only an independent persistent worker on this project can be resumed")
 
 
+def check_ready(info, model):
+    """Check the actual launch or resume response before sending any input."""
+    thread = info["thread"]
+    require(info["sandbox"]["type"] == "readOnly" and info["approvalPolicy"] == "on-request"
+            and info["model"] == model and thread.get("canAcceptDirectInput") is not False
+            and thread["status"]["type"] == "idle", "check the loaded thread, model and permissions")
+
+
 def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _watch_window(current, method, params):
+    """A push can contradict a grant, never create one. Keep only this turn's latest pair."""
+    if params.get("turnId") not in (None, current["meter"].turn):
+        return
+    transfer = current.get("transfer")
+    if method == "thread/tokenUsage/updated" and params.get("turnId"):
+        data = params.get("tokenUsage")
+        last = data.get("last") if isinstance(data, dict) else None
+        used = last.get("totalTokens") if isinstance(last, dict) else None
+        window = data.get("modelContextWindow") if isinstance(data, dict) else None
+        valid = usage.count(used) and usage.count(window) and 0 < window and used <= window
+        current["window"] = (used, window) if valid else None
+        if transfer and transfer.grant and (not valid or window != transfer.grant["window"]
+                                           or used * 100 < transfer.threshold * window):
+            transfer.invalidated = True
+    elif (method == "thread/compacted" or
+          (method in ("item/started", "item/completed") and params["item"]["type"] == "contextCompaction") or
+          (method == "turn/completed" and any(item["type"] == "contextCompaction"
+                                              for item in params["turn"].get("items") or ()))):
+        current["window"] = None
+        if transfer:
+            transfer.invalidated = True
 
 
 def _signal_from_event(root, params, thread, turn):
@@ -217,7 +267,7 @@ class Transfer:
         self.record, self.expected, self.threshold = record, expected, threshold
         self.source_turn = active["meter"].turn
         self.target = self.recipient = self.grant = None
-        self.begun = self.completed = False
+        self.begun = self.completed = self.invalidated = False
         active["transfer"] = self
 
     def on_hook(self, params):
@@ -228,14 +278,23 @@ class Transfer:
         if code is None or self.grant:
             return
         root = self.source.root
+        require(not self.invalidated, "compaction interrupted handoff")
+        if "window" in current:
+            with closing(dispatch.handoff.ledger(root, readonly=True)) as db:
+                reading = dispatch.handoff.hook_measurement(db, root, self.sid, self.threshold, code,
+                                                            self.source_turn, current["meter"].started_at)
+            require(current["window"] == (reading["used"], reading["window"]),
+                    "hook conflicts with the latest turn push")
         require(dispatch.handoff.fingerprint(root, self.record)[1] == self.expected, "record changed")
         self.grant = dispatch.handoff.reserve(root, self.sid, self.record, 1, dict(threshold=self.threshold),
-                                              code, hook_turn=self.source_turn)
+                                              code, hook_turn=self.source_turn,
+                                              started_at=current["meter"].started_at)
         require(self.grant["action"] == "create_once" and self.grant["sha256"] == self.expected
                 and self.grant["trigger"] == "PostToolUse", "no new grant")
 
     def bind(self, target, model, tools):
         root = self.source.root
+        require(not self.invalidated, "window changed after reservation, check pending ticket")
         require(self.grant and self.grant["action"] == "create_once" and self.completed
                 and not self.source.approvals and not target.approvals and self.target is None
                 and self.source.child.poll() is None and target.root == root
@@ -243,17 +302,13 @@ class Transfer:
                 "verify a separate receiving process")
         self.target = target
         target.project(self.project)
-        status = dispatch.handoff.update(root, self.sid, self.grant["ticket"], "status")
-        require(status["action"] == "reserved" and status["sha256"] == self.grant["sha256"]
-                and dispatch.handoff.fingerprint(root, status["checkpoint"])[1] == status["sha256"],
-                "recheck ticket before creating a thread")
+        dispatch.handoff.verify_pending(root, self.sid, self.grant)
         info = target.rpc("thread/start", cwd=str(root), projectId=self.project,
                           sandbox="read-only", approvalPolicy="on-request", ephemeral=False,
                           model=model, allowProviderModelFallback=False, dynamicTools=tools)
         thread = info["thread"]
         check_identity(thread, thread["id"], self.project, root)
-        require(info["model"] == model and info["approvalPolicy"] == "on-request"
-                and info["sandbox"]["type"] == "readOnly", "verify the recipient configuration")
+        check_ready(info, model)
         receipt = dispatch.handoff.update(root, self.sid, self.grant["ticket"], "bind", thread["id"])
         require(receipt["action"] == "bound" and receipt["target"] == thread["id"])
         self.recipient, self.model = thread["id"], model
@@ -266,16 +321,15 @@ class Transfer:
                 and not self.source.approvals and not self.target.approvals,
                 "verify normal exit, approvals and source turn")
         self.begun = True
-        status = dispatch.handoff.update(self.target.root, self.recipient, self.grant["ticket"], "status")
-        require(status["action"] == "bound" and status["target"] == self.recipient
-                and status["source"] == self.sid and status["sha256"] == self.grant["sha256"])
+        dispatch.handoff.verify_pending(self.target.root, self.sid, self.grant, self.recipient)
         return self.target.run_turn(self.recipient, instructions + "\nticket=" + self.grant["ticket"],
                                     fresh=True, model=self.model, effort=effort)
 
 
 def take_control(client, sid, ticket, proof):
     """Finish only the designated transfer, including a restart between acceptance and take."""
-    require(sid in client.turns and client.turns[sid]["meter"].turn and dispatch.text(proof))
+    require(sid in client.turns and client.turns[sid]["meter"].turn and "end" not in client.turns[sid]
+            and not client.approvals and dispatch.text(proof))
     status = dispatch.handoff.update(client.root, sid, ticket, "status")
     require(status["action"] in ("bound", "accepted") and status["target"] == sid)
     if status["action"] == "bound":

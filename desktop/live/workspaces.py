@@ -1,6 +1,5 @@
 """Per-attempt project copies and Windows write-boundary checks for local development."""
 import hashlib
-import os
 import re
 import stat
 import sys
@@ -97,6 +96,17 @@ def read(path,*,optional=False):
 def base(uid):
     require(isinstance(uid,str) and re.fullmatch('[a-f0-9]{20}',uid),'协作标识错误')
     return SCRATCH/uid
+
+
+def archive_location(path, runtime=None):
+    """Resolve a previously verified work path inside the selected read-only archive."""
+    if runtime is None:
+        return directory(path)
+    import local_folder
+    relative = path.relative_to(SCRATCH)
+    require('..' not in relative.parts and relative.parts, '无效的工作副本路径。')
+    base(relative.parts[0])
+    return Path(local_folder.folder(str(Path(runtime)/'records/live/work'/relative)))
 
 
 def location(uid,rid):

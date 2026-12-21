@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>任务进度 · Continuum</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/team_graph.css">
+  <link rel="stylesheet" href="/monitor.css">
+  <script src="/icons.js" defer></script>
+  <script src="/team_graph.js" defer></script>
+  <script src="/monitor_graph.js" defer></script>
+  <script src="/monitor.js" defer></script>
+</head>
+<body>
+  <header>
+    <img class="brand" src="/continuum.svg" width="145" height="30" alt="Continuum">
+    <button id="toggleRail" data-icon="panel" aria-label="收起项目栏" title="收起项目栏" aria-controls="rail" aria-expanded="true"></button>
+    <strong>任务进度</strong>
+    <div class="spring"></div><span id="sync" role="status">读取本机记录中</span>
+    <button id="refresh" aria-label="刷新本机记录" title="刷新" data-icon="restart"></button>
+    <button id="models" class="primary" data-icon="sliders" disabled>Agent 模型</button>
+  </header>
+  <div id="notice" role="alert" hidden></div>
+  <div class="shell">
+    <aside id="rail">
+      <div class="bar"><h2>我的项目</h2>
+        <button id="add" data-icon="plus" title="添加项目" aria-label="添加项目" disabled></button></div>
+      <nav id="projects" aria-label="项目列表"></nav>
+      <div class="spacer"></div>
+      <button id="bin" data-icon="archive" disabled>回收站</button>
+      <div class="splitter" id="railSize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整项目栏宽度" aria-controls="rail"></div>
+    </aside>
+    <main>
+      <section class="summary">
+        <div><div class="row"><h1 id="project">项目概览</h1><span id="linked" hidden>只读关联</span></div>
+          <div id="path" class="muted"></div></div>
+        <div id="git" aria-label="本地 Git 版本"></div>
+      </section>
+      <section id="overview" aria-label="项目状态" hidden>
+        <div id="totals" class="row"></div>
+        <div class="row"><span id="owner"></span>
+          <button id="editRepair" data-icon="sliders" hidden>纠错策略</button>
+          <button id="context" disabled>上下文与交接</button></div>
+      </section>
+      <div class="columns">
+        <section class="panel tasks" id="tasks" aria-label="任务列表">
+          <div class="bar"><h2>任务列表 <span id="count"></span></h2>
+            <select id="status" aria-label="按状态筛选">
+              <option value="">全部状态</option><option value="live">进行中</option>
+              <option value="issue">待处理</option><option value="done">已结束</option>
+            </select>
+          </div>
+          <label class="search" data-icon="search"><input id="find" type="search" autocomplete="off"
+            aria-label="搜索任务名或编号" placeholder="搜索任务名或编号"></label>
+          <div id="list" class="scroll" role="group" aria-label="选择任务"></div>
+        </section>
+        <div class="splitter" id="taskSize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整任务列表宽度" aria-controls="tasks"></div>
+        <section class="panel detail scroll" id="detail" aria-label="任务详情" tabindex="-1"></section>
+      </div>
+      <footer class="bar"><span id="ledger">本机记录</span><button id="stop" data-icon="stop" disabled>停止查看服务</button></footer>
+    </main>
+  </div>
+  <div id="options" role="menu" aria-label="项目设置" hidden></div>
+  <dialog id="screen" aria-labelledby="chartTitle"></dialog>
+  <dialog id="modal" aria-labelledby="modalTitle">
+    <div class="bar"><h2 id="modalTitle"></h2><button id="close" data-icon="close" aria-label="关闭"></button></div>
+    <section id="content"></section>
+    <p id="error" role="alert" hidden></p>
+  </dialog>
+</body>
+</html>

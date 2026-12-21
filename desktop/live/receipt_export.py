@@ -16,21 +16,21 @@ def _object(value):
     return value
 
 
-def _project_or_task_id(value):
+def owner_id(value):
     if type(value) is not str or not _PROJECT_OR_TASK.fullmatch(value):
         raise ValueError("项目或任务标识无效")
     return value
 
 
-def _execution_id(value):
+def execution_id(value):
     if type(value) is not str or not value:
         raise ValueError("执行标识缺失或格式无效")
     return value
 
 
-def _digest(value):
+def execution_digest(value):
     try:
-        return sha256(_execution_id(value).encode("utf-8")).hexdigest()
+        return sha256(execution_id(value).encode("utf-8")).hexdigest()
     except UnicodeEncodeError:
         pass
     raise ValueError("执行标识无法编码为 UTF-8")
@@ -78,10 +78,10 @@ def _receipt_row(job):
         raise ValueError("用量须等于非缓存输入与输出之和")
 
     return {
-        "project": _project_or_task_id(job.get("project_id")),
-        "task": _project_or_task_id(job.get("task_id")),
-        "request": _digest(job.get("request_id")),
-        "turn": _digest(job.get("turn_id")),
+        "project": owner_id(job.get("project_id")),
+        "task": owner_id(job.get("task_id")),
+        "request": execution_digest(job.get("request_id")),
+        "turn": execution_digest(job.get("turn_id")),
         "status": "completed",
         "host_start": host_start,
         "host_end": host_end,
@@ -103,7 +103,7 @@ def build_receipts(jobs):
     threads, requests, turns = set(), set(), set()
     for job in jobs:
         job = _object(job)
-        thread = _execution_id(job.get("thread_id"))
+        thread = execution_id(job.get("thread_id"))
         row = _receipt_row(job)
         if thread in threads or row["request"] in requests or row["turn"] in turns:
             raise ValueError("线程、请求或回合标识重复")

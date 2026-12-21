@@ -97,9 +97,9 @@ def claim(server,workflow,receiver,name,body):
         reason='另一任务持有该目标，未写入' if owner else (
                '目标已经存在，禁止覆盖' if os.path.lexists(path) else '')
         now=jobs._now()
-        cur=db.execute("""INSERT INTO publications(workflow,project_id,task_id,destination,path_key,
-                digest,claimed_at,state,owner,reason,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                (workflow,f['project_id'],f['task_id'],str(path),key,ws.digest(body),now,
+        cur=db.execute("""INSERT INTO publications(id,workflow,project_id,task_id,destination,path_key,
+                digest,claimed_at,state,owner,reason,finished_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (store.next_record_id(db,'publications'),workflow,f['project_id'],f['task_id'],str(path),key,ws.digest(body),now,
                  'blocked' if reason else 'held',owner[0] if owner else None,reason,now if reason else None))
         return dict(db.execute('SELECT * FROM publications WHERE id=?',(cur.lastrowid,)).fetchone())
 

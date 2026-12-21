@@ -86,6 +86,50 @@ class Host(app_server.Client):
         raise AssertionError(method)
 
 
+class TurnNotificationTests(DispatchCase):
+    def feed_after_response(self, *events):
+        host = app_server.Client(None, self.root)
+        identity = uid()
+        start = dict(id=identity, startedAt=100)
+        stream = iter(events)
+        host.rpc = lambda method, **kwargs: dict(turn=start)
+
+        def step():
+            kind = next(stream)
+            if kind == "before":
+                active = host.turns[self.sid]
+                self.assertIsNone(active["meter"].turn)
+                with self.assertRaises(ValueError):
+                    app_server.Transfer(host, self.sid, uid(), self.name, self.digest, 1, authority=uid())
+                with self.assertRaises(ValueError):
+                    app_server.take_control(host, self.sid, uid(), uid())
+                return
+            if kind in ("end", "error", "wrong_end"):
+                end = dict(id=uid() if kind == "wrong_end" else identity, status="completed")
+                if kind == "error":
+                    end["error"] = {}
+                host.event("turn/completed", dict(threadId=self.sid, turn=end))
+                return
+            turn = dict(id=uid() if kind == "wrong_id" else identity,
+                        startedAt=101 if kind == "wrong_time" else None)
+            host.event("turn/started", dict(threadId=self.sid, turn=turn))
+            self.assertEqual(host.turns[self.sid]["meter"].started_at, 100)
+
+        host.step = step
+        try:
+            return host.run_turn(self.sid, uid(), fresh=True, watch_hook=True)
+        finally:
+            self.assertFalse(host.turns)
+
+    def test_response_alone_cannot_authorize_work(self):
+        for events in [("before", "end"), ("wrong_id",), ("wrong_time",), ("start", "wrong_end"),
+                       ("start", "start"), ("start", "error")]:
+            with self.subTest(events=events), self.assertRaises(ValueError):
+                self.feed_after_response(*events)
+        _, sample, _ = self.feed_after_response("before", "start", "end")
+        self.assertEqual(sample["status"], "completed")
+
+
 class ServerTests(DispatchCase):
     def setUp(self):
         super().setUp()
@@ -371,7 +415,7 @@ class ServerTests(DispatchCase):
         self.assertFalse(self.host.sent)
         self.assertEqual(len(self.host.resumed), 1)
 
-    def test_signal_binding_exit_and_partial_receipt_recovery(self):
+    def pending_transfer(self, *, older=False, updates=(), terminal=(), prior=None):
         key = self.plan()
         self.operate("launch", key)
         self.apply(op="freeze", target="ticket", proof=uid())
@@ -382,13 +426,16 @@ class ServerTests(DispatchCase):
         turn = uid()
         data = dict(action="handoff", used=1, window=1, observed_at=datetime.now(timezone.utc).isoformat())
         code = handoff.record_hook(self.root, self.sid, 1, data, turn=turn)
-        meter = SimpleNamespace(turn=turn, feed=lambda *args: None)
+        started = int(handoff.timestamp(data["observed_at"]).timestamp()) + int(older)
+        meter = SimpleNamespace(turn=turn, started_at=started, feed=lambda *args: None)
         source.turns[self.sid] = dict(meter=meter, watch_hook=True)
         run = dict(eventName="postToolUse", source="project", status="completed", handlerType="command",
                    executionMode="sync", entries=[dict(kind="context", text="--from-hook " + code)])
         args = source, self.sid, self.project, self.name, self.digest, 1
         source.event("hook/completed", dict(threadId=self.sid, turnId=turn, run=run))
         self.assertEqual(handoff.pending(self.root)["action"], "clear")
+        if prior:
+            source.event("thread/tokenUsage/updated", dict(threadId=self.sid, turnId=turn, tokenUsage=prior))
         self.assertRaises(ValueError, app_server.Transfer, *args, authority="")
         transfer = app_server.Transfer(*args, authority=uid())
         self.assertIsNone(transfer.grant)
@@ -404,20 +451,139 @@ class ServerTests(DispatchCase):
             meter.turn = turn
             source.event("hook/completed", dict(threadId=self.sid, turnId=uid(), run=run))
             self.assertIsNone(transfer.grant)
+            if older:
+                with self.assertRaisesRegex(ValueError, "turn start"):
+                    source.event("hook/completed", dict(threadId=self.sid, turnId=turn, run=run))
+                self.assertIsNone(transfer.grant)
+                self.assertEqual(handoff.pending(self.root)["action"], "clear")
+                return
+            if prior:
+                with self.assertRaisesRegex(ValueError, "push"):
+                    source.event("hook/completed", dict(threadId=self.sid, turnId=turn, run=run))
+                self.assertIsNone(transfer.grant)
+                self.assertEqual(handoff.pending(self.root)["action"], "clear")
+                return
             source.event("hook/completed", dict(threadId=self.sid, turnId=turn, run=run))
             ticket = transfer.grant["ticket"]
             source.event("hook/completed", dict(threadId=self.sid, turnId=turn, run=run))
             self.assertEqual(ticket, transfer.grant["ticket"])
             self.assertRaises(ValueError, app_server.Transfer, *args, authority=uid())
         self.assertRaises(ValueError, transfer.bind, target, self.model, [])
-        source.event("turn/completed", dict(threadId=self.sid, turn=dict(id=turn, status="completed")))
+        for method, fields in updates:
+            source.event(method, dict(threadId=self.sid, turnId=turn, **fields))
+        end = dict(id=turn, status="completed", items=list(terminal))
+        source.event("turn/completed", dict(threadId=self.sid, turn=end))
+        return key, transfer, target, dict(turn=turn, status="completed")
+
+    def verify_reserved_stop(self, **options):
+        _, transfer, target, _ = self.pending_transfer(**options)
+        self.assertRaises(ValueError, transfer.bind, target, self.model, [])
+        self.assertFalse(target.created or target.sent)
+        self.assertEqual(handoff.pending(self.root)["stage"], "reserved")
+
+    def test_compaction_after_signal_stops_before_receiver_creation(self):
+        item = dict(type="contextCompaction", id=uid())
+        self.verify_reserved_stop(updates=[("item/started", dict(item=item))])
+
+    def test_push_before_freeze_conflicts_with_signal(self):
+        self.pending_transfer(prior=dict(last=dict(totalTokens=0), modelContextWindow=1))
+
+    def test_ambiguous_update_after_reservation_prevents_creation(self):
+        self.verify_reserved_stop(updates=[("thread/tokenUsage/updated", dict(
+            tokenUsage=dict(last=dict(totalTokens=True), modelContextWindow=1)))])
+
+    def test_compaction_reported_only_on_completion_prevents_binding(self):
+        self.verify_reserved_stop(terminal=[dict(type="contextCompaction", id=uid())])
+
+    def test_low_then_high_push_cannot_revive_a_reserved_signal(self):
+        self.verify_reserved_stop(updates=[("thread/tokenUsage/updated", dict(
+            tokenUsage=dict(last=dict(totalTokens=n), modelContextWindow=1))) for n in (0, 1)])
+
+    def test_changed_window_stops_even_when_still_above_threshold(self):
+        self.verify_reserved_stop(updates=[("thread/tokenUsage/updated", dict(
+            tokenUsage=dict(last=dict(totalTokens=2), modelContextWindow=2)))])
+
+    def test_consistent_push_does_not_create_an_extra_reservation(self):
+        _, transfer, target, _ = self.pending_transfer(updates=[("thread/tokenUsage/updated", dict(
+            tokenUsage=dict(last=dict(totalTokens=1), modelContextWindow=1)))])
+        transfer.bind(target, self.model, [])
+        self.assertEqual(len(target.created), 1)
+        self.assertEqual(handoff.pending(self.root)["stage"], "bound")
+
+    def test_observation_before_host_start_cannot_reserve_even_with_same_turn_hash(self):
+        self.pending_transfer(older=True)
+
+    def test_busy_receiver_is_not_bound_or_sent_input(self):
+        _, transfer, target, _ = self.pending_transfer()
+        target.changed["status"] = dict(type="active", activeFlags=["waitingOnApproval"])
+        with self.assertRaises(ValueError):
+            transfer.bind(target, self.model, [])
+        self.assertEqual(len(target.created), 1)
+        self.assertFalse(target.sent)
+        self.assertEqual(handoff.pending(self.root)["stage"], "reserved")
+
+    def test_unavailable_new_worker_gets_no_input(self):
+        key = self.plan()
+        self.host.changed["canAcceptDirectInput"] = False
+        with self.assertRaises(ValueError):
+            self.operate("launch", key)
+        self.assertEqual(len(self.host.created), 1)
+        self.assertFalse(self.host.sent)
+
+    def test_expired_reservation_does_not_create_a_receiver(self):
+        _, transfer, target, _ = self.pending_transfer()
+        later = handoff.time.time() + handoff.ACCEPT_TTL + 1
+        with patch.object(handoff.time, "time", return_value=later):
+            self.assertRaises(ValueError, transfer.bind, target, self.model, [])
+            self.assertTrue(handoff.pending(self.root)["expired"])
+        self.assertFalse(target.created)
+        self.assertEqual(handoff.pending(self.root)["stage"], "reserved")
+
+    def test_interrupted_creation_does_not_authorize_another_send(self):
+        _, transfer, target, _ = self.pending_transfer()
+        rpc = target.rpc
+
+        def lost(method, **params):
+            result = rpc(method, **params)
+            if method == "thread/start":
+                raise OSError("lost response")
+            return result
+
+        with patch.object(target, "rpc", lost):
+            self.assertRaises(OSError, transfer.bind, target, self.model, [])
+        self.assertRaises(ValueError, transfer.bind, target, self.model, [])
+        self.assertEqual(len(target.created), 1)
+        self.assertFalse(target.sent)
+        self.assertEqual(handoff.pending(self.root)["stage"], "reserved")
+
+    def test_bound_but_expired_does_not_start_a_turn(self):
+        _, transfer, target, done = self.pending_transfer()
+        transfer.bind(target, self.model, [])
+        self.host.child.poll = lambda: 0
+        later = handoff.time.time() + handoff.ACCEPT_TTL + 1
+        with patch.object(handoff.time, "time", return_value=later):
+            self.assertRaises(ValueError, transfer.begin, done, uid(), self.effort)
+        self.assertFalse(target.sent)
+        self.assertEqual(handoff.pending(self.root)["stage"], "bound")
+
+    def test_bound_but_changed_does_not_start_a_turn(self):
+        _, transfer, target, done = self.pending_transfer()
+        transfer.bind(target, self.model, [])
+        self.host.child.poll = lambda: 0
+        with (self.root / self.name).open("ab") as stream:
+            stream.write(b"\n")
+        self.assertRaises(ValueError, transfer.begin, done, uid(), self.effort)
+        self.assertFalse(target.sent)
+        self.assertEqual(handoff.pending(self.root)["stage"], "bound")
+
+    def test_signal_binding_exit_and_partial_receipt_recovery(self):
+        key, transfer, target, done = self.pending_transfer()
         receiver = transfer.bind(target, self.model, [])
         self.assertEqual(len(target.created), 1)
         self.assertRaises(ValueError, transfer.bind, target, self.model, [])
-        done = dict(turn=turn, status="completed")
         self.assertRaises(ValueError, transfer.begin, done, uid(), self.effort)
         self.assertFalse(target.sent)
-        source.child.poll = lambda: 0
+        self.host.child.poll = lambda: 0
         transfer.begin(done, uid(), self.effort)
         self.assertRaises(ValueError, transfer.begin, done, uid(), self.effort)
         self.assertEqual(target.sent, [receiver])

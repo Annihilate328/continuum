@@ -60,6 +60,79 @@ window.TeamGraph = (() => {
     </div>`;
   }
 
+  // Keep bypasses close to the cards they actually pass. The longer of two
+  // nested routes must stay outside the shorter one, even at a shared input.
+  function routeRows(edges, rows, width) {
+    const span = edge => edge.target.row - edge.source.row;
+    const bypasses = edges.filter(edge => span(edge) > 1).sort((a, b) => span(a) - span(b));
+    const sides = [[], []];
+    for (const edge of bypasses) {
+      const { source, target } = edge;
+      const between = rows.slice(source.row + 1, target.row);
+      const left = Math.min(...between.map(row => row.left));
+      const right = Math.max(...between.map(row => row.right));
+      const offset = source.center + target.center - left - right;
+      const useRight = Math.abs(offset) < 1 ? sides[0].length > sides[1].length : offset > 0;
+      const side = useRight ? 1 : 0;
+      const inner = sides[side].filter(other =>
+        other.source.row < target.row && source.row < other.target.row);
+      edge.rail = Math.round(useRight
+        ? Math.min(width - 5, Math.max(right + 20, ...inner.map(other => other.rail + 10)))
+        : Math.max(5, Math.min(left - 20, ...inner.map(other => other.rail - 10))));
+      sides[side].push(edge);
+    }
+
+    // Sort both ends geometrically. A direct dependency enters between the
+    // bypasses regardless of the order of the dependencies in the ledger.
+    function ports(node, links, peer, key) {
+      const position = edge => edge.rail ?? edge[peer].center;
+      links.sort((a, b) => position(a) - position(b));
+      const straight = links.findIndex(edge => Math.abs(position(edge) - node.center) < 1);
+      const middle = straight < 0 ? (links.length - 1) / 2 : straight;
+      const slots = Math.max(middle, links.length - 1 - middle, 1);
+      const step = Math.min(24, (node.right - node.left - 32) / (2 * slots));
+      for (const [index, edge] of links.entries()) {
+        const x = Math.round(node.center + step * (index - middle));
+        // Avoid a short dogleg when a port already lines up with the side lane.
+        edge[key] = edge.rail !== undefined && Math.abs(edge.rail - x) < 10 ? edge.rail : x;
+      }
+    }
+    for (const row of rows) {
+      for (const node of row.cards) {
+        ports(node, node.inputs, 'source', 'x2');
+        ports(node, node.outputs, 'target', 'x1');
+      }
+    }
+    const turn = (row, from, to) => {
+      const bend = { from, to, low: Math.min(from, to), high: Math.max(from, to) };
+      if (from !== to) rows[row].turns.push(bend);
+      return bend;
+    };
+    for (const edge of edges) {
+      const { source, target, rail } = edge;
+      edge.bends = [turn(source.row, edge.x1, rail ?? edge.x2)];
+      if (rail !== undefined) edge.bends.push(turn(target.row - 1, rail, edge.x2));
+    }
+
+    // Disjoint turns share the middle of a gap. For overlapping turns the
+    // outside source bends first, before the inner one can cross its stem.
+    for (const [index, row] of rows.entries()) {
+      if (!row.turns.length) continue;
+      const lanes = [];
+      const order = bend => bend.to < bend.from ? bend.from : -bend.from;
+      row.turns.sort((a, b) => order(a) - order(b));
+      for (const bend of row.turns) {
+        let slot = lanes.findIndex(lane => lane.every(b => b.high < bend.low || b.low > bend.high));
+        if (slot === -1) slot = lanes.length;
+        (lanes[slot] ??= []).push(bend);
+      }
+      const bottom = row.bottom, gap = rows[index + 1].top - bottom;
+      lanes.forEach((lane, i) => {
+        for (const bend of lane) bend.y = Math.round(bottom + gap * (i + 1) / (lanes.length + 1));
+      });
+    }
+  }
+
   function syncDiagram(root) {
     const svg = root.querySelector('.team-graph__wires');
     if (!svg.children.length) return;
@@ -67,65 +140,59 @@ window.TeamGraph = (() => {
     if (!origin.width || !origin.height) return;
 
     const levels = Array.from(root.querySelectorAll('.team-graph__level'));
-    const horizontal = window.getComputedStyle(levels[0]).flexDirection === 'row';
+    // Layout is chosen by the container. Transpose the horizontal layout
+    // so the same port and bypass rules work when the flow turns sideways.
+    const across = getComputedStyle(levels[0].parentElement).getPropertyValue('--across').trim() === '1';
+    const stacked = !across && getComputedStyle(levels[0]).flexDirection === 'column';
     const nodes = new Map();
-    const localBox = element => {
-      const { left, right, top, bottom } = element.getBoundingClientRect();
-      return { left: left - origin.left, right: right - origin.left,
-        top: top - origin.top, bottom: bottom - origin.top };
-    };
     const rows = levels.map((level, row) => {
-      for (const element of level.children) {
-        nodes.set(element.dataset.teamGraphNode, {
-          ...localBox(element), row, inputs: 0, outputs: 0,
-        });
-      }
-      return { ...localBox(level), tracks: 0 };
+      const cards = Array.from(level.children, element => {
+        const rect = element.getBoundingClientRect();
+        const left = rect.left - origin.left, right = rect.right - origin.left;
+        const top = rect.top - origin.top, bottom = rect.bottom - origin.top;
+        const box = across ? { left: top, right: bottom, top: left, bottom: right }
+          : { left, right, top, bottom };
+        const node = { ...box, row, inputs: [], outputs: [], center: (box.left + box.right) / 2 };
+        nodes.set(element.dataset.teamGraphNode, node);
+        return node;
+      });
+      return { cards, turns: [],
+        left: Math.min(...cards.map(c => c.left)), right: Math.max(...cards.map(c => c.right)),
+        top: Math.min(...cards.map(c => c.top)), bottom: Math.max(...cards.map(c => c.bottom)) };
     });
-    const rail = Math.max(...Array.from(nodes.values(), node => node.right));
-    let detours = 0;
-    const connections = Array.from(svg.children, path => {
+    const edges = Array.from(svg.children, path => {
       const source = nodes.get(path.dataset.from);
       const target = nodes.get(path.dataset.to);
-      const connection = { path, source, target, output: source.outputs++, input: target.inputs++ };
-      if (horizontal) {
-        connection.exit = rows[source.row].tracks++;
-        if (target.row > source.row + 1) {
-          connection.entry = rows[target.row - 1].tracks++;
-          connection.detour = detours++;
-        }
-      }
-      return connection;
+      const edge = { path, source, target };
+      source.outputs.push(edge);
+      target.inputs.push(edge);
+      return edge;
     });
 
-    // Row gaps carry horizontal segments, and the side gutter bypasses intermediate rows.
-    const trackY = (row, track) => {
-      const { bottom, tracks } = rows[row];
-      const gap = rows[row + 1].top - bottom;
-      return Math.round(bottom + 7 + (gap - 14) * (track + 0.5) / tracks);
-    };
-    const portX = (node, index, count) =>
-      Math.round((node.left + node.right) / 2 + 12 * (index - (count - 1) / 2));
-    const railX = index => Math.round(rail + 7 + 2.4 * index);
-
-    for (const [index, edge] of connections.entries()) {
-      const { path, source, target, output, input } = edge;
+    if (!stacked) routeRows(edges, rows, across ? origin.height : origin.width);
+    const point = (x, y) => across ? `${y} ${x}` : `${x} ${y}`;
+    const advance = across ? 'H' : 'V', turn = across ? 'V' : 'H';
+    for (const [index, edge] of edges.entries()) {
+      const { path, source, target } = edge;
       let d;
-      if (horizontal) {
-        const x1 = portX(source, output, source.outputs);
-        const x2 = portX(target, input, target.inputs);
+      if (!stacked) {
+        const { x1, x2, bends } = edge;
         const y = Math.round(target.top) - 1;
-        d = `M${x1} ${Math.round(source.bottom) + 1} V${trackY(source.row, edge.exit)}`;
-        if (edge.detour !== undefined) {
-          d += ` H${railX(edge.detour)} V${trackY(target.row - 1, edge.entry)}`;
+        d = 'M' + point(x1, Math.round(source.bottom) + 1);
+        for (const bend of bends) {
+          if (bend.y !== undefined) d += ` ${advance}${bend.y} ${turn}${bend.to}`;
         }
-        d += ` H${x2} V${y} M${x2 - 3} ${y - 5} L${x2} ${y} L${x2 + 3} ${y - 5}`;
+        d += ` ${advance}${y} M${point(x2 - 3, y - 5)} L${point(x2, y)} L${point(x2 + 3, y - 5)}`;
       } else {
-        const y1 = Math.round(source.bottom) - 15 - 8 * output;
-        const y2 = Math.round(target.top) + 15 + 8 * input;
-        const x = Math.round(target.right) + 1;
-        d = `M${Math.round(source.right) + 1} ${y1} H${railX(index)} V${y2} H${x}` +
-          ` M${x + 5} ${y2 - 3} L${x} ${y2} L${x + 5} ${y2 + 3}`;
+        // When a tier itself wraps to a column, route beside the cards.
+        const side = index % 2 ? -1 : 1;
+        const border = node => Math.round(side > 0 ? node.right : node.left) + side;
+        const rail = border(source) + side * (6 + Math.floor(index / 2) * 5);
+        const y1 = Math.round(source.bottom) - 15 - 8 * source.outputs.indexOf(edge);
+        const y2 = Math.round(target.top) + 15 + 8 * target.inputs.indexOf(edge);
+        const x = border(target);
+        d = `M${border(source)} ${y1} H${rail} V${y2} H${x}` +
+          ` M${x + 5 * side} ${y2 - 3} L${x} ${y2} L${x + 5 * side} ${y2 + 3}`;
       }
       if (path.getAttribute('d') !== d) path.setAttribute('d', d);
     }

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 282" role="img" aria-labelledby="title desc">
+  <title id="title">从对话到交付</title>
+  <desc id="desc">主控核对目标，短任务直接完成并验证。需要协作时安排制作或开发，测试和验收发现具体问题后定向修改。结果交回原对话。</desc>
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0 10 5 0 10Z" fill="#5072ae"/>
+    </marker>
+    <style>
+      text{font:500 17px "Microsoft YaHei","PingFang SC",sans-serif;fill:#53657e;text-anchor:middle}
+      .main{font-size:22px;font-weight:700;fill:#182f57}.white{fill:#fff}.hint{fill:#dce7ff}
+    </style>
+  </defs>
+  <rect width="1080" height="282" rx="20" fill="#f2f6fc"/>
+  <g stroke="#5072ae" stroke-width="2.5" fill="none" marker-end="url(#arr)">
+    <path d="M212 115H255Q271 115 271 99V71Q271 55 287 55H410"/>
+    <path d="M670 55H794Q810 55 810 71V99Q810 115 826 115H866"/>
+    <path d="M212 143H255Q271 143 271 159V172Q271 188 287 188H330"/>
+    <path d="M506 188H573"/>
+    <path d="M750 188H794Q810 188 810 172V159Q810 143 826 143H866"/>
+    <path stroke-dasharray="5 4" d="M660 220V240Q660 254 646 254H434Q420 254 420 240V220"/>
+  </g>
+  <rect x="28" y="80" width="184" height="100" rx="16" fill="#244fc5"/>
+  <text class="main white" x="120" y="122">对话里提要求</text><text class="hint" x="120" y="152">主控核对目标</text>
+  <rect x="868" y="80" width="184" height="100" rx="16" fill="#146958"/>
+  <text class="main white" x="960" y="122">原对话交付</text><text class="white" x="960" y="152">正文、预览或文件</text>
+  <g fill="#fff" stroke="#bccce3" stroke-width="1.5">
+    <rect x="412" y="24" width="256" height="62" rx="13"/>
+    <rect x="332" y="157" width="174" height="62" rx="13"/>
+    <rect x="575" y="157" width="175" height="62" rx="13"/>
+  </g>
+  <text x="340" y="43">短任务</text><text class="main" x="540" y="63">直接完成并核实</text>
+  <text x="420" y="142">需要协作</text><text class="main" x="419" y="196">制作或开发</text>
+  <text x="663" y="142">按需安排</text><text class="main" x="663" y="196">测试与验收</text>
+  <rect x="459" y="241" width="162" height="26" fill="#f2f6fc"/><text x="540" y="260">按意见定向修改</text>
+</svg>

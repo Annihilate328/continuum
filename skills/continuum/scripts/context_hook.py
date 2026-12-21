@@ -60,7 +60,7 @@ def project_notice(event, project, threshold, audit):
     data = {"action": "unavailable", "detail": "event"}
     if (isinstance(turn, str) and turn.strip() and event.get("permission_mode") != "plan"
             and (transcript is None or (isinstance(transcript, str) and Path(transcript).is_absolute()))):
-        data = check(session, threshold, transcript, audit=audit)
+        data = check(session, threshold, transcript, audit=audit, turn=turn)
     code = record_hook(project, session, threshold, data, audit, turn=turn)
     if code is None:
         return

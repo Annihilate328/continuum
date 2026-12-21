@@ -12,11 +12,9 @@ import secrets
 import stat
 import sys
 
+import dispatch_queue
 import jobs
-import orchestrator
-import oversight
 import store
-import template_access
 import startup_status
 import workspaces as ws
 from oversight import require
@@ -98,12 +96,7 @@ def _verify(path, digest):
 
 def _idle(dbpath):
     with jobs._transaction(dbpath) as db:
-        data=orchestrator.data_in(db)
-        require(not any(j['status'] in oversight.ACTIVE for j in jobs.read(db))
-            and not any(not r['reply'] for r in oversight.requests(data['events']))
-            and not any(f['phase'] not in orchestrator.END for f in data['flows'])
-            and not any(q['state']=='waiting' for q in data['queue']),
-            '仍有未处理回合、权限或协作，结束后再备份。')
+        require(not dispatch_queue.busy(db), '仍有未处理回合、权限或协作，结束后再备份。')
 
 
 def backup(ident):
@@ -186,10 +179,11 @@ def _list():
 
 
 def _template(server):
+    import template_access
     if not template_access.trusted(server.db,server.access) or not DB.is_file():
         return None,None
     with jobs._transaction(DB) as db:
-        data=orchestrator.data_in(db)
+        data=dispatch_queue.data_in(db)
         pid=server.access.get('project_id')
         policy=template_access.policies(data).get(pid)
         if not policy:
@@ -222,6 +216,7 @@ def _in_path(executables):
 def tools(server=None):
     import git_workspace
     import preset_checks
+    import template_access
     try:
         git_workspace._exe(ws.ROOT)
         git_ok=True
@@ -317,17 +312,15 @@ def command(server,cmd):
                 _idle(DB)
                 return recover(cmd['id'],cmd['sha256'])
             if action=='preview' and set(cmd)=={'action','profile','revision'}:
+                import creation_files
+                import template_access
                 import template_migration
                 t,policy=_template(server)
                 require(t and type(cmd['revision']) is int and t['revision']==cmd['revision'],
                         '无可用项目授权、模板已有变化或任务尚未结束。','conflict')
-                def unique(pairs):
-                    if len(set(k for k,_ in pairs))!=len(pairs):
-                        raise ValueError()
-                    return dict(pairs)
                 require(type(cmd['profile']) is str and 0<len(cmd['profile'])<=12000,
                         '请粘贴一个本机模板。','invalid')
-                value=template_migration.import_profile(json.loads(cmd['profile'],object_pairs_hook=unique))
+                value=template_migration.import_profile(creation_files.parse(cmd['profile']))
                 template_access.baselines(value,policy)
                 return dict(project_id=server.access['project_id'],revision=t['revision'],value=value)
         except store.StoreError:

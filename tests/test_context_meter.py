@@ -27,6 +27,10 @@ def token(used=750, window=1000, stamp=STAMP):
     return {"type": "event_msg", "timestamp": stamp, "payload": {"type": "token_count", "info": info}}
 
 
+def event(kind, **fields):
+    return dict(type="event_msg", payload=dict(type=kind, **fields))
+
+
 def write(path, *events):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"".join(json.dumps(e).encode() + b"\r\n" for e in events))
@@ -122,6 +126,129 @@ class ContextMeterTests(unittest.TestCase):
             self.unavailable()
             write(self.path, token(), event, token(7))
             self.assertEqual(meter.sample(SID)["used"], 7)
+
+    def scoped(self, *records, stage=None):
+        write(self.path, *records)
+        if stage is None:
+            return meter.sample(SID, self.path, turn="active")
+        with self.assertRaises(meter.SampleError) as caught:
+            meter.sample(SID, self.path, turn="active")
+        self.assertIsNone(caught.exception.__context__)
+        self.assertEqual(caught.exception.stage, stage)
+
+    def test_turn_requires_current_open_boundary_and_a_later_reading(self):
+        old = event("task_started", turn_id="past")
+        for alias in ("task_started", "turn_started"):
+            current = event(alias, turn_id="active")
+            for history in ((token(),), (old, token()), (current, token(), old),
+                            (current, token(), dict(type="turn_context", payload=dict(turn_id="past"))),
+                            (dict(current, timestamp="2026-12-17T02:00:00Z"), token())):
+                self.scoped(*history, stage="turn")
+            for end in ("task_complete", "turn_complete", "turn_aborted", "thread_rolled_back"):
+                self.scoped(current, token(), event(end), stage="turn")
+                self.scoped(current, token(), event(end), token(800), stage="turn")
+            good = self.scoped(old, token(), event("task_complete"), current, token(800))
+            self.assertEqual(good, dict(used=800, window=1000, percent=80, observed_at=STAMP))
+
+    def test_current_turn_before_first_count_does_not_use_response_or_previous_turn(self):
+        info = token()["payload"]["info"]
+        response = dict(type="token_usage_record", payload=dict(turn_id="active", root_turn_id="active",
+                        thread_id=SID, session_id=SID, usage=info["last_token_usage"],
+                        thread_token_usage=info["total_token_usage"]))
+        for alias in ("task_started", "turn_started"):
+            start = event(alias, turn_id="active", model_context_window=1000)
+            self.scoped(start, stage="awaiting_count")
+            self.scoped(token(), start, stage="awaiting_count")
+            history = [token(905), event("task_complete"), start, response, event("item_completed")]
+            self.scoped(*history, stage="awaiting_count")
+            self.scoped(*history, event("task_complete"), stage="turn")
+            self.scoped(*history, dict(type="compacted"), stage="compaction")
+            self.assertEqual(self.scoped(*history, token())["used"], 750)
+
+    def test_repeated_counts_do_not_renew_age_or_cross_boundaries(self):
+        start = event("task_started", turn_id="active")
+        again = token(stamp="2026-12-17T01:04:07Z")
+        again["payload"]["rate_limits"] = {}
+        again["payload"]["info"]["last_usage_includes_reasoning"] = True
+        self.assertEqual(self.scoped(start, token(), again)["observed_at"], STAMP)
+        self.scoped(token(), start, again, stage="replay")
+        unknown = event("token_count", info=None)
+        self.scoped(token(), start, unknown, again, stage="replay")
+        self.scoped(start, token(), unknown, stage="snapshot")
+        for boundary in (dict(type="compacted"), event("context_compacted")):
+            self.scoped(start, token(), boundary, stage="compaction")
+            self.scoped(start, token(), boundary, again, stage="replay")
+            self.assertEqual(self.scoped(start, token(), boundary, token(15))["used"], 15)
+        # Same size with a real cumulative increment is a new observation.
+        again["payload"]["info"]["total_token_usage"]["total_tokens"] += 750
+        self.assertEqual(self.scoped(token(), start, again)["observed_at"], again["timestamp"])
+
+    def test_long_turn_requires_matching_response_and_a_distinct_count(self):
+        start = event("task_started", turn_id="active")
+        padding = dict(type="response_item", payload="x" * 2048)
+        info = token()["payload"]["info"]
+        proof = dict(turn_id="active", root_turn_id="active", thread_id=SID, session_id=SID,
+                     usage=info["last_token_usage"], thread_token_usage=info["total_token_usage"])
+        response = dict(type="token_usage_record", payload=proof)
+        with patch.object(meter, "_LIMIT", 1536), patch.object(meter, "_CHUNK", 37):
+            prefix = (start, padding, token(500))
+            self.scoped(*prefix, token(), stage="turn")
+            self.scoped(*prefix, response, stage="turn")
+            self.scoped(start, padding, response, token(), stage="turn")
+            self.scoped(*prefix, response, dict(type="compacted"), token(), stage="turn")
+            for key in proof:
+                wrong = {key: "other" if key.endswith("_id") else dict(total_tokens=42)}
+                self.scoped(*prefix, dict(response, payload=dict(proof, **wrong)), token(), stage="turn")
+            self.assertEqual(self.scoped(*prefix, response, token())["used"], 750)
+
+    def test_response_total_can_include_compression_outside_the_window_counters(self):
+        start = event("task_started", turn_id="active")
+        info = token()["payload"]["info"]
+        proof = dict(turn_id="active", root_turn_id="active", thread_id=SID, session_id=SID,
+                     usage=info["last_token_usage"],
+                     thread_token_usage=dict(total_tokens=info["total_token_usage"]["total_tokens"] + 1))
+        response = dict(type="token_usage_record", payload=proof)
+        self.assertEqual(self.scoped(start, response, token())["used"], 750)
+        # A difference in the counters is not a transferable offset. Once the
+        # start is gone the response can no longer corroborate an unscoped count.
+        padding = dict(type="response_item", payload="x" * 2048)
+        with patch.object(meter, "_LIMIT", 1536):
+            self.scoped(start, padding, token(500), response, token(), stage="turn")
+
+    def test_full_budget_requires_response_before_original_count(self):
+        start = event("task_started", turn_id="active")
+        padding = dict(type="response_item", payload="x" * (2 * 1024 * 1024))
+        count = token(206720, 258400)
+        info = count["payload"]["info"]
+        proof = dict(type="token_usage_record", timestamp=STAMP, payload=dict(
+            turn_id="active", root_turn_id="active", thread_id=SID, session_id=SID,
+            usage=info["last_token_usage"], thread_token_usage=info["total_token_usage"]))
+        prefix = (start, padding, token(206719, 258400))
+        later = "2026-12-17T01:02:06Z"
+        repeat = dict(count, timestamp=later)
+        current = self.scoped(*prefix, proof, count, repeat)
+        self.assertEqual((current["percent"], current["observed_at"]), (80, STAMP))
+        self.scoped(*prefix, dict(proof, timestamp=later), count, stage="turn")
+        self.scoped(*prefix, count, proof, repeat, stage="turn")
+
+    def test_changed_tail_is_not_used_to_issue_a_signal(self):
+        original = meter._tail
+
+        def changing(stream):
+            lines = list(original(stream))
+            with self.path.open("ab") as out:
+                out.write(b'{"type":"compacted"}\n')
+            yield from lines
+
+        for turn in ("active", None):
+            with self.subTest(turn=turn):
+                write(self.path, event("task_started", turn_id="active"), token(800))
+                with patch.object(meter, "_tail", changing), self.assertRaises(meter.SampleError) as caught:
+                    meter.sample(SID, turn=turn)
+                self.assertEqual(caught.exception.stage, "snapshot")
+                with self.assertRaises(meter.SampleError) as caught:
+                    meter.sample(SID, turn=turn)
+                self.assertEqual(caught.exception.stage, "compaction")
 
     def test_latest_missing_or_invalid_values_never_fall_back(self):
         missing = token()

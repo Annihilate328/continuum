@@ -21,11 +21,19 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
-def project_root(db, project_id):
+def project_root(db, project_id, *, viewer=False):
     if not isinstance(project_id, str) or not project_id:
         raise Unavailable("请从已登记项目进入。")
     with closing(store._connect(db, readonly=True)) as connection:
+        if viewer and project_id.startswith('LINK-'):
+            import project_links
+            link = next(iter(project_links.entries(connection, project_id)), None)
+            if link:
+                with project_links.source(db, link['root'], link['runtime'], link):
+                    return Path(local_folder.folder(link['root']))
         row = store._require(connection, 'projects', id=project_id)
+        if row['status'] == 'trashed':
+            raise Unavailable('项目在回收站，请先恢复项目。')
         return Path(local_folder.folder(row['root']))
 
 
@@ -181,6 +189,24 @@ class Repository:
         fetch = self.settings.get('remote.'+name+'.url', [])
         return fetch, self.settings.get('remote.'+name+'.pushurl', fetch)
 
+    def summary(self, result):
+        """Only aggregate counts and a local subject. Never return working tree paths."""
+        from git_changes import parse_status
+        try:
+            if result['head']:
+                result['subject'] = self.text('log', '-1', '--no-show-signature', '--format=%s',
+                                              result['head'], '--')[:180]
+            if any(k.lower().startswith(('filter.', 'diff.', 'core.attributesfile', 'core.excludesfile',
+                    'core.sparsecheckout', 'core.fsmonitor', 'extensions.partialclone')) for k in self.settings):
+                return
+            raw = self.run('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all',
+                           '--ignore-submodules=all', '--', '.', ':(exclude,icase,glob)**/.private',
+                           ':(exclude,icase,glob)**/.private/**', timeout=4)
+            if self.head() == (result['branch'], result['head']):
+                result['changed'] = len(parse_status(raw))
+        except (Unavailable, ValueError, UnicodeError):
+            pass  # A missing count must never be displayed as a clean tree.
+
     def inspect(self):
         branch, head = self.head()
         prefix = 'branch.'+str(branch)+'.'
@@ -219,15 +245,17 @@ class Repository:
                     remotes=remotes, checked=None)
 
 
-def describe(db, project_id):
+def describe(db, project_id, *, viewer=False):
     at = now()
     try:
-        root = project_root(db, project_id)
+        root = project_root(db, project_id, viewer=viewer)
         if not _plain(root / '.git', directory=True, optional=True):
             return dict(project=project_id, state='directory', captured=at,
                         message='项目根目录内没有独立的 Git 工作树。若它是子目录，范围仅限当前文件夹，未查找上级仓库。')
         repo = Repository(root)
-        return dict(project=project_id, captured=now(), **repo.inspect())
+        result = repo.inspect()
+        repo.summary(result)
+        return dict(project=project_id, captured=now(), **result)
     except Unavailable as exc:
         return dict(project=project_id, state='blocked', message=str(exc), captured=at)
     except store.StoreError:

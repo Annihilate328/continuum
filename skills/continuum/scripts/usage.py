@@ -1,7 +1,6 @@
 """Measure one Codex turn without retaining prompts, tool outputs or account-wide data."""
-from collections import Counter
-
 TOKENS = ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningOutputTokens", "totalTokens")
+GROUP_TOKENS = ("totalTokens", "inputTokens", "outputTokens", "cachedInputTokens")
 COSTS = ("estimatedUsageCreditsMicros", "estimatedUsageUsdMicros", "nativeUsageUsdMicros")
 
 
@@ -37,8 +36,11 @@ def thread_usage(raw, thread):
         if not isinstance(row, dict):
             return None
         clean = {k: row[k] for k in ("model", "reasoningEffort", "speed") if label(row.get(k))}
-        clean.update({k: row[k] for k in ("totalTokens", "inputTokens", "outputTokens")
-                      if count(row.get(k))})
+        for key in GROUP_TOKENS:
+            if row.get(key) is not None:
+                if not count(row[key]):
+                    return None
+                clean[key] = row[key]
         result["groups"].append(clean)
     return result
 
@@ -53,29 +55,41 @@ def difference(after, before, keys):
 def aligned(data, total):
     if not data or not total:
         return False
-    for key in ("totalTokens", "inputTokens", "outputTokens"):
-        values = [row.get(key) for row in data["groups"]]
-        if not all(map(count, values)):
-            if key == "totalTokens":
-                return False
-        elif sum(values) != total[key]:
+    groups = data["groups"]
+    for row in groups:
+        size = row.get("totalTokens")
+        if not count(size):
+            return False
+        inputs = row.get("inputTokens", size - row.get("outputTokens", 0))
+        if (not row.get("cachedInputTokens", 0) <= inputs <= size
+                or row.get("outputTokens", size - inputs) != size - inputs):
+            return False
+    for key in GROUP_TOKENS:
+        known = [row[key] for row in groups if key in row]
+        subtotal = sum(known)
+        if subtotal > total[key] or (len(known) == len(groups) and subtotal != total[key]):
             return False
     return True
 
 
 def route_delta(before, after, usage):
     """Use a single changing model group only when the trace and both snapshots agree."""
-    groups = Counter()
+    groups = {}
     for data, sign in ((before, -1), (after, 1)):
         for row in data["groups"]:
             if not label(row.get("model")) or not count(row.get("totalTokens")):
                 return None
             key = row["model"], row.get("reasoningEffort"), row.get("speed")
-            groups[key] += sign * row["totalTokens"]
-    changed = [(key, value) for key, value in groups.items() if value]
-    if len(changed) != 1 or changed[0][1] != usage["totalTokens"]:
+            delta = groups.setdefault(key, dict.fromkeys(GROUP_TOKENS, 0))
+            for name in tuple(delta):
+                if name in row:
+                    delta[name] += sign * row[name]
+                else:
+                    del delta[name]  # Missing components are unknown, never zero.
+    changed = [key for key, delta in groups.items() if any(delta.values())]
+    if len(changed) != 1 or any(usage[k] != v for k, v in groups[changed[0]].items()):
         return None
-    model, effort, speed = changed[0][0]
+    model, effort, speed = changed[0]
     return dict(model=model, effort=effort, speed=speed)
 
 
@@ -92,17 +106,25 @@ class TurnMeter:
         if fresh:
             self.previous = dict(total=dict.fromkeys(TOKENS, 0),
                                  billing=dict(dict.fromkeys(COSTS, 0), groups=[]))
-        self.turn = self.total = self.rerouted = None
+        self.turn = self.total = self.rerouted = self.started_at = None
         self.invalid = False
+
+    def bind(self, turn):
+        identity = turn["id"]
+        if not label(identity) or identity == self.previous.get("turn") or self.turn not in (None, identity):
+            raise ValueError("overlapping or repeated turn")
+        started = turn.get("startedAt")
+        if started is not None:
+            if not count(started) or self.started_at not in (None, started):
+                raise ValueError("invalid or conflicting turn start")
+            self.started_at = started
+        self.turn = identity
 
     def feed(self, method, params):
         if params.get("threadId") != self.thread:
             return
         if method == "turn/started":
-            turn = params["turn"]["id"]
-            if not label(turn) or turn == self.previous.get("turn") or self.turn not in (None, turn):
-                raise ValueError("overlapping or repeated turn")
-            self.turn = turn
+            self.bind(params["turn"])
         if not self.turn or params.get("turnId") != self.turn:
             return
         if method == "model/rerouted":
@@ -126,13 +148,21 @@ class TurnMeter:
             raise ValueError("missing terminal event for this turn")
         after = thread_usage(billing, self.thread)
         before = self.previous.get("billing")
-        tokens = None if self.invalid else counters(difference(self.total, self.previous.get("total"), TOKENS))
-        checkpoint = dict(thread=self.thread, turn=self.turn, total=self.total if not self.invalid else None,
-                          billing=after)
+        previous = self.previous.get("total")
+        last_count = previous["totalTokens"] if previous else self.previous.get("last_count")
+        # Repeated reports may span several turns. Remember the old count
+        # across a gap, but never use it as a baseline for a later delta.
+        current = self.total
+        if self.invalid or (current and current["totalTokens"] == last_count):
+            current = None
+        tokens = counters(difference(current, previous, TOKENS))
+        checkpoint = dict(thread=self.thread, turn=self.turn, total=current, billing=after)
+        if current is None and last_count is not None:
+            checkpoint["last_count"] = last_count
         elapsed = turn.get("durationMs")
         sample = dict(turn=self.turn, status=turn["status"], tokens=tokens, costs={},
                       route=None, rerouted=self.rerouted, duration_ms=elapsed if count(elapsed) else None)
-        if tokens and tokens["totalTokens"] and aligned(before, self.previous["total"]):
+        if tokens and aligned(before, self.previous["total"]):
             checkpoint["baseline"] = before
             if aligned(after, self.total):
                 settle(checkpoint, sample, after)

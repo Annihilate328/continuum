@@ -97,8 +97,8 @@ class PackageTests(unittest.TestCase):
     def test_no_embedded_demonstrations_or_test_inputs(self):
         # Check the published content, launcher and separate protocol checker.
         # A reviewer still verifies the meaning of unmarked prose.
-        files = [ROOT / "README.md", ROOT / "tools/start.py", ROOT / "tests/verify_hooks.py",
-                 ROOT / "tests/verify_takeover.py"]
+        files = [ROOT / "README.md", ROOT / "tools/start.py"]
+        files.extend(sorted((ROOT / "tests").glob("verify_*.py")))
         files.extend(self.source / name for name in FILES)
         markers = re.compile(r"举例|示例|样例|例如|比如|例子|案例|虚构|示范|演示|"
                              r"\b(?:examples?|demos?|scenarios?|fixtures?|roster)\b", re.I)
@@ -106,7 +106,7 @@ class PackageTests(unittest.TestCase):
             with self.subTest(file=path.name):
                 body = path.read_text("utf-8")
                 self.assertNotRegex(body, markers)
-                self.assertNotRegex(body, r"(?i)\btests[/\\]|\.csv\b|\bverify_(hooks|takeover)\.py\b")
+                self.assertNotRegex(body, r"(?i)\btests[/\\]|\.csv\b|\bverify_\w+\.py\b")
                 if path.suffix == ".md":
                     self.assertNotRegex(body, r"(?m)^\s*(?:>|~~~)")
                     if path.name != "README.md":
@@ -199,7 +199,8 @@ class PackageTests(unittest.TestCase):
                         total_token_usage=dict(total_tokens=900000))
             evt = dict(type="event_msg", timestamp=datetime.now(timezone.utc).isoformat(),
                        payload=dict(type="token_count", info=info))
-            file.write_bytes(json.dumps(evt).encode()+b"\n")
+            start = dict(type="event_msg", payload=dict(type="task_started", turn_id=common["turn_id"]))
+            file.write_bytes(json.dumps(start).encode()+b"\n"+json.dumps(evt).encode()+b"\n")
             signal = run(command=commands["PostToolUse"],
                          event=dict(common, hook_event_name="PostToolUse"))
             if used < 8000:
@@ -224,6 +225,11 @@ class PackageTests(unittest.TestCase):
                      tool_name="mcp__codex_app__create_thread", tool_input=request)
         self.assertIsNone(run(command=commands["PermissionRequest"], event=event))
         evt["timestamp"] = datetime.now(timezone.utc).isoformat()
+        with file.open("ab") as out:
+            out.write(json.dumps(evt).encode()+b"\n")
+        self.assertIsNone(run(command=commands["PermissionRequest"], event=event))
+        evt["timestamp"] = datetime.now(timezone.utc).isoformat()
+        info["total_token_usage"]["total_tokens"] += used
         with file.open("ab") as out:
             out.write(json.dumps(evt).encode()+b"\n")
         decision = run(command=commands["PermissionRequest"], event=event)

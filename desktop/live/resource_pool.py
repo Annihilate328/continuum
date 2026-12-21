@@ -13,6 +13,9 @@ HIGHEST=2
 def capacity(events):
     from oversight import MAX_PARALLEL
     prior=next((e for e in reversed(events) if e['kind']=='control.capacity'),None)
+    revision, limit = getattr(events, 'settings', {}).get('control.capacity', (0, 0))
+    if revision and (not prior or revision > prior['id']):
+        return dict(limit=limit, revision=revision, maximum=MAX_PARALLEL)
     return dict(limit=prior['evidence']['limit'] if prior else MAX_PARALLEL,
                 revision=prior['id'] if prior else 0,maximum=MAX_PARALLEL)
 

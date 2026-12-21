@@ -1,12 +1,12 @@
 """Two disposable Python protocol peers. No model, login, configured Hook or Codex process."""
 from contextlib import ExitStack, redirect_stdout
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -14,7 +14,9 @@ import uuid
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]), patch.dict(sys.modules):
     import verify_takeover as check
+    import verify_context
     import dispatch
+    from fixture_paths import shell_workspace
 
 
 def uid():
@@ -40,6 +42,19 @@ def peer(args):
                     modelProvider=state["provider"], status=dict(type="idle" if sid in loaded else "notLoaded"),
                     turns=[])
 
+    def notice(sid, turn, *records):
+        home = root / "offline"
+        path = home / "sessions/2025/02/01" / f"rollout-2025-02-01T12-00-00-{sid}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as stream:
+            for payload in records:
+                entry = dict(type="event_msg", timestamp=datetime.now(timezone.utc).isoformat(), payload=payload)
+                stream.write(json.dumps(entry).encode() + b"\n")
+        fields = dict(hook_event_name="PostToolUse", session_id=sid, turn_id=turn,
+                      cwd=str(root), transcript_path=str(path))
+        with patch.dict(os.environ, CODEX_HOME=str(home)), patch.dict(sys.modules, handoff=check.handoff):
+            return check.context_hook.project_notice(fields, root, args.at, True)
+
     def flow(sid, turn, prompt):
         if "ticket=" in prompt:
             state = yield "take", "", prompt.split("ticket=")[-1]
@@ -51,21 +66,34 @@ def peer(args):
                 result = yield "wake", key, ""
                 yield "accept", key, result["proof"]
         else:
+            start = dict(type="task_started", turn_id=turn)
+            info = dict(last_token_usage=dict(total_tokens=args.at), model_context_window=100,
+                        total_token_usage=dict(total_tokens=args.at))
             if prompt == check.RECOVER:
                 yield "readback", "record", ""
+                # An unchanged usage report in a new turn cannot renew the old code.
+                assert notice(sid, turn, start, dict(type="token_count", info=info)) is None
+                assert check.handoff.health(root, sid)["stage"] == "replay"
+                event("hook/completed", threadId=sid, turnId=turn,
+                      run=dict(eventName="postToolUse", status="completed", source="project",
+                               handlerType="command", executionMode="sync", entries=[]))
                 yield "readback", "workers", ""
+                info["total_token_usage"]["total_tokens"] += args.at
+                result = notice(sid, turn, dict(type="token_count", info=info))
             else:
                 yield "checkpoint", "", ""
+                assert notice(sid, turn, start) is None
+                assert check.handoff.health(root, sid)["stage"] == "awaiting_count"
+                event("hook/completed", threadId=sid, turnId=turn,
+                      run=dict(eventName="postToolUse", status="completed", source="project",
+                               handlerType="command", executionMode="sync", entries=[]))
                 yield "readback", "", ""
-            sampled = datetime.now(timezone.utc)
-            if prompt == check.RECOVER:
-                sampled -= timedelta(minutes=1)
-            data = dict(action="handoff", used=args.at, window=100, observed_at=sampled.isoformat())
-            code = check.handoff.record_hook(root, sid, args.at, data, audit=True, turn=turn)
+                result = notice(sid, turn, dict(type="token_count", info=info))
+            context = result["hookSpecificOutput"]["additionalContext"]
             if args.omit:
                 return
             run = dict(eventName="postToolUse", status="completed", source="project", handlerType="command",
-                       executionMode="sync", entries=[dict(kind="context", text="--from-hook " + code)])
+                       executionMode="sync", entries=[dict(kind="context", text=context)])
             event("hook/completed", threadId=sid, turnId=turn, run=run)
 
     def finish(sid, turn, result):
@@ -137,7 +165,8 @@ def peer(args):
             n = args.at * state["count"]
             data = dict(totalTokens=n, inputTokens=n, outputTokens=0, cachedInputTokens=0, reasoningOutputTokens=0)
             event("thread/tokenUsage/updated", threadId=sid, turnId=turn,
-                  tokenUsage=dict(last=data, total=data, modelContextWindow=100))
+                  tokenUsage=dict(last=dict(data, inputTokens=args.at, totalTokens=args.at),
+                                  total=data, modelContextWindow=100))
             if state["control"]:
                 step(sid, turn, flow(sid, turn, prompt))
             else:
@@ -151,7 +180,7 @@ def peer(args):
                 else:
                     state["saved"] = value
                     path.write_text(json.dumps(state))
-                finish(sid, turn, nonce + "\n" + value)
+                finish(sid, turn, nonce + "\r\n" + value + "\r\n")
             continue
         elif op == "account/usage/read":
             assert set(p) == {"threadId"}
@@ -172,8 +201,11 @@ class TakeoverTests(unittest.TestCase):
     def test_exit_before_reservation_reuses_frozen_workers(self):
         self.relay(True)
 
-    def relay(self, recover):
-        with tempfile.TemporaryDirectory() as work, ExitStack() as stack, patch.dict(sys.modules, dispatch=dispatch):
+    def test_resume_prepared_controller_and_no_extra_threads(self):
+        self.relay(False, prepared=True)
+
+    def relay(self, recover, prepared=False):
+        with shell_workspace() as work, ExitStack() as stack, patch.dict(sys.modules, dispatch=dispatch):
             args = SimpleNamespace(root=Path(work).resolve(), codex=None, project_id=uid(), at=1,
                                    lead=uid(), worker=uid(), effort=uid(), usage=True, hook_dir=None, live=True)
             spawned = []
@@ -188,8 +220,18 @@ class TakeoverTests(unittest.TestCase):
                 return proc
 
             output = StringIO()
+            if prepared:
+                sid, prior, provider = uid(), uid(), uid()
+                total = dict(inputTokens=4, outputTokens=0, totalTokens=4, reasoningOutputTokens=0,
+                             cachedInputTokens=0)
+                with redirect_stdout(StringIO()):
+                    source = SimpleNamespace(**vars(args), model=args.lead)
+                    digest = verify_context.prepare(source, dict(thread=sid, turn=prior, total=total), provider)
+                args.after_context = sid, prior, digest
+                (args.root / sid).write_text(json.dumps(dict(provider=provider, model=args.lead, turn=prior,
+                                                           control=True, count=4)))
             if recover:
-                with ExitStack() as stopped, redirect_stdout(StringIO()), self.assertRaises(ValueError):
+                with redirect_stdout(StringIO()), ExitStack() as stopped, self.assertRaises(ValueError):
                     check.run(args, stopped, launch)
                 self.assertEqual(len(spawned), 1)
                 self.assertEqual(spawned[0].poll(), 0)
@@ -197,24 +239,31 @@ class TakeoverTests(unittest.TestCase):
                 old = dispatch.process(args.root, name.name)
                 self.assertTrue(old["frozen"])
                 self.assertEqual(check.handoff.pending(args.root)["action"], "clear")
+                with self.assertRaises(FileExistsError):
+                    check.claim(args.root, None)
                 sid = old["board"]["owner"]
                 args.recover = (name.name, old["sha256"], sid, json.loads((args.root / sid).read_text())["turn"])
             with redirect_stdout(output):
                 check.run(args, stack, launch)
+                stack.close()
             events = [json.loads(line) for line in output.getvalue().splitlines()]
             self.assertEqual(len(spawned), 3 if recover else 2)
             self.assertEqual(spawned[-2].poll(), 0)
             self.assertNotEqual(spawned[-2].pid, spawned[-1].pid)
-            done = events[-1]
-            self.assertEqual(done["event"], "verified")
-            self.assertIs(done["predates_turn"], recover)
+            done, = [e for e in events if e["event"] == "verified"]
+            self.assertEqual([e["status"] for e in events if e["event"] == "exit"], [0, 0])
+            self.assertIs(done["predates_turn"], False)
             self.assertGreaterEqual(done["sample_age_seconds"], 0)
-            self.assertEqual(done["calls"]["thread/start"], 1 if recover else 4)
+            self.assertEqual(done["calls"]["thread/start"], 1 if recover else 3 if prepared else 4)
             self.assertEqual(done["totals"]["turns"], 4 if recover else 6)
-            self.assertEqual(done["totals"]["attributed"], 3 if recover else 6)
+            covered = 3 if recover else 5 if prepared else 6
+            self.assertEqual(done["totals"]["attributed"], covered)
             self.assertEqual(done["totals"]["tokens"]["totalTokens"], 3 if recover else 6)
-            if not recover:
-                self.assertTrue(done["host_sample_match"])
+            self.assertTrue(done["host_sample_match"])
+            self.assertEqual(done["source_hooks"], 2)
+            self.assertEqual(done["signals"], 1)
+            self.assertEqual(done["candidates"], 1)
+            self.assertEqual(done["target_candidates"], 0)
             self.assertNotEqual(done["checkpoint"], done["sha256"])
             name, = args.root.glob("*.md")
             state = dispatch.process(args.root, name.name)
@@ -222,6 +271,11 @@ class TakeoverTests(unittest.TestCase):
             self.assertEqual(state["board"]["usage"]["turns"], 4)
             self.assertEqual(len(state["board"]["jobs"]), 2)
             self.assertEqual(len([j for j in state["board"]["jobs"].values() if "parent" in j]), 1)
+            with self.assertRaises(FileExistsError):
+                check.claim(args.root, None)
+            source = next(e["thread"] for e in events if e["event"] == "source")
+            with self.assertRaisesRegex(ValueError, "reserved"):
+                check.claim(args.root, (name.name, done["checkpoint"], source, uid()))
 
 
 if __name__ == "__main__":

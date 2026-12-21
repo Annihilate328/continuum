@@ -15,7 +15,8 @@ import source_manifest
 
 
 def verify():
-    names = git_inventory.payload_names()
+    helpers = {'skills/continuum/scripts/'+m+'.py' for m in portable.SKILL_MODULES}
+    names = git_inventory.payload_names() | helpers
     files = {p: git_inventory.current(p, names) for p in sorted(names)}
     controls = {'.gitignore', 'desktop/live/verify_source.py'}
     if not controls < names or b'/records/live/' not in files['.gitignore'].splitlines():
@@ -24,6 +25,8 @@ def verify():
     # Recompute the expected archive from actual source bytes, independent of the packager.
     expected = {path: raw.replace(b'\r\n', b'\n') for path, raw in files.items() if path not in controls}
     expected['README.md'] = expected.pop('desktop/live/LOCAL.md')
+    for source in helpers:
+        expected['desktop/live/'+source.rsplit('/',1)[1]] = expected.pop(source)
     expected['start.cmd'] = b'@echo off\r\ncall "%~dp0desktop\\live\\start.cmd" %*\r\nexit /b %errorlevel%\r\n'
     modules = {p.rsplit('/',1)[-1][:-3] for p in expected if p.endswith('.py')}
     for name, raw in expected.items():

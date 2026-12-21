@@ -1,6 +1,8 @@
 """Process-isolated Windows folder chooser. Only the operator's selection is returned."""
 import os
+from contextlib import closing
 from pathlib import Path
+import secrets
 import select
 import stat
 import subprocess
@@ -9,6 +11,95 @@ import threading
 import time
 
 PICKER=threading.Lock()
+
+
+def register(path, cmd):
+    """Register a directory or change its display name. No project work is started."""
+    import store
+    from oversight import require
+    add = cmd.get('action') == 'add'
+    require(set(cmd) == ({'action','root','name'} if add else
+            {'action','project_id','created_at','previous','name'}) and type(cmd['name']) is str,
+            '请核对项目名称和目录。')
+    root = folder(cmd['root'].strip()) if add and isinstance(cmd['root'], str) else None
+    name = cmd['name'].strip() or (Path(root).name if root else '')
+    require(0 < len(name) <= 100 and all(c.isprintable() for c in name), '项目名称需为 1 到 100 个可见字符。')
+    with closing(store._connect(path)) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        store._schema(db, initialize=add)
+        source = '本机 · 项目管理'
+        if add:
+            require(root, '请选择项目文件夹。')
+            row = db.execute('SELECT id,status FROM projects WHERE root_key=?', (store._path_key(root),)).fetchone()
+            if row:
+                require(row['status'] != 'trashed', '该目录已在回收站，请先恢复原项目。', 'conflict')
+                return dict(project=row['id'], existing=True)
+            pid = 'P-' + secrets.token_hex(6)
+            store.apply_in(db, dict(action='project.create', project_id=pid, source=source, root=root, name=name))
+        else:
+            pid = store._text(cmd, 'project_id')
+            row = store._require(db, 'projects', id=pid)
+            require(cmd['action'] == 'rename' and row['status'] != 'trashed' and row['name'] == cmd['previous']
+                    and row['created_at'] == cmd['created_at'], '项目已变化，请刷新后再试。', 'conflict')
+            if name != row['name']:
+                # An alias is independent of the execution scope and its version.
+                db.execute('UPDATE projects SET name=? WHERE id=?', (name,pid))
+                store.apply_in(db, dict(action='event.record', kind='project.display', source=source,
+                                        project_id=pid, evidence=dict(name=name, previous=row['name'])))
+        return dict(project=pid)
+
+
+def destination(path, cmd):
+    """Browser supplies record identifiers only. Never execute a file or follow a supplied path."""
+    from base64 import b64encode
+    import creation as work
+    import creation_files as files
+    import creation_render as render
+    import jobs
+    import dispatch_queue
+    import project_links
+    from oversight import require
+    import store
+    keys = {'action','project_id','created_at','receipt'}
+    preview = cmd.get('action') == 'view'
+    require(set(cmd) == (keys | {'index'} if preview else keys)
+            and (preview or cmd['action'] == 'open') and type(cmd['receipt']) is int, '请重新选择项目或成果。')
+    with jobs._transaction(path) as db:
+        pid = store._text(cmd, 'project_id')
+        link = next(iter(project_links.entries(db, pid)), None)
+        local = link or store._require(db, 'projects', id=pid)
+        require(local['created_at'] == cmd['created_at'] and (link or local['status'] != 'trashed'), '项目已变化。')
+        target = Path(folder(local['root']))
+        runtime = link['runtime'] if link else None
+        if preview or cmd['receipt']:
+            if link:
+                with project_links.source(path, link['root'], runtime, link) as (origin, project):
+                    data, runs = project_links.records(origin, project, results=True)
+            else:
+                data, runs, project = dispatch_queue.data_in(db), jobs.read(db, project_id=pid), local
+            _, identity = files.directory(str(target), empty=False)
+            parent = work._source(data, runs, project, cmd['receipt'], identity, runtime=runtime)
+            saved = next(e['evidence'] for e in data['events'] if e['id'] == cmd['receipt'])
+            target, _ = files.directory(saved['root'], parent['identity'], empty=False)
+            if preview:
+                i = cmd['index']
+                require(type(i) is int and 0 <= i < len(parent['files']), '请重新选择成果。')
+                info = parent['files'][i]
+                name = info['name']
+                with files._pin(target):
+                    files.directory(str(target), parent['identity'], empty=False)
+                    raw = files.verify_saved(target, [info])[name]
+                meta = saved['manifest'][i]
+                result = dict(name=name, text=raw.decode('utf8'), note=meta.get('preview_note'))
+                if meta.get('picture'):
+                    folder_path = work._view_dir(dict(uid=saved.get('file_uid', saved['uid'])))
+                    pictures = render.pictures(folder_path, saved['manifest'], runtime=runtime)
+                    picture = next(png for n, _, png in pictures if n == i)
+                    result['png'] = b64encode(picture).decode('ascii')
+                return result
+    require(os.name == 'nt', '可复制目录路径到文件管理器。')
+    os.startfile(folder(str(target)), 'explore')
+    return dict(opened=True)
 
 
 def folder(root):
