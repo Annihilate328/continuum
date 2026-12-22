@@ -140,7 +140,8 @@ def main():
     mode=cli.add_mutually_exclusive_group()
     mode.add_argument('--check',action='store_true',help='只检查程序、数据库和端口，不启动服务')
     mode.add_argument('--window',action='store_true',help='在 Windows 上单独启动本机服务，打开或复用控制台')
-    mode.add_argument('--backup',action='store_true',help='在停服时备份本机管理库')
+    mode.add_argument('--backup',action='store_true',help='停服备份，未变化时复用最近核验的副本')
+    mode.add_argument('--backup-new',action='store_true',help='即使内容相同也另存独立备份')
     mode.add_argument('--recover-copy',nargs=2,metavar=('ID','SHA256'),help='核验并恢复独立副本')
     mode.add_argument('--restore-missing',nargs=2,metavar=('ID','SHA256'),help='仅恢复至没有数据库和执行配置的空白目录')
     cli.add_argument('--no-browser',action='store_true',help='不打开浏览器')
@@ -162,11 +163,12 @@ def main():
         print('本次检查未执行 Git 或 Codex。请在原对话提出任务，查看页只用于核对进度与调控。')
         print(dict(same='当前工作区已在运行 · '+ADDRESS,free='本机服务可启动。',**reason)[state])
         return 2 if state in reason else 0
-    if args.backup or args.restore_missing:
+    if args.backup or args.backup_new or args.restore_missing:
         if state!='free':
             raise ValueError('离线备份或恢复前请先停止查看服务。')
-        if args.backup:
-            result=maintenance.backup(str(uuid.uuid4()))
+        if args.backup or args.backup_new:
+            result=maintenance.backup(str(uuid.uuid4()),fresh=args.backup_new)
+            print('已复用备份' if result['reused'] else '已创建备份',result['checked'],file=sys.stderr)
             print(result['id'],result['sha256'])
         else:
             print(maintenance.recover(*args.restore_missing,missing=True)['target'])

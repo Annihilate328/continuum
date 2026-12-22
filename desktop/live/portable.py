@@ -90,12 +90,7 @@ def write():
     raw=build()
     digest=hashlib.sha256(raw).hexdigest()
     out=ws.directory(ws.ROOT/'records/live',create=True)/('Continuum-Windows-'+digest[:12]+'.zip')
-    if not out.exists():
-        with out.open('xb') as stream:
-            stream.write(raw)
-    ws.safe(out)
-    if out.read_bytes()!=raw:
-        raise ValueError('Existing file differs from the selected program release')
+    ws.publish_bytes(out,raw)
     return dict(file=out.name,sha256=digest,bytes=len(raw),entries=len(payloads()))
 
 

@@ -84,15 +84,14 @@ def outcome(kind, result):
     passed = bool(code == 0 and success and ran > 0 and not truncated)
     status = '通过' if passed else '失败' if ran > 0 and code == 1 and not truncated else '未能确认'
     count = f'实跑 {ran} 项' if len(total) == 1 else '缺少完整统计'
-    tail = log[-1500:]
+    tail = '' if passed else '\n' + failures(log)
     if not passed:
-        tail = failures(log)
         if code == 124:
             status = '超时'
         if truncated:
             status += '，输出达到上限'
     return dict(passed=passed, exit_code=code, tests=max(ran, 0), output_sha256=ws.digest(log.encode()),
-                evidence=f'{kind} · {status} · {count} · 退出码 {code}\n' + tail)
+                evidence=f'{kind} · {status} · {count} · 退出码 {code}' + tail)
 
 
 def scope(names):

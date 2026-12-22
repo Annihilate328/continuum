@@ -126,9 +126,12 @@ def register(dbpath, tag, *, next_start=False):
         if not next_start and not path.exists():
             current = _files(HERE)
             require(_digests(current)==expected, '本机代码已变化，不能将其登记为原交付。')
-            with ZipFile(path,'x',compression=ZIP_DEFLATED) as bundle:
+            raw = io.BytesIO()
+            with ZipFile(raw,'w',compression=ZIP_DEFLATED) as bundle:
                 for key in sorted(current):
                     bundle.writestr(key, current[key])
+            require(raw.tell()<=MAX_ARCHIVE, '版本备份超过大小限制。')
+            ws.publish_bytes(path,raw.getvalue())
         after, last = _read_archive(folder, basename)
         require(_digests(after)==expected and set(accepted['changed']) ==
                 {name for name in after if before.get(name)!=after[name]},

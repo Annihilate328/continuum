@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import logging
 
 import creation_contract as contract
 import creation_files as files
@@ -86,6 +87,7 @@ class Check:
         self.draft = {}
         self.failed_files = {}
         self.proof = dict(attempts=[])
+        self.copies = {}
 
     def test(self, rows, manifest):
         attempts = self.proof['attempts']
@@ -95,12 +97,33 @@ class Check:
                 return a['run']
         folder = ws.directory(ws.base(self.group['uid'])) / f'check-{len(attempts)}'
         folder.mkdir()
+        identity = folder.stat()
         for row in rows:
             path = folder / row['name']
             ws.directory(path.parent, create=True)
             with path.open('xb') as stream:
                 stream.write(row['text'].encode())
-        return dict(project_tests.run(self.exe, folder, manifest), digest=digest)
+        result = project_tests.run(self.exe, folder, manifest)
+        self.copies[folder] = identity, manifest
+        return dict(result, digest=digest)
+
+    def release(self):
+        """Only after a durable candidate. Never discover or remove other attempts."""
+        for folder, (identity, manifest) in self.copies.items():
+            try:
+                ws.directory(folder)
+                names = [item['name'] for item in manifest]
+                with files._tree(folder, names) as handles:
+                    if not os.path.samestat(identity, folder.stat()):
+                        raise ValueError()
+                    files.verify_saved(folder, manifest, exact=True)
+                    for name in names:
+                        (folder / name).unlink()
+                for directory in reversed(handles):
+                    directory.rmdir()
+            except (OSError, ValueError):
+                logging.warning('自检副本已变化或仍被占用，请保留现场核对 %s', folder)
+        self.copies.clear()
 
     def check(self, call, args):
         self.proof.pop('sha256', None)

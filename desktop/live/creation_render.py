@@ -42,11 +42,13 @@ def snapshot(ext, text, motion=None, *, notes=None):
     browser = edge()
     if browser is None:
         return None
-    with tempfile.TemporaryDirectory(prefix='continuum-preview-', ignore_cleanup_errors=True) as name:
+    with tempfile.TemporaryDirectory(prefix='continuum-preview-') as name:
         root = Path(name).resolve()
         source, dest = root / 'static.html', root / 'preview.png'
         source.write_bytes(page(ext, text, motion, notes=notes).encode('utf8'))
-        args = [str(browser), '--headless', '--disable-background-networking', '--disable-sync',
+        # Keep Edge attached until stdout and the screenshot are complete, before removing its profile.
+        args = [str(browser), '--headless', '--edge-skip-compat-layer-relaunch',
+                '--disable-background-networking', '--disable-sync',
                 '--disable-extensions', '--disable-component-update', '--no-first-run',
                 '--disable-default-apps', '--no-default-browser-check', '--hide-scrollbars',
                 '--disable-features=Translate', '--host-resolver-rules=MAP * ~NOTFOUND',
@@ -115,12 +117,7 @@ def source_views(folder, rows, manifest, *, local):
             if local:
                 # A local CLI returns paths. The independent host consumes PNG bytes directly.
                 path = ws.directory(ws.SCRATCH / 'source-views', create=True) / (meta['picture'] + '.png')
-                try:
-                    with path.open('xb') as f:
-                        f.write(png)
-                except FileExistsError:
-                    ws.safe(path)
-                    require(path.read_bytes() == png, '已有预览与重绘结果不符。')
+                ws.publish_bytes(path, png)
             fresh[i] = (i, path, png)
     original = [item if i not in fresh else {} for i, item in enumerate(visible)]
     images = sorted([*pictures(folder, original), *fresh.values()], key=lambda v: v[0])

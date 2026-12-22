@@ -14,13 +14,14 @@ import sys
 import tempfile
 import uuid
 
-from verify_live import TESTS
+from verify_live import LIVE  # Set up the local module search path.
 import portable
 
 
 def unpack(raw,path):
+    assert path.parent.resolve().parent == Path(tempfile.gettempdir()).resolve()
+    assert path.parent.name.startswith('continuum-portable-')
     path.mkdir()
-    assert path.resolve().is_relative_to(TESTS.resolve())
     with ZipFile(io.BytesIO(raw)) as archive:
         files=archive.namelist()
         assert len(set(v.casefold() for v in files))==len(files)
@@ -96,9 +97,8 @@ def verify():
     assert portable.build()==raw
     if len(sys.argv)>1:
         assert Path(sys.argv[1]).read_bytes()==raw
-    with tempfile.TemporaryDirectory(dir=TESTS,prefix='.portable-') as folder:
+    with tempfile.TemporaryDirectory(prefix='continuum-portable-') as folder:
         target=Path(folder).resolve()
-        assert target.parent==TESTS.resolve() and target.name.startswith('.portable-')
         initial=target/'解压 便携工作区'
         restored=target/'恢复 副本'
         unpack(raw,initial)

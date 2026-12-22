@@ -1,5 +1,7 @@
 """Per-attempt project copies and Windows write-boundary checks for local development."""
 import hashlib
+import os
+import tempfile
 import re
 import stat
 import sys
@@ -18,7 +20,7 @@ def digest(raw):
     return None if raw is None else hashlib.sha256(raw).hexdigest()
 
 
-def safe(path,*,directory=False):
+def safe(path,*,directory=False,limit=MAX_BYTES):
     info=path.lstat()
     require(not stat.S_ISLNK(info.st_mode) and
             not getattr(info,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
@@ -26,8 +28,8 @@ def safe(path,*,directory=False):
     if directory:
         require(stat.S_ISDIR(info.st_mode),'需要普通目录')
     else:
-        require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=MAX_BYTES,
-                '需要 1 MiB 内的非空普通文件，禁止硬链接')
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and 0<info.st_size<=limit,
+                '需要大小在限制内的非空普通文件，禁止硬链接')
     return info
 
 
@@ -58,6 +60,26 @@ def directory(path,*,create=False,root=ROOT):
         safe(parent,directory=True)
     require(path.resolve()==path,'目录解析与登记路径不符')
     return path
+
+
+def publish_bytes(path, raw):
+    """Install a verified artifact without replacing existing content, including a concurrent write."""
+    folder=directory(path.parent,create=True)
+    if not os.path.lexists(path):
+        with tempfile.TemporaryDirectory(dir=folder,prefix='.publish-') as tmp:
+            stage=Path(tmp)/'content'
+            stage.write_bytes(raw)
+            require(stage.read_bytes()==raw,'暂存文件回读不一致。')
+            directory(folder)
+            try:
+                if os.name=='nt':
+                    stage.rename(path)
+                else:
+                    os.link(stage,path)
+            except FileExistsError:
+                pass
+    info=safe(path,limit=len(raw))
+    require(info.st_size==len(raw) and path.read_bytes()==raw,'已有文件与核验内容不同，保留原件。','conflict')
 
 
 def validate_name(relative):

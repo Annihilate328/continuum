@@ -27,6 +27,7 @@ python -B desktop/live/tests/verify_creation_versions.py
 python -B desktop/live/tests/verify_continuity.py
 python -B desktop/live/tests/verify_file_tree.py
 python -B desktop/live/tests/verify_retry_policy.py
+python -B desktop/live/tests/verify_storage.py
 python -B desktop/live/tests/verify_portable.py
 node --check desktop/live/monitor.js
 node --check desktop/live/monitor_graph.js
@@ -34,6 +35,8 @@ node --test desktop/live/tests/monitor.test.cjs
 ```
 
 多级目录的文件、版本和复用检查不需要宿主。获准在本机只读隔离环境执行项目测试时，给 `verify_file_tree.py` 加 `--sandbox` 可实跑 Python 和 Node.js 两套测试。已有本机记录时，可用 `verify_observer.py` 在隔离副本验证进度投影。真实对话、派发、登录和权限变更单独授权。
+
+日常验证使用独立临时目录。依赖项目路径检查或同卷发布时，在受控目录中单独暂存，结束后释放。`verify_storage.py` 离线检查备份去重、并发、恢复、写入中断和验收附件。整版核验只向 `release_checks.finish` 传入必要结果，需保留的截图以 `png` 字节提供，沿用当前预览的 1 MiB 上限。失败节选和截图按内容保存，路径与摘要写入原验收回执。测试原始输出和个人数据不进入发布包。
 
 正式入口为 `desktop/live/monitor.html`。首页按项目读取任务统计和本地 Git 摘要。详细提交、文件差异和成果按需读取。管理脚本仍可读取原有数据库快照。文件协作与原生进度登记复用同一份任务库。查看页不会读取其他宿主对话。
 

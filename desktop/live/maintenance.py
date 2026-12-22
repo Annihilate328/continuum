@@ -8,9 +8,9 @@ import os
 import re
 import shutil
 import sqlite3
-import secrets
 import stat
 import sys
+import tempfile
 
 import dispatch_queue
 import jobs
@@ -67,9 +67,13 @@ def _check(db, *, thorough=False):
     return {k:db.execute('SELECT count(*) FROM '+k).fetchone()[0] if k in tables else 0 for k in fields}
 
 
-def _lookup(root, ident, *, create=False):
+def _validate_id(ident):
     require(type(ident) is str and re.fullmatch('[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',ident),
             '请选择本机维护页登记的备份。','invalid')
+
+
+def _lookup(root, ident, *, create=False):
+    _validate_id(ident)
     return ws.directory(DB.parent/root/ident,create=create)
 
 
@@ -99,27 +103,53 @@ def _idle(dbpath):
         require(not dispatch_queue.busy(db), '仍有未处理回合、权限或协作，结束后再备份。')
 
 
-def backup(ident):
-    """A SQLite online backup includes committed WAL pages. No sidecars or permits are copied."""
+def backup(ident, *, fresh=False):
+    """Publish a complete pair or reuse the latest verified snapshot, including WAL changes."""
+    _validate_id(ident)
+    require(type(fresh) is bool, '备份选项无效。', 'invalid')
     ws.directory(DB.parent)
-    _ordinary(DB)
-    _idle(DB)
-    path=_lookup('backups',ident,create=True)
-    file=path/'control.db'
-    if file.exists():
-        return _verify(path,_meta(path)['sha256'])
-    require(not any(path.iterdir()), '原目录含其他文件，保留现场。')
     size=_ordinary(DB)
-    require(shutil.disk_usage(path).free>size*2+4*1024*1024, '本机空间不足。')
-    file.touch(exist_ok=False)
-    with closing(_read(DB)) as source, closing(sqlite3.connect(file)) as dest:
-        source.backup(dest)
-    with closing(_read(file,frozen=True)) as db:
-        counts=_check(db,thorough=True)
-    meta=dict(id=ident,schema=SCHEMA,at=stamp(),counts=counts,sha256=_hash(file),size=_ordinary(file))
-    with (path/'manifest.json').open('x',encoding='utf-8') as out:
-        json.dump(meta,out,sort_keys=True)
-    return _verify(path,meta['sha256'])
+    # Serialize offline writers as well as the viewer. Copy via a separate read-only handle.
+    with jobs._transaction(DB, write=True) as guard:
+        require(not dispatch_queue.busy(guard), '仍有未处理回合、权限或协作，结束后再备份。')
+        folder=ws.directory(DB.parent/'backups',create=True)
+        target=folder/ident
+        receipt=folder/'.receipts'/(ident+'.json')
+        if os.path.lexists(receipt.parent):
+            ws.directory(receipt.parent)
+            if os.path.lexists(receipt):
+                saved=json.loads(ws.read(receipt))
+                previous=_verify(_lookup('backups',saved['id']),saved['sha256'])
+                return dict(previous,reused=True,checked=saved['checked'])
+        if os.path.lexists(target):
+            path=_lookup('backups',ident)
+            return dict(_verify(path,_meta(path)['sha256']),reused=True,checked=stamp())
+        require(shutil.disk_usage(folder).free>size*2+4*1024*1024, '本机空间不足。')
+        with tempfile.TemporaryDirectory(dir=folder,prefix='.snapshot-') as tmp:
+            path=ws.directory(Path(tmp)/ident,create=True)
+            file=path/'control.db'
+            with closing(_read(DB)) as source, closing(sqlite3.connect(file)) as dest:
+                source.backup(dest)
+            digest=_hash(file)
+            if not fresh:
+                items,_=_list()
+                if items and items[0]['sha256']==digest:
+                    try:
+                        previous=_verify(_lookup('backups',items[0]['id']),digest)
+                    except (OSError, ValueError, sqlite3.Error):
+                        pass  # Never discard the new copy on the strength of a manifest alone.
+                    else:
+                        # Replay the same request against the same snapshot even if the live DB changes.
+                        saved=dict(id=previous['id'],sha256=digest,checked=stamp())
+                        ws.publish_bytes(receipt,json.dumps(saved).encode())
+                        return dict(previous,reused=True,checked=saved['checked'])
+            with closing(_read(file,frozen=True)) as db:
+                counts=_check(db,thorough=True)
+            meta=dict(id=ident,schema=SCHEMA,at=stamp(),counts=counts,sha256=digest,size=_ordinary(file))
+            with (path/'manifest.json').open('x',encoding='utf-8') as out:
+                json.dump(meta,out,sort_keys=True)
+            path.rename(target)
+            return dict(_verify(_lookup('backups',ident),digest),reused=False,checked=stamp())
 
 
 def recover(ident, digest, *, missing=False):
@@ -137,24 +167,24 @@ def recover(ident, digest, *, missing=False):
         require(all(f.name=='control.db' for f in parent.iterdir()),'副本目录中有其他文件，保留现场。')
     if missing or not destination.exists():
         # Validate the complete copy before making it visible as control.db.
-        stage=destination.with_name('restore-'+secrets.token_hex(16)+'.pending')
-        with (folder/'control.db').open('rb') as source,stage.open('xb') as out:
-            shutil.copyfileobj(source,out)
-            out.flush()
-            os.fsync(out.fileno())
-        require(_hash(stage)==digest, '备份在复制时发生变化，停止恢复。','conflict')
-        with closing(_read(stage,frozen=True)) as db:
-            require(_check(db,thorough=True)==meta['counts'],'暂存数据与备份不符。')
-        ws.directory(destination.parent)
-        if missing:
-            require(not any(os.path.lexists(DB.parent/key) for key in
-                      ('control.db-wal','control.db-shm','control.db-journal','access.json','usage.json')),
-                    '管理目录状态变化，暂存副本未启用。')
-        if os.name=='nt':
-            stage.rename(destination)  # Windows rename refuses an existing destination.
-        else:
-            os.link(stage,destination)
-            stage.unlink()
+        with tempfile.TemporaryDirectory(dir=destination.parent,prefix='.restore-') as tmp:
+            stage=Path(tmp)/'control.db'
+            with (folder/'control.db').open('rb') as source,stage.open('xb') as out:
+                shutil.copyfileobj(source,out)
+                out.flush()
+                os.fsync(out.fileno())
+            require(_hash(stage)==digest, '备份在复制时发生变化，停止恢复。','conflict')
+            with closing(_read(stage,frozen=True)) as db:
+                require(_check(db,thorough=True)==meta['counts'],'暂存数据与备份不符。')
+            ws.directory(destination.parent)
+            if missing:
+                require(not any(os.path.lexists(DB.parent/key) for key in
+                          ('control.db-wal','control.db-shm','control.db-journal','access.json','usage.json')),
+                        '管理目录状态变化，暂存副本未启用。')
+            if os.name=='nt':
+                stage.rename(destination)  # Windows rename refuses an existing destination.
+            else:
+                os.link(stage,destination)
     require(_hash(destination)==digest, '已有副本或文件发生变化。未覆盖已有文件。','conflict')
     with closing(_read(destination,frozen=True)) as db:
         require(_check(db,thorough=True)==meta['counts'], '恢复后的数据与备份不符。')
@@ -306,8 +336,8 @@ def command(server,cmd):
             if action=='protect':
                 import backup_health
                 return backup_health.protect(server,cmd)
-            if action=='backup' and set(cmd)=={'action','id'}:
-                return backup(cmd['id'])
+            if action=='backup' and set(cmd)-{'fresh'}=={'action','id'}:
+                return backup(cmd['id'],fresh=cmd.get('fresh',False))
             if action=='recover' and set(cmd)=={'action','id','sha256'}:
                 _idle(DB)
                 return recover(cmd['id'],cmd['sha256'])

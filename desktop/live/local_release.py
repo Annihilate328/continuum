@@ -66,9 +66,7 @@ def command(server,cmd):
     target=directory/name
     if build:
         require(digest==cmd['sha256'],'当前文件已变化。请重新检查生成范围。','conflict')
-        if not target.exists():
-            with target.open('xb') as stream:
-                stream.write(raw)
+        ws.publish_bytes(target,raw)
     saved=None
     if target.exists() or target.is_symlink():
         require(maintenance._ordinary(target)<=32*1024*1024,'包文件体积异常，请核实原件。')

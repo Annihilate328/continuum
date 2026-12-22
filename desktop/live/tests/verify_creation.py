@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import sys
 import tempfile
+from unittest.mock import patch
 
 LIVE = Path(__file__).resolve().parents[1]
 ROOT = LIVE.parents[1]
@@ -61,7 +62,10 @@ def check(render=False):
             preview = LIVE / 'tests'
             with tempfile.TemporaryDirectory(dir=preview) as temp:
                 snapshots = Path(temp).resolve() / 'snapshots'
-                creation_render.make(snapshots, rows, manifest)
+                before = set(p.iterdir())
+                with patch.object(tempfile, 'tempdir', str(p)):
+                    creation_render.make(snapshots, rows, manifest)
+                assert set(p.iterdir()) == before, 'Browser profile left behind'
                 views = list(creation_render.pictures(snapshots, manifest))
                 assert len(views) == 2 and all(len(png) > 100 and png[1:4] == b'PNG' for _, _, png in views)
                 assert {rows[i]['name'] for i, _, _ in views} == {paths[1].name, paths[-1].name}

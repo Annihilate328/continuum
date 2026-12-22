@@ -34,7 +34,7 @@ def read_only(db):
 
 @contextmanager
 def backup():
-    with tempfile.TemporaryDirectory(prefix=".accept-", dir=TESTS) as directory:
+    with tempfile.TemporaryDirectory(prefix="continuum-accept-") as directory:
         db = Path(directory) / DATABASE.name
         with read_only(DATABASE) as src, closing(sqlite3.connect(db)) as dst:
             src.backup(dst)

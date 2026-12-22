@@ -686,6 +686,8 @@ def _turn(server, group, role):
         if role == 'review':
             status = 'pending' if eligible(dict(stages, review=body)) else 'blocked'
         _finding(db, group, role, status, body['summary'])
+    if checker and not body.get('checkpoint') and checker.proof == job['receipts']['finished']['self_check']:
+        checker.release()
     return body
 
 

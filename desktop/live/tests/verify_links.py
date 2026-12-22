@@ -47,7 +47,7 @@ def check_rework(rows, jobs, runtime):
 
 def verify(runtime, root):
     add = dict(action='link', root=str(root), runtime=str(runtime), name='')
-    with TemporaryDirectory(dir=TESTS) as folder:
+    with TemporaryDirectory(prefix='continuum-link-') as folder:
         db = Path(folder) / 'control.db'
         pid = project_links.change(db, add)['project']
         assert project_links.change(db, add) == dict(project=pid, existing=True)

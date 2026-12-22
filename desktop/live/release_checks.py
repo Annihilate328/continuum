@@ -141,6 +141,32 @@ def begin(dbpath, task, workflow):
                     required=proof['required'], program_sha256=proof['program_sha256'])
 
 
+def _reports(folder, start, outcomes):
+    """Use the testing event for identity. No check names or external paths in filenames."""
+    from project_tests import failures
+    require(type(start) is int and start > 0, '缺少验收起点。')
+    reports = {}
+    for name, row in outcomes.items():
+        text = row['text']
+        record = reports[name] = dict(at=row['at'], sha256=ws.digest(text.encode()))
+        parts = []
+        if row['exit'] != 0 and text:
+            parts.append(('txt', failures(text).encode()))
+        if 'png' in row:
+            png = row['png']
+            require(type(png) is bytes and png.startswith(b'\x89PNG\r\n\x1a\n')
+                    and png.endswith(b'IEND\xaeB`\x82') and len(png)<=ws.MAX_BYTES,
+                    '验收截图应为 1 MiB 内的 PNG。')
+            parts.append(('png', png))
+        for ext, raw in parts:
+            digest = ws.digest(raw)
+            path = folder/'evidence'/str(start)/(digest+'.'+ext)
+            ws.publish_bytes(path,raw)
+            record.setdefault('files',[]).append(dict(path=path.relative_to(folder).as_posix(),
+                                                      type=ext, sha256=digest, size=len(raw)))
+    return reports
+
+
 def finish(dbpath, task, workflow, start, outcomes):
     """Bind observed exit statuses and output digests. No command, path or result from the browser."""
     with jobs._transaction(dbpath, write=True) as db:
@@ -154,7 +180,7 @@ def finish(dbpath, task, workflow, start, outcomes):
         digest = session['evidence']['sha256']
         require(all(session['evidence'].get(k) == v for k,v in proof.items()), '计划或验收已变化。')
         require(type(outcomes) is dict and set(outcomes) <= set(proof['required']), '结果不在检查清单内。')
-        results, logs = [], {}
+        results = []
         for name, row in outcomes.items():
             require(type(row) is dict and 'exit' in row and isinstance(row.get('text'),str)
                     and isinstance(row.get('at'),str), '缺少真实退出状态或完成记录。')
@@ -162,11 +188,11 @@ def finish(dbpath, task, workflow, start, outcomes):
                 require(_package_result(name, row['text'], proof['program_sha256']),
                         '核验脚本未回报同一份程序包指纹，请复验。')
             results.append(dict(name=name, sha256=digest, exit=row['exit']))
-            logs[name] = dict(at=row['at'], sha256=hashlib.sha256(row['text'].encode()).hexdigest())
         check = check_matrix.evaluate(proof['required'], results, version['sha256'])
+        logs = _reports(quality._directory(dbpath), start, outcomes)
         key = _record(db, f, task, 'checked', **proof, start=start, sha256=digest,
                       observed=version['sha256'], results=results, reports=logs, **check)
-        return dict(event=key, **check)
+        return dict(event=key, reports=logs, **check)
 
 
 def require_release(db, project, task, link, approval):
@@ -222,6 +248,7 @@ def inspect(db, f):
                      and released['evidence'].get('program_sha256') == package)
     return dict(**proof, current=current['sha256'], tested=tested, count=current['count'],
                 program_sha256=package, program_verified=package_ok,
+                reports=checked['evidence'].get('reports', {}) if checked else {},
                 states=verdict['states'], passed=passed, delivered=delivered,
                 release=reported_id(released), checked=reported_id(checked), start=reported_id(start))
 

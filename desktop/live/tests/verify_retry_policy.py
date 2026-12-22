@@ -196,6 +196,7 @@ def workflow(folder, work, outcome):
         view = session.call('make_files', args)
         first = view['candidate']['digest']
         if hosted:
+            assert not list(work.glob('*/check-*')), '已落库的候选不应留下自检副本'
             def tool(name):
                 reply, value = chat_host.tool_output(session, name, {})
                 assert reply['success'], reply
@@ -265,6 +266,7 @@ def workflow(folder, work, outcome):
             return
         if recovery:
             assert view['candidate']['checkpoint']['check'] == 1
+            assert (work/session.group['uid']/'check-1'/name).read_text() == 'pass'
             assert not any(view[k] for k in ('can_test','can_review','can_save','eligible_digests'))
             blocked(session.call, 'deliver_files', dict(digest=first))
             blocked(session.call, 'test_files', {})
