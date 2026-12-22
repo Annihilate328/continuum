@@ -202,7 +202,9 @@ def verify_write(client,env):
     primary=source(env.probe,env.root)
     expected=digest(read(source_path))
     require(expected==digest(read(other))==digest(read(primary)),'隔离探针与实际源码不匹配')
-    protected=list(dict.fromkeys([other,primary,ROOT/PROBE,ROOT/'desktop/live/app.js',*env.protected]))
+    protected=list(dict.fromkeys([other,primary,source(PROBE),source('desktop/live/monitor.js'),*env.protected]))
+    for path in protected:
+        safe(path)
     code="""
 import hashlib,os,pathlib,sys
 p=pathlib.Path(sys.argv[1])

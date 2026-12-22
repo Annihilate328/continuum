@@ -6,6 +6,9 @@ import tempfile
 
 from verify_creation import LIVE, ROOT, blocked, files
 import creation_versions as versions
+import workspaces as ws
+import bridge
+from contextlib import closing
 import local_service
 import project_tests
 
@@ -78,6 +81,19 @@ def check():
     print('Nested paths, exact tree, selected inputs, reuse, collisions, links, edition and byte checks passed.')
 
 
+def write_boundary():
+    with tempfile.TemporaryDirectory(dir=LIVE / 'tests') as tmp:
+        base = Path(tmp).resolve()
+        env = ws.Environment(base/'own', base/'peer')
+        for folder in (env.folder, env.peer):
+            ws.materialize(folder, {ws.PROBE: ws.read(ws.source(ws.PROBE))})
+        with closing(bridge.Channel(local_service.installed_codex(), env.folder)) as client:
+            bridge.initialize(client)
+            proof = ws.verify_write(client, env)
+        assert proof['protected_count'] == 3 and proof['main_denied'] and proof['peer_denied']
+        print('Write confined to disposable copy. Peer and two primary files protected.')
+
+
 def sandbox():
     for paths in (PY, NODE):
         rows, manifest = bundle(paths)
@@ -98,6 +114,10 @@ def sandbox():
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--sandbox', action='store_true')
+    cli.add_argument('--write-boundary', action='store_true')
+    args = cli.parse_args()
     check()
-    if cli.parse_args().sandbox:
+    if args.write_boundary:
+        write_boundary()
+    if args.sandbox:
         sandbox()

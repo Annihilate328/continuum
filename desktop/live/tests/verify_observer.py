@@ -132,7 +132,8 @@ def verify():
         for path in ('run', 'command', 'creation', 'control', 'setup', 'plan', 'dispatch', 'goal', 'flow',
                      'idea', 'permission', 'delivery', 'git/commit', 'git/publish', 'reconcile', 'measure'):
             assert request(path, body={}, token=key)[0] == 404
-        assert request('local', body={'action':'recover'}, token=key)[0] == 403
+        for action in ('recover','protect','preview','release.check','release.create','delivery.publish'):
+            assert request('local', body={'action':action}, token=key)[0] == 403
         with patch('node_runtime._run') as run:
             assert request('local?node')[0] == 403
             assert request('local?node', token=key)[0] == 200

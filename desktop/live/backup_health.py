@@ -6,7 +6,6 @@ import sqlite3
 
 import backup_delta
 import maintenance as local
-import oversight
 
 
 def digest(value):
@@ -70,20 +69,3 @@ def diagnose(server):
         return status
     except (OSError,sqlite3.Error,TypeError,ValueError,KeyError,RecursionError):
         return dict(status,state='invalid' if 'total' in status else 'unavailable')
-
-
-def protect(server,cmd):
-    require=oversight.require
-    require(set(cmd)=={'action','id','stamp'} and type(cmd['stamp']) is str,
-            '请用本次体检提供的操作。','invalid')
-    before=diagnose(server)
-    require(before.get('stamp')==cmd['stamp'] and before['authorized'] and
-            before['state'] in ('absent','behind') and not before['busy'] and not before['unresolved'],
-            '条件已变化或有未确认的操作。请重新体检，未重发任务。','conflict')
-    # The regular backup path verifies the database, creates only, and checks for live work again.
-    value=local.backup(cmd['id'])
-    after=diagnose(server)
-    require(after['state']=='current' and after['id']==value['id'] and after['sha256']==value['sha256']
-            and after['same']==before['total'] and not after['busy'] and not after['unresolved'],
-            '备份后仍有差异，请保留已有副本并重新体检。','conflict')
-    return dict(backup=value,coverage=after)

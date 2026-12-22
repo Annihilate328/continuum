@@ -39,8 +39,6 @@ FILES = {
     '/monitor.js': ('monitor.js', 'text/javascript'),
     '/monitor_graph.js': ('monitor_graph.js', 'text/javascript'),
 }
-# Kept empty for older program-only manifest readers.
-GOAL_UI, PROJECT_UI = {}, {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -172,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def state_view(self):
         # Only compatibility clients ask for the full ledger and its legacy projections.
-        import checkpoint, delivery, development, git_recovery, home_approvals, orchestrator
+        import checkpoint, development, git_recovery, home_approvals, orchestrator
         import oversight, project_memory, project_trash, resource_advice, share_monitor, template_access
         data,runs = snapshot(self.server.db)
         data['share_summary']=share_monitor.summary(data,runs)
@@ -192,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
                 if (g:=development.options(self.server,data,pid))]
         data['development_permits']=scopes
         data['templates']=template_access.project(self.server,data)
-        data['delivery_ready']=delivery.ready(data)
+        data['delivery_ready']=None  # Historical receipts remain visible, publication is retired.
         data['resource_advice']=resource_advice.inspect(self.server,data,runs)
         data['reconcilable_flows']=[f['id'] for f in data.get('flows',[])
                                     if live_scope(self.server,data,f)]
@@ -282,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
                 if cmd == {'action':'check-node'} and not self.server.review_only:
                     return self.node_status(probe=True)
                 if cmd.get('action') == 'backup' and not self.server.review_only:
-                    return self.reply(200, maintenance.command(self.server,cmd))
+                    return self.reply(200, maintenance.backup_request(self.server,cmd))
                 return self.reply(403, {})
         except store.StoreError as exc:
             return self.reply({'conflict':409,'blocked':409,'not_found':404}.get(exc.code,400),

@@ -10,14 +10,14 @@ from source_manifest import normalize
 import workspaces as ws
 
 MODULES = """
-adaptive autonomy backup_delta backup_health brand_assets bridge checkpoint contracts coordination delivery development local_service
+adaptive autonomy backup_delta backup_health brand_assets bridge checkpoint contracts coordination development local_service
 creation creation_check creation_contract creation_files creation_html creation_render creation_versions creation_motion project_trash
 agent_models dialogue chat_host dialogue_relay observer project_tests project_links retry_policy
 dispatch_queue goal_match goals git_workspace remote_display tracking_state git_inventory git_changes change_scope git_commit
-git_targets push_refs git_recovery push_outcome home_approvals jobs launch local_folder local_release release_scope maintenance
-memory_digest memory_scope node_runtime orchestrator oversight portable preset_checks
-project_inventory project_memory quality receipt_export resource_advice resource_pool resources share_monitor share_evidence
-roadmap schedule_export server store team_load team_pacing team_rules
+git_targets push_refs git_recovery push_outcome home_approvals jobs launch local_folder maintenance
+memory_digest memory_scope node_runtime operator_prompt orchestrator oversight portable preset_checks
+project_inventory project_memory quality resource_advice resource_pool resources share_monitor share_evidence
+roadmap server store team_load team_pacing team_rules
 git_batch source_manifest startup_status restart_guard template_access template_migration scope_names scope_history scope_proposal
 build_identity check_matrix release_checks workspace_index version_alignment workspace_package version_delta wait_metrics workspaces
 """.split()

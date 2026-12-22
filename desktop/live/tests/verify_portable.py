@@ -39,6 +39,9 @@ def unpack(raw,path):
         assert set(manifest['files'])==set(files)-{portable.MANIFEST}
         assert all(hashlib.sha256((path/k).read_bytes()).hexdigest()==v for k,v in manifest['files'].items())
     assert not (path/'records').exists()
+    assert (path/'desktop/live/operator_prompt.py').is_file()
+    assert not any((path/'desktop/live'/n).exists() for n in
+                   ('index.html','app.js','decision_view.js','delivery.py','local_release.py'))
 
 
 def python(code):
@@ -79,6 +82,7 @@ except KeyboardInterrupt:
                 with urlopen(url+'api/state',timeout=6) as r:
                     return json.load(r)
             current=state()
+            assert current['delivery_ready'] is None
             assert not current['execution'] and not current['jobs'] and not current['metering']
             with urlopen(Request(url+'api/local',headers={'X-Continuum':current['nonce']}),timeout=8) as r:
                 result=json.load(r)

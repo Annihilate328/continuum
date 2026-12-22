@@ -1,5 +1,0 @@
-.task-path{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;padding:10px 0;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
-.task-path a{overflow-wrap:anywhere;min-width:0;white-space:normal}
-.group-tabs{flex-wrap:wrap}
-.task-expand{font-size:13px;display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
-.task-expand small{max-width:28em}

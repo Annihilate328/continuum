@@ -323,39 +323,17 @@ def summary(server, files):
                 unavailable=bad,profile=profile,revision=revision)
 
 
-def command(server,cmd):
+def backup_request(server,cmd):
     with server.gate:
         require(Path(server.db)==DB,'此操作仅允许在本机正式管理目录使用。')
         ws.directory(DB.parent)
-        action=cmd.get('action')
+        require(cmd.get('action')=='backup' and set(cmd)-{'fresh'}=={'action','id'},
+                '备份请求字段不符。','invalid')
         try:
-            if action in ('release.check','release.create'):
-                import local_release
-                return local_release.command(server,cmd)
-            if action=='protect':
-                import backup_health
-                return backup_health.protect(server,cmd)
-            if action=='backup' and set(cmd)-{'fresh'}=={'action','id'}:
-                return backup(cmd['id'],fresh=cmd.get('fresh',False))
-            if action=='recover' and set(cmd)=={'action','id','sha256'}:
-                _idle(DB)
-                return recover(cmd['id'],cmd['sha256'])
-            if action=='preview' and set(cmd)=={'action','profile','revision'}:
-                import creation_files
-                import template_access
-                import template_migration
-                t,policy=_template(server)
-                require(t and type(cmd['revision']) is int and t['revision']==cmd['revision'],
-                        '无可用项目授权、模板已有变化或任务尚未结束。','conflict')
-                require(type(cmd['profile']) is str and 0<len(cmd['profile'])<=12000,
-                        '请粘贴一个本机模板。','invalid')
-                value=template_migration.import_profile(creation_files.parse(cmd['profile']))
-                template_access.baselines(value,policy)
-                return dict(project_id=server.access['project_id'],revision=t['revision'],value=value)
+            return backup(cmd['id'],fresh=cmd.get('fresh',False))
         except store.StoreError:
             raise
         except (KeyError,TypeError,ValueError,RecursionError) as exc:
-            raise store.StoreError('invalid','模板或备份格式不符。只接收无重复键、无额外字段的对应版本。') from exc
+            raise store.StoreError('invalid','备份清单或回执格式不符。') from exc
         except (OSError,sqlite3.Error) as exc:
             raise store.StoreError('conflict','无法核对本机数据。请保留现场，检查空间、权限和文件状态。') from exc
-        raise store.StoreError('invalid','未知维护请求')
