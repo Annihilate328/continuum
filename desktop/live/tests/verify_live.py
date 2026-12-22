@@ -356,11 +356,18 @@ class LiveAcceptance(unittest.TestCase):
             with isolated_service(db) as port:
                 state = self.state(request(port))
                 self.assertTrue(state["nonce"] != nonce, "重启未轮换 nonce")
-                self.assertEqual(state["events"],after["events"])
-                for key in ("projects","tasks"):
-                    self.assertEqual(len(state[key]),len(after[key]))
-                    for actual, saved in zip(state[key],after[key]):
+                # The backup contains trash, while the viewer keeps it separate.
+                hidden = {p["id"] for p in after["projects"] if p["status"]=="trashed"}
+                self.assertEqual({p["id"] for p in state["trash"]}, hidden)
+                for key in ("projects","tasks","events"):
+                    field = "id" if key=="projects" else "project_id"
+                    visible = [row for row in after[key] if row[field] not in hidden]
+                    self.assertEqual(len(state[key]),len(visible))
+                    for actual, saved in zip(state[key], visible):
                         self.assertEqual({field:actual[field] for field in saved},saved)
+                        if key=="events":
+                            self.assertEqual(actual,saved)
+                self.assertEqual(store.snapshot(db), after)
                 self.assertTrue(state["jobs"] == jobs, "重启回读的执行记录不一致")
                 headers = {"Origin": origin(port), "X-Continuum": nonce}
                 self.assertEqual(request(port, command, **headers)[0], 403)

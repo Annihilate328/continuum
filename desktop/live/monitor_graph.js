@@ -64,10 +64,11 @@ window.MonitorGraph = (() => {
         <dt>${ordered ? '下一回合' : '交给'}</dt><dd>${names(next)}</dd></dl>`);
   }
 
-  function attach(detail) {
-    active?.destroy();
+  function attach(detail, same) {
+    const last = same && active?.position();
+    active?.destroy(last?.full);
     const chart = $('detail').querySelector('.chart');
-    if (!chart) return;
+    if (!chart || !detail) return;
     const screen = $('screen'), box = chart.querySelector('.viewport');
     const nodes = detail.graph?.nodes || sequence(detail);
     const heading = $('chartTitle');
@@ -77,6 +78,7 @@ window.MonitorGraph = (() => {
     const cols = Math.max(...layers.map(el => el.children.length));
     const expand = chart.querySelector('[data-map=expand]');
     const slot = chart.parentNode, anchor = chart.nextSibling;
+    if (last?.full) screen.replaceChildren(chart);
     let width, height, scale, fit, x, y, start, drag, lastWidth, lastHeight;
     const clamp = (value,low,high) => Math.max(low, Math.min(high,value));
     function draw() {
@@ -85,6 +87,8 @@ window.MonitorGraph = (() => {
       y = limit(y, height*scale, box.clientHeight);
       stage.style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
       chart.querySelector('output').textContent = Math.round(scale*100) + '%';
+      chart.querySelector('[data-map=in]').disabled = scale >= 3;
+      chart.querySelector('[data-map=out]').disabled = scale <= Math.min(.5,fit);
       box.classList.toggle('movable', width*scale > box.clientWidth+1 || height*scale > box.clientHeight+1);
     }
     function layout(force = false) {
@@ -138,14 +142,14 @@ window.MonitorGraph = (() => {
     function full(on) {
       if (on) {
         screen.append(chart);
-        screen.showModal();
+        if (!screen.open) screen.showModal();
       } else {
         if (screen.open) screen.close();
         if (slot.isConnected && chart.parentNode === screen) slot.insertBefore(chart, anchor?.isConnected ? anchor : null);
       }
       expand.innerHTML = icon(on ? 'collapse' : 'expand',16);
       expand.setAttribute('aria-label', expand.title = on ? '退出全屏' : '全屏查看');
-      expand.focus({preventScroll:true});
+      if (!$('modal').open) expand.focus({preventScroll:true});
       layout(true);
     }
     screen.oncancel = e => { e.preventDefault(); full(false); };
@@ -203,13 +207,28 @@ window.MonitorGraph = (() => {
     const resize = new ResizeObserver(() => layout());
     resize.observe(box);
     resize.observe(slot);
-    layout();
-    active = { destroy() {
-      resize.disconnect();
-      if (screen.open) screen.close();
-      screen.replaceChildren();
-      screen.oncancel = active = null;
-    }};
+    if (last?.full) full(true);
+    else layout();
+    if (last && last.shape === shape() && last.scale && !last.fitted) {
+      scale = Math.max(Math.min(.5,fit), last.scale);
+      x = last.x; y = last.y;
+      draw();
+    }
+    const node = last?.focus;
+    if (node) [...box.querySelectorAll('[data-node]')].find(b => b.dataset.node === node)?.focus({preventScroll:true});
+    function shape() { return JSON.stringify(Object.keys(nodes).map(k => [k,nodes[k].depends])); }
+    active = {
+      position: () => ({scale,x,y,shape:shape(),fitted:scale === fit,full:screen.open,
+        focus:chart.contains(document.activeElement) && document.activeElement.dataset.node}),
+      destroy(keep) {
+        resize.disconnect();
+        active = null;
+        if (keep) return;
+        if (screen.open) screen.close();
+        screen.replaceChildren();
+        screen.oncancel = null;
+      }
+    };
   }
 
   return {markup, attach};

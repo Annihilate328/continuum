@@ -20,6 +20,21 @@ const bucket = status => ['cancelled','stopped','accepted','completed','pass'].i
 const pill = status => `<span class="pill ${status === 'cancelled' ? '' : bucket(status)}">${esc(statusText[status] || status)}</span>`;
 const date = iso => new Date(iso).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 const empty = text => `<p class="empty">${esc(text)}</p>`;
+let group = 'all', toastTimer;
+
+function notify(text) {
+  clearTimeout(toastTimer);
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 2600);
+}
+async function copy(value, title) {
+  try { await navigator.clipboard.writeText(value); notify(title+'已复制'); }
+  catch {
+    modal('复制'+title, `<label class="field">请手动复制<input readonly id="copyValue" value="${esc(value)}"></label>`);
+    $('copyValue').select();
+  }
+}
 const page = crypto.randomUUID();
 const modes = {off:'关闭', notice:'仅提醒', ask:'交接前确认', auto:'授权内自动交接'};
 const threadLink = (id, title) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
@@ -30,71 +45,161 @@ const elapsed = job => {
   const s = Math.round(ms/1000);
   return (s >= 60 ? Math.floor(s/60)+' 分 ' : '') + s%60+' 秒';
 };
-let state, revision = 0, timer, gitRead, shown = '', busy = false, stopped = false;
+let offline = false, state, revision = 0, timer, gitRead, shown = '', busy = false, stopped = false;
 
 async function request(path, body, options = {}) {
+  if (body && body.action !== 'leave' && (offline || stopped)) throw Error('请先刷新并核实本机连接。');
   const headers = {'X-Continuum-Page': page, 'X-Continuum-Hidden': document.hidden ? '1' : '0'};
   if (state) headers['X-Continuum'] = state.nonce;
   if (body) headers['Content-Type'] = 'application/json';
   const reply = await fetch('/api/' + path, {method:body ? 'POST' : 'GET', headers,
     body:body && JSON.stringify(body), cache:'no-store', ...options});
   const data = await reply.json();
-  if (!reply.ok) throw Error(data.error || '无法核对本机记录，请刷新。');
+  if (!reply.ok) throw Object.assign(Error(data.error || '无法核对本机记录，请刷新。'), {status:reply.status});
   return data;
 }
 
-function gitLine(git) {
-  if (git.state !== 'repository') return `<small title="${esc(git.message)}">${git.state === 'directory' ? '没有独立 Git 仓库' : 'Git 状态待核对'}</small>`;
-  const changes = git.changed == null ? '工作区待核对' : git.changed ? git.changed+' 个文件有改动' : '工作区干净';
-  const head = git.head || '暂无提交', branch = git.branch || '分离头指针';
-  const tracking = git.tracking;
-  const status = {same:'与本地跟踪记录一致', untracked:'未设置上游', unavailable:'缺少跟踪记录',
-    unknown:'差异待核对', unborn:'暂无提交'}[tracking.state] || `领先 ${tracking.ahead} · 落后 ${tracking.behind}`;
-  $('git').onclick = () => modal('本地 Git 版本', `<dl><dt>分支</dt><dd>${esc(branch)}</dd>
-    <dt>提交</dt><dd>${esc(head)}<br>${esc(git.subject)}</dd>
-    <dt>上游</dt><dd>${esc(git.upstream)} ${esc(status)}</dd>
-    <dt>工作区</dt><dd>${esc(changes)}</dd></dl><p class="muted">仅比较本地记录，不访问远端。</p>`);
-  return `<button title="查看本地 Git 版本与上游差异">${icon('code',16)}<strong>${esc(branch)}</strong>
-    <code>${esc(head.slice(0,8))}</code><span>${esc(changes)}</span>${icon('chevron',14)}</button>`;
+const branchArt = `<svg viewBox="0 0 310 163" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#f83866" stop-opacity="0"/><stop offset=".55" stop-color="#ff4778"/><stop offset="1" stop-color="#ed4267"/></linearGradient><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".8" fill="#fff" opacity=".18"/></pattern></defs><rect width="100%" height="100%" fill="url(#dots)"/><g fill="none" stroke-width="2.6"><path d="M76 127H153C205 127 177 53 230 53H324" stroke="url(#g)"/><path d="M100 91H240Q268 91 268 120T310 149M117 91Q145 91 145 62T188 33H310" stroke="#b1abce" opacity=".23"/><path d="M144 127H244Q281 127 281 90T320 53" stroke="#fe6683" opacity=".36"/></g><g fill="#242b40" stroke-width="2.5" stroke="#f55278"><circle cx="154" cy="127" r="5"/><circle cx="193" cy="88" r="5"/><circle cx="251" cy="53" r="7" fill="#fff"/><circle cx="251" cy="53" r="14" opacity=".2" fill="none"/></g></svg>`;
+const hashButton = id => id ? `<button class="hash" data-hash="${esc(id)}" title="复制完整提交号 ${esc(id)}"><code>${esc(id.slice(0,7))}</code>${icon('file',14)}</button>` : '';
+const delta = lines => lines ? `<span class="delta"><b>+${lines[0]}</b> <b>−${lines[1]}</b></span>` : '';
+function branchRows(branches) {
+  const group = (title,rows) => `<div class="refGroup"><h3>${esc(title)} <small>${rows.length}</small></h3>` +
+    rows.map(r=>{
+      const track = r.track?.replace('ahead ','领先 ').replace('behind ','落后 ').replace('gone','跟踪记录缺失');
+      return `<div class="entry ref"><button class="inspect" data-ref="${esc(r.ref)}" data-current="${r.current}" title="查看此分支的提交">
+        <strong>${icon('code',16)} ${esc(r.name)} ${r.current?'<em>当前</em>':''}</strong>
+        <small>${r.at?date(r.at):''}　${esc(r.subject)}</small></button>
+        <span>${r.local ? esc(r.upstream ? r.upstream+' · '+(track || '一致'):'未设置上游') : '远程跟踪'}
+        <small>${r.current?'当前工作区':r.unique==null?'':r.unique?'有独有提交':'已包含在当前提交中'}</small></span>${hashButton(r.id)}</div>`;
+    }).join('')+'</div>';
+  const local = branches.filter(b=>b.local), remote = branches.filter(b=>!b.local);
+  return `<div class="bar"><h2>分支</h2><label class="search">${icon('search',16)}<input id="branchSearch" type="search" placeholder="搜索分支" aria-label="搜索分支"></label></div>
+    <p class="muted">选择分支可查阅其提交。仅比较本机记录，其他分支的独有提交均相对当前工作区分支判断。</p>`+
+    group('本地分支',local) + [...new Set(remote.map(b=>b.name.split('/')[0]))].sort().map(key=>
+      group('远程跟踪 · '+key,remote.filter(b=>b.name.startsWith(key+'/')))).join('') +
+    `<p id="noRef" ${branches.length?'hidden':''}>${branches.length?'没有匹配的分支。':'尚无分支记录。'}</p>`;
 }
 
-// Selecting another task must not discard a pending read for the same project.
-async function refreshGit(project, force) {
+function commitRows(git,ref) {
+  const {branches=[], commits=[], offset=0}=git;
+  const current=branches.find(b=>b.current);
+  return `<div class="bar"><h2>提交记录</h2><select id="historyRef" aria-label="查看分支历史">
+    <option value="">当前 · ${esc(current?.name || git.branch || '分离头指针')}</option>
+    ${branches.filter(b=>!b.current).map(b=>`<option value="${esc(b.ref)}" ${ref===b.ref?'selected':''}>${b.local?'本地':'远程'} · ${esc(b.name)}</option>`).join('')}</select></div>
+    <p class="muted">仅查看本地记录，不切换工作区。选择提交查看说明和文件变化。</p>
+    ${commits.map(c=>`<div class="entry"><button class="inspect" data-commit="${esc(c.id)}"><strong>${esc(c.subject)}</strong>
+    <small>${date(c.at)} ${branches.filter(b=>b.id===c.id).map(b=>`<em>${esc(b.name)}</em>`).join('')}</small></button>${hashButton(c.id)}</div>`).join('') || empty('暂无提交记录')}
+    <div class="bar">${offset?`<button data-offset="${Math.max(0,offset-30)}">上一页</button>`:''}
+    ${git.more?`<button data-offset="${offset+commits.length}">下一页</button>`:''}</div>`;
+}
+
+function gitLine(git, full, tab='work', ref='') {
+  if (git.state !== 'repository') return empty(git.message || 'Git 状态待核对')+
+    (ref ? '<button data-tab="history">回到当前分支</button>' : '');
+  const {tracking:t,changed,counts:c,lines,commits=[],head,branch} = git;
+  const relation = {untracked:'未设置上游', unavailable:'缺少跟踪记录',unknown:'差异待核对',unborn:'暂无提交'}[t.state] ||
+    `领先 ${esc(t.ahead)}　落后 ${esc(t.behind)}`;
+  const time = commits[0]?.at ? '最近提交 · '+date(commits[0].at) : '';
+  const summary = `<div class="top"><article class="hero">${branchArt}
+    <div class="bar"><strong>Git 版本</strong><small>${time}</small></div>
+    <div class="row">${icon('code',24)}<h2>${esc(branch || '分离头指针')}</h2>${hashButton(head)}</div>
+    <p>${esc(git.subject || (head ? '提交摘要暂不可用' : '尚无提交'))}</p>
+    <button class="refs" data-tab="branches">${git.local ?? '—'} 个本地分支　${git.remote ?? '—'} 个远程跟踪分支 ${icon('right',15)}</button>
+    <div class="foot">${t.state==='same' ? `<b>${icon('checked',16)}与本地跟踪记录一致</b>` : ''}
+      <code>${esc(git.upstream)}</code>${relation}</div></article>
+    <article class="panel work"><div class="bar"><h2>工作区</h2>
+      ${!full && changed ? `<button class="go" data-tab="work" data-changes>查看改动 ${icon('right',15)}</button>` : ''}</div>
+    <h3>${changed ?? '—'}<small>${changed == null ? '无法核对改动' : changed ? '个文件有改动' : '工作区干净'}</small></h3>
+    ${lines ? `<div class="row">${delta(lines)}<small>已跟踪文本行</small></div>
+      <meter min="0" max="${lines[0]+lines[1] || 1}" value="${lines[0]}" aria-label="新增行占比" ${lines[0]+lines[1] ? '' : 'hidden'}></meter>` : ''}
+    ${c ? `<div class="bar"><small>未暂存 ${c.unstaged}</small><small>已暂存 ${c.staged}</small>
+      <small>未跟踪 ${c.untracked}</small>${c.conflicts ? `<small>冲突 ${c.conflicts}</small>` : ''}</div>` : ''}</article></div>`;
+  if (!full) return summary;
+  const tabs = `<div class="tabs">${[['history','提交记录'],['branches','分支 · '+(git.local ?? '—')],['work','工作区 · '+(changed ?? '—')]].map(([key,title])=>
+    `<button data-tab="${key}" aria-pressed="${key===tab}">${title}</button>`).join('')}</div>`;
+  if (tab!=='work') return tabs+`<section class="panel pad">${tab==='branches'?branchRows(git.branches||[]):commitRows(git,ref)}</section>`;
+  const rows = git.files?.map(f => {
+    const [x,y] = f.status;
+    const type = x==='?' ? '未跟踪' : f.conflict ? '冲突' : x===' ' ? '未暂存' : y===' ' ? '已暂存' : '部分暂存';
+    const action = {M:'修改',D:'删除',A:'新增',R:'重命名',T:'类型变化'}[x===' '?y:x] || '';
+    return `<div class="entry"><button class="inspect" data-file="${esc(f.token)}"><code>${f.original?esc(f.original)+' → ':''}${esc(f.name)}</code></button> <span>${delta(f.lines)} ${action} ${type}</span></div>`;
+  }).join('');
+  return tabs + `<section class="panel pad" id="changes"><div class="bar"><h2>工作区改动 · ${esc(branch || "分离头指针")}</h2>${delta(lines)}</div>
+    <p>${c ? `已暂存 ${c.staged}　未暂存 ${c.unstaged}　未跟踪 ${c.untracked}${c.conflicts?'　冲突 '+c.conflicts:''}` : ''}</p>
+    <p class="muted">${git.captured ? date(git.captured)+' · ' : ''}仅比较本地记录。部分暂存的文件在两组中分别计数。行数相对当前提交统计，不含二进制与未跟踪文件。</p>
+    ${rows || empty(changed===0 ? '工作区干净' : '改动详情待核对。')}
+    ${git.files?.length < changed ? `<small>仅列前 ${git.files.length} 个文件</small>` : ''}</section>
+    `;
+}
+
+function gitQuery(project,full,ref,offset) {
+  const args = new URLSearchParams({project});
+  if (full) args.set('details','1');
+  if (ref) args.set('ref',ref);
+  if (offset) args.set('offset',offset);
+  return 'git?'+args;
+}
+
+async function refreshGit(project, force, full=false, options={}) {
   const box = $('git');
-  if (!gitRead || gitRead.project !== project) {
-    box.onclick = null;
-    box.replaceChildren();
-  } else if (!force && Date.now() - gitRead.at < 60000) return;
-  const current = {project, at:Date.now()};
+  const {tab='history',ref='',offset=0}=options;
+  const key = JSON.stringify([project,full,ref,offset]);
+  const same = gitRead?.key===key;
+  if (!same) box.replaceChildren();
+  else if (!force && Date.now() - gitRead.at < 60000 && gitRead.tab===tab) return;
+  if (same && !force && gitRead.data && Date.now()-gitRead.at<60000) {
+    gitRead.tab=tab;
+    box.innerHTML=gitLine(gitRead.data,full,tab,ref);
+    return;
+  }
+  const current = {project,key,tab,at:Date.now()};
   gitRead = current;
   if (!project) return;
-  const git = await request('git?project=' + encodeURIComponent(project)).catch(() => ({message:'Git 状态待核对'}));
-  if (current !== gitRead || stopped) return;
-  box.onclick = null;
-  box.innerHTML = gitLine(git);
+  const git = await request(gitQuery(project,full,ref,offset))
+    .catch(() => ({message:'Git 状态读取失败，请刷新本机记录。'}));
+  if (current !== gitRead || stopped || (git.project && git.project !== project)) return;
+  current.data=git;
+  const search = same && box.querySelector?.('#branchSearch');
+  const focused = search && search===document.activeElement;
+  box.innerHTML = gitLine(git,full,tab,ref);
+  if (search && $('branchSearch')) {
+    $('branchSearch').value = search.value;
+    if (focused) $('branchSearch').focus({preventScroll:true});
+    $('branchSearch').dispatchEvent(new Event('input',{bubbles:true}));
+  }
+}
+
+function filterResult(rows, selected, key, group) {
+  const counts = {all:0, live:0, issue:0, done:0};
+  const tasks = rows.filter(t => {
+    if (t.history_of && !key && t.id !== selected) return false;
+    if (key && !(t.title + ' ' + t.id + ' ' + (t.headline || '')).toLowerCase().includes(key)) return false;
+    const kind = bucket(t.status);
+    counts.all++;
+    counts[kind]++;
+    return group === 'all' || group === kind;
+  });
+  return {tasks, counts};
 }
 
 function list() {
-  if (!state) return;
+  if (!state || section!=='task') return;
   const key = $('find').value.trim().toLowerCase();
-  const group = $('status').value;
-  const current = state.tasks.filter(t => !t.history_of);
-  const tasks = state.tasks.filter(t => (!t.history_of || key || state.detail?.id === t.id)
-    && (!group || bucket(t.status) === group)
-    && (t.title + ' ' + t.id + ' ' + (t.headline || '')).toLowerCase().includes(key));
+  const {tasks, counts} = filterResult(state.tasks, state.detail?.id, key, group);
   $('count').textContent = tasks.length;
-  update('totals', [['live','进行中'],['issue','待处理'],['done','已结束']].map(([k,v]) =>
-    `<button data-filter="${k}" aria-pressed="${k === group}">${v}<b>${current.filter(t => bucket(t.status) === k).length}</b></button>`).join(''));
+  $('resetFilter').hidden = !key;
+  update('totals', [['all','全部'],['live','进行中'],['issue','待处理'],['done','已结束']].map(([k,v]) =>
+    `<button data-filter="${k}" aria-pressed="${k === group}">${v}<b>${counts[k]}</b></button>`).join(''));
   const html = tasks.map(t => {
     const activity = t.history_of ? '历史尝试' : t.edition ? `版本 ${esc(t.edition)} · ${t.returned ? '已交付' : '已保存'}` :
-      t.working ? esc(t.working) : t.active ? t.active+' 个回合执行中' : t.jobs ? t.jobs+' 个回合' :
+      t.working ? esc(t.working) : t.running ? t.running+' 个回合执行中' : t.jobs ? t.jobs+' 个回合' :
       t.assignments ? t.assignments+' 项分工' : '';
     return `<button class="task" data-task="${esc(t.id)}" aria-current="${state.detail?.id === t.id}">
       <span class="bar">${pill(t.status)}<time>${date(t.updated)}</time></span>
       <strong title="${esc(t.title)}">${esc(t.headline || t.title)}</strong>
       <span class="bar"><code>${esc(t.id)}</code><span>${activity}</span></span></button>`;
   }).join('');
-  update('list', html || empty(state.linkError ? '关联记录暂不可用。' : state.tasks.length ? '没有符合条件的任务。' : '项目还没有任务。'));
+  update('list', html || empty(state.linkError ? '关联记录暂不可用。' : counts.all ? `其他状态有 ${counts.all} 条结果，点“全部”查看。` : state.tasks.length ? '没有符合条件的任务。' : '项目还没有任务。'));
   showDetail(tasks);
 }
 
@@ -105,6 +210,15 @@ function update(id, html) {
   box.innerHTML = html;
   box.rendered = html;
   if (task || filter) [...box.children].find(el => task ? el.dataset.task === task : el.dataset.filter === filter)?.focus({preventScroll:true});
+}
+
+function jobUsage(jobs) {
+  const sum = key => {
+    const values = jobs.map(j => j[key]).filter(Number.isFinite);
+    return values.length ? values.reduce((n,v) => n+v,0).toLocaleString('zh-CN') : '待核对';
+  };
+  const missing = jobs.filter(j => j.used == null || j.cached == null).length;
+  return `<p class="line usage">已记录用量 · 非缓存 ${sum('used')} · 缓存 ${sum('cached')} tokens${missing ? ' · '+missing+' 个回合数据不全' : ''}</p>`;
 }
 
 function jobLine(job, open=false) {
@@ -126,19 +240,24 @@ function testReport(check, prefix='') {
 
 function detailMarkup(view) {
   const d = view.detail, folders = view.ledger && !view.readonly;
-  if (view.linkError) return `<h2>暂时无法读取关联项目</h2>${empty(view.linkError)}`;
-  if (!view.project) return `<h2>添加一个项目</h2>${empty('选择本机文件夹或关联已有记录，任务仍在原对话提出。')}
-      ${folders ? '<button class="primary" data-add>添加项目</button>' : ''}`;
   if (!d) return empty('从原对话开始协作，进度和检查结果会回到这里。');
   const row = view.tasks.find(t => t.id === d.id);
-  const source = d.draft_task ? `<button data-task="${esc(d.draft_task)}">查看未交付的原稿</button>`
-    : d.parent?.task_id ? `<button data-task="${esc(d.parent.task_id)}">查看来源版本 ${esc(d.parent.edition)}</button>`
-    : d.parent ? '<small>来源为项目中选定的文件</small>' : '';
+  const linked = new Set([view.owner]);
+  function link(id,title) {
+    if (!id || linked.has(id)) return '';
+    linked.add(id);
+    return threadLink(id,title);
+  }
+  const source = (d.draft_task ? `<button data-task="${esc(d.draft_task)}">查看未交付的原稿</button>` : '') +
+    (d.parent?.task_id && d.parent.task_id !== d.draft_task ? `<button data-task="${esc(d.parent.task_id)}">查看来源版本 ${esc(d.parent.edition)}</button>`
+    : d.parent && !d.parent.task_id ? '<small>来源为项目中选定的文件</small>' : '');
   const body = [`<div class="bar detail-meta"><div class="row">${pill(row.status)}<code>${esc(d.id)}</code><time>更新于 ${date(row.updated)}</time></div>
-    ${threadLink(d.owner || d.native, '回到原对话')}</div><h2>${esc(row.headline || row.title)}</h2>`];
-  if (d.stop || d.manual) body.push(`<section class="hold">${icon('warning',18)}
-    <div><strong>${d.manual ? '等待人工审核' : '任务已停止'}</strong>
-    <p>${esc(d.stop)}</p>${d.manual ? '<p>请回到原对话说明调整意见。更改策略不会重启任务。</p>' : ''}</div></section>`);
+    <div class="row">${link(d.owner || d.native,'任务原对话')}
+      <button data-copy>复制任务链接</button><button data-back>返回列表</button></div></div><h2>${esc(row.headline || row.title)}</h2>`];
+  if (d.stop || d.manual || row.status==='approval') body.push(`<section class="hold">${icon('warning',18)}
+    <div><strong>${d.manual ? '等待人工审核' : row.status==='approval' ? '等待确认' : '任务已停止'}</strong>
+    <p>${esc(d.stop)}</p>${d.manual || row.status==='approval' ? '<p>请在原对话核对依据并说明调整意见。更改策略不会重启任务。</p>' : ''}
+      ${!d.owner && !d.native && !view.owner ? '<button data-reason>复制任务编号和原因</button>' : ''}</div></section>`);
   if (d.files) body.push(`<div class="delivery"><div class="bar"><strong>${icon('checked',17)} ${d.returned ? '原对话已交付' : '文件已保存'} · ${d.edition ? '版本 '+esc(d.edition) : '#'+esc(d.receipt)}</strong>
     ${folders ? `<button data-open>${icon('folder',16)}打开成果目录</button>` : ''}</div>
     <div class="actions">${d.files.map((v,i) => !folders ? esc(v) :
@@ -156,8 +275,10 @@ function detailMarkup(view) {
   if (d.graph || d.owner && d.jobs.length) body.push(MonitorGraph.markup());
   if (d.owner) body.push(`<div class="line">${d.lead.model ? '主控 ' + modelReport(d.lead.model, d.lead.effort) : '当前对话主持'}
     ${d.pinned ? ' · 已指定模型' : ''} · 已用 ${d.jobs.length} / ${d.limit} 个子回合</div>`);
+  if (d.jobs.length) body.push(jobUsage(d.jobs));
   if (d.repair?.pause) {
     const r = d.repair;
+    const passLabel = v => v == null ? '待核对' : v ? '通过' : '未通过';
     body.push(`<dl class="metrics">
       <div><dt>已返工</dt><dd>${esc(r.revisions)} <small>次</small></dd></div>
       <div><dt>返工失败</dt><dd>${esc(r.failures)} <small>/ ${esc(r.pause)} 次暂停</small></dd></div>
@@ -165,12 +286,12 @@ function detailMarkup(view) {
       <div><dt>未用子回合</dt><dd>${Math.max(0,d.limit-d.jobs.length)}</dd></div></dl>`);
     if (d.audit) body.push(`<p>独立评审 · ${esc(d.audit)}</p>`);
     if (d.history?.length) body.push(`<details class="fold"><summary>历次修改与未解决问题</summary>${d.history.map((h,i) =>
-      `<p><strong>第 ${i+1} 稿</strong> · ${esc(h.summary)}</p><p>${esc(h.issue)}</p>${h.audit ? '<p>评审 · '+esc(h.audit)+'</p>' : ''}`).join('')}</details>`);
+      `<p><strong>第 ${i+1} 稿</strong> · ${esc(h.summary)}</p><p>${esc(h.issue)}</p>${h.audit ? `<p>评审 · ${esc(h.audit)}</p><p>下一稿项目测试 · ${passLabel(i+1 < d.history.length ? d.history[i+1].passed : d.verification?.passed)}</p>` : ''}`).join('')}</details>`);
   }
   if (d.handoffs?.length) body.push(`<details class="fold"><summary>主控交接 · ${d.handoffs.some(h => h.stage === 'accepted') ? '已接管' : '待接管'}</summary>
     ${d.handoffs.map(h => `<p>${date(h.at)} · ${h.stage === 'frozen' ? `原主控停写 · 占用 ${(100*h.used/h.window).toFixed(1)}% · 阈值 ${esc(h.threshold)}%` :
-    h.stage === 'accepted' ? threadLink(h.owner,'新主控已接管') : '接管结果已核对'}${h.remaining != null ? ' · 余 '+esc(h.remaining)+' 个子回合' : ''}</p>`).join('')}
-    ${d.returned && d.handoffs.at(-1).target ? threadLink(d.handoffs.at(-1).target,'在接管对话继续修改') : ''}</details>`);
+    h.stage === 'accepted' ? link(h.owner,'新主控已接管') || '新主控已接管' : '接管结果已核对'}${h.remaining != null ? ' · 余 '+esc(h.remaining)+' 个子回合' : ''}</p>`).join('')}
+    ${d.returned && d.handoffs.at(-1).target ? link(d.handoffs.at(-1).target,'在接管对话继续修改') : ''}</details>`);
   if (d.feedback || d.before) body.push(`<details class="fold"><summary>返工依据与上次检查</summary>
     ${d.before ? testReport(d.before, '上一稿 · ') : ''}<p class="copy">${esc(d.feedback)}</p></details>`);
   if (d.history_of) body.push(`<button data-task="${esc(d.history_of)}">返回已交付任务</button>`);
@@ -186,115 +307,356 @@ function detailMarkup(view) {
       <p>${esc(j.summary || j.progress)}</p></li>`).join('') + '</ol></details>');
   if (!d.jobs.length && !d.assignments.length && !d.graph) body.push(empty('这条任务尚无 Agent 执行记录。'));
   const goal = d.goal || row.title;
-  if (d.goal || goal !== row.headline) body.push(`<details class="fold"><summary>${d.goal ? '原始要求' : '完整任务名'}</summary>
+  if (goal !== (row.headline || row.title)) body.push(`<details class="fold"><summary>${d.goal ? '原始要求' : '完整任务名'}</summary>
     <p class="copy">${esc(goal)}</p></details>`);
   return body.join('');
 }
 
-function render() {
+const cards = new Map();
+let homeFilter = 'all';
+function homeData(project) {
+  const rows = project.activity || [];
+  const issues = rows.filter(t=>bucket(t.status)==='issue');
+  const live = rows.filter(t=>bucket(t.status)==='live').length;
+  const running = rows.reduce((n,t)=>n+t.running,0);
+  return {project,issues,live,running,updated:project.latest || project.created_at,all:project.total ?? rows.length};
+}
+
+function homeView(force=false) {
+  const list = state.projects.map(homeData).sort((a,b)=>b.updated.localeCompare(a.updated));
+  const stats = [['all','管理项目','folder',list.length],['live','活跃项目','pulse',list.filter(p=>p.live).length],
+    ['run','正在执行','timer',list.reduce((n,p)=>n+p.running,0)],['issue','待处理','warning',list.reduce((n,p)=>n+p.issues.length,0)]];
+  $('partial').hidden = !list.some(p=>p.project.unavailable);
+  update('summaryStats', stats.map(([k,title,glyph,n])=>`<button data-scope="${k}" aria-pressed="${k===homeFilter}">
+    <i class="tag ${k==='run'?'done':k}">${icon(glyph,21)}</i><span><small>${title}</small><b>${n}</b></span></button>`).join(''));
+  const key = $('projectSearch').value.toLowerCase().trim();
+  const filtered = list.filter(({project:p,live,running,issues}) =>
+    (p.name+' '+p.root).toLowerCase().includes(key) && ({all:true,live,run:running,issue:issues.length})[homeFilter]);
+  $('shelfTitle').textContent = ({all:'我的项目',live:'活跃项目',run:'正在执行的项目',issue:'有待处理事项的项目'})[homeFilter]+' · '+filtered.length;
+  update('cards',filtered.map(({project:p,issues,live,running,all,updated})=>`<button class="panel card" data-card="${esc(p.id)}">
+    <span class="bar"><strong>${icon(p.linked?'database':'folder',20)} ${esc(p.name)}</strong>
+      ${p.unavailable ? pill('unknown') : p.status==='paused' ? pill('paused') :
+      `<span class="pill ${running?'done':live?'live':''}">${running?'执行中':live?'活跃':'空闲'}</span>`}</span>
+    <small>${p.linked?'只读关联 · ':''}${esc(p.root)}</small>
+    <span class="repo"></span>
+    <span class="bar"><span>${p.unavailable?'记录暂不可用':`${all} 个任务　${live} 进行中${issues.length?'　'+issues.length+' 待处理':''}`}</span>
+    <small>${all?'最近活动':'添加于'} ${date(updated)}</small></span></button>`).join('') ||
+    empty(list.length?'没有匹配的项目。':state.readonly?'暂无项目。':'点击「添加项目」，选择一个已有文件夹或空目录。'));
+  const alerts = filtered.flatMap(({project:p,issues})=>issues.map(t=>`<button class="taskRow" data-jump="${esc(p.id)}" data-task="${esc(t.id)}">
+    <span>${esc(t.headline)}</span><span>${esc(p.name)}</span><span>${pill(t.status)}</span><span>查看任务 ${icon('right',14)}</span></button>`));
+  update('attention',alerts.length ? `<section class="panel recent"><div class="bar"><h2>需要关注</h2><small>${alerts.length} 项</small></div>${alerts.join('')}</section>` : '');
+  for (const id of cards.keys()) if (!list.some(p=>p.project.id===id)) cards.delete(id);
+  for (const b of $('cards').querySelectorAll('[data-card]')) {
+    const p = state.projects.find(p=>p.id===b.dataset.card), prev = cards.get(p.id);
+    if (force || !prev || prev.created!==p.created_at || Date.now()-prev.at>60000)
+      cards.set(p.id,{at:Date.now(),created:p.created_at,html:prev?.created===p.created_at?prev.html:null});
+    const job = cards.get(p.id);
+    b.querySelector('.repo').innerHTML = job.html || '正在读取本机版本…';
+    if (job!==prev) loadCard(p.id,job);
+  }
+}
+
+let loading = 0;
+const waiting = [];
+async function loadCard(id,job) {
+  if (loading>=2) await new Promise(resolve=>waiting.push(resolve));
+  else loading++;
+  try {
+    if (section!=='home' || cards.get(id)!==job || stopped) return;
+    const git = await request('git?project='+encodeURIComponent(id)+'&brief=1').catch(()=>({}));
+    if (cards.get(id)!==job || stopped) return;
+    job.html = git.state==='repository' && git.project===id ?
+      `<b>${icon('code',17)} ${esc(git.branch || '分离头指针')}</b><small>${git.local} 个本地分支</small><span>${git.changed==null?'改动待核对':git.changed?git.changed+' 个文件有改动':'工作区干净'}</span>` :
+      git.state==='directory'?'未使用独立 Git 仓库':'Git 状态待核对';
+    const card = [...$('cards').children].find(b=>b.dataset.card===id);
+    if (card) card.querySelector('.repo').innerHTML = job.html;
+  } finally {
+    if (waiting.length) waiting.shift()();
+    else loading--;
+  }
+}
+
+$('projectSearch').oninput = () => homeView();
+$('landing').onclick = e => {
+  const b=e.target.closest('button');
+  if (!b || stopped) return;
+  const {scope,card,jump,task}=b.dataset;
+  if (scope) { homeFilter=scope; homeView(); }
+  if (card) refresh(card,null,false,'overview',true);
+  if (jump) openTask(jump,task,false,{group:'issue'});
+};
+
+const pageNames = {home:'首页',overview:'项目总览',task:'任务列表',versions:'Git 版本',settings:'协作设置'};
+let gitView = {};
+function gitOptions(params) {
+  const tab = params.get('tab');
+  if (['branches','work'].includes(tab)) return {tab};
+  return {tab:'history',ref:params.get('ref')||'',offset:Number(params.get('offset'))||0};
+}
+function showVersion(tab,ref='',offset=0) {
+  refresh(state.project,null,false,'versions',true,{git:{tab,ref,offset}});
+}
+$('git').oninput = e => {
+  if (e.target.id!=='branchSearch') return;
+  const key=e.target.value.trim().toLowerCase();
+  let count=0;
+  for (const b of $('git').querySelectorAll('[data-ref]')) {
+    b.parentNode.hidden=!b.dataset.ref.toLowerCase().includes(key);
+    if (!b.parentNode.hidden) count++;
+  }
+  for (const group of $('git').querySelectorAll('.refGroup')) group.hidden=!group.querySelector('.ref:not([hidden])');
+  $('noRef').hidden=!!count;
+};
+$('git').onchange = e => {
+  if (e.target.id==='historyRef') showVersion('history',e.target.value);
+};
+$('git').onclick = e => {
+  const b=e.target.closest('button');
+  if (!b || stopped) return;
+  const {tab,ref,commit,file,offset}=b.dataset;
+  if (tab) return showVersion(tab);
+  if (ref) return showVersion('history',b.dataset.current==='true'?'':ref);
+  if (offset!=null) return showVersion('history',gitView.ref,Number(offset));
+  if (!commit && !file) return;
+  const current=gitRead, title=commit?'提交详情':'文件变化';
+  act(async()=>{
+    const data=await request(gitQuery(state.project,true,gitView.ref,gitView.offset)+(commit?'&commit='+commit:'&file='+file));
+    if (current!==gitRead || current.tab!==gitView.tab || data.project!==state.project || section!=='versions') return;
+    if (data.state!=='repository') throw Error(data.message);
+    const d=data.detail;
+    modal(title, d ? `<code>${esc(commit)}</code><pre>${esc(d.body)}</pre>
+      ${d.changes.map(([status,path])=>`<div class="entry"><code>${esc(status)}　${esc(path)}</code></div>`).join('')}
+      ${d.limited?'<small>仅显示前 12000 字和最多 300 个文件。</small>':''}` :
+      `<strong>${esc(b.textContent)}</strong><pre>${esc(data.patch || '没有可显示的文本变化')}</pre>${data.limited?'<small>仅显示前 50000 字。</small>':''}`);
+  });
+};
+let lastTask, section = 'home', missing = '', lastSync = '';
+function overview(rows) {
+  const {counts,tasks:current} = filterResult(rows, null, '', 'all');
+  const active = rows.reduce((n,t) => n + (t.running ?? t.active ?? 0), 0);
+  const latest = current.sort((a,b) => b.updated.localeCompare(a.updated)).slice(0,5);
+  return `<section class="panel status"><div class="bar"><h2>任务概况</h2><small>当前执行回合 ${active}</small></div>
+    <div class="stats">${[['all','全部任务','list'],['live','进行中','timer'],['issue','待处理','warning'],['done','已结束','checked']].map(([k,name,glyph]) =>
+      `<button data-group="${k}"><i class="tag ${k}">${icon(glyph,21)}</i><span><small>${name}</small><b>${counts[k]}</b></span></button>`).join('')}</div></section>
+    <section class="panel recent"><div class="bar"><h2>最近任务</h2><small>按任务记录时间显示</small></div>
+    ${latest.length ? `<div class="taskRow"><span>任务名称</span><span>编号</span><span>状态</span><span>记录时间</span></div>` : empty('从原对话开始协作，进度会显示在这里。')}
+    ${latest.map(t => `<button class="taskRow" data-task="${esc(t.id)}" title="${esc(t.title)}"><span>${esc(t.headline || t.title)}</span><code>${esc(t.id)}</code><span>${pill(t.status)}</span><time>${date(t.updated)}</time></button>`).join('')}</section>`;
+}
+
+function displaySection(force) {
+  const p = choice(), error = state.linkError || missing;
+  const home = section==='home';
+  $('landing').hidden = !home;
+  $('home').setAttribute('aria-current',String(home));
+  $('path').hidden = home;
+  $('addHome').hidden = !home || state.readonly;
+  $('addHome').disabled = $('add').disabled;
+  $('pages').hidden = !p;
+  document.title = [pageNames[section],p?.name,'Continuum'].filter(Boolean).join(' · ');
+  $('title').textContent = pageNames[section];
+  $('total').textContent = state.tasks.filter(t => !t.history_of).length;
+  for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));
+  $('missing').hidden = home || (!!p && !error);
+  if (!$('missing').hidden) update('missing',error ? `${esc(error)} <button id="recover">${state.linkError ? '重新读取' : p ? '返回项目总览' : '返回首页'}</button>` :
+    state.readonly ? '目前没有可查看的项目。' : '点我的项目旁的 ＋，添加项目或只读关联。');
+  const tasks = section==='task' && p && !error;
+  $('dashboard').hidden = !home && (!p || !!error || tasks);
+  $('columns').hidden = $('totals').hidden = !tasks;
+  $('git').hidden = !['overview','versions'].includes(section);
+  $('overview').hidden = section!=='overview';
+  $('preferences').hidden = section!=='settings';
+  if (home) homeView(force);
+  else if (tasks) list();
+  else if (section==='overview' && p && !error) update('overview',overview(state.tasks));
+  else if (section==='settings' && p && !error) {
+    const rule = state.repair?.repair, pref = state.policy?.context;
+    const descriptions = {models: Object.entries(state.preference?.models || {}).map(([k,v])=>esc(state.roles[k])+' · '+label(v)).join('　'),
+      editRepair:rule && `${state.repair.inherited ? '继承全局' : '项目独立'} · 自检 ${rule.checks} 次 · ${rule.turns} 个子回合 · 失败 ${rule.pause} 次暂停`,
+      context:pref && modes[pref.mode] + (pref.mode==='off' ? '' : ' · 提醒 '+pref.warn+'%') +
+        (state.context?.window ? ' · 上次采样 '+(100*state.context.used/state.context.window).toFixed(1)+'%' : '')};
+    for (const [id,title,glyph] of [['models','Agent 模型','models'],['editRepair','纠错策略','sliders'],['context','上下文与交接','context']]) {
+      $(id).hidden = !descriptions[id];
+      update(id,`${icon(glyph,20)}<span><strong>${title}</strong><small>${descriptions[id] || ''}</small></span>${icon('right',16)}`);
+    }
+  }
+}
+
+const compactRail = matchMedia('(max-width:1080px)');
+function placePages(nav) {
+  const current = $('projects').querySelector('[data-current=true]');
+  const parent = current && !compactRail.matches ? current.parentNode : $('rail');
+  if (parent !== nav.parentNode) parent.insertBefore(nav, parent === $('rail') ? $('rail').querySelector('.spacer') : null);
+  if (current) {
+    const button = current.querySelector('[data-project]');
+    button.setAttribute('aria-controls','pages');
+    nav.setAttribute('aria-label',button.textContent.trim()+' 项目导航');
+  }
+}
+compactRail.addEventListener('change', () => placePages($('pages')));
+
+function render(force) {
   const project = choice();
-  $('project').textContent = project ? project.name : '尚无项目';
+  $('project').textContent = project ? project.name : section==='home' ? '项目管理' : '尚无项目';
   $('path').textContent = project ? project.root : '可以先添加目录，也可以直接在原对话里开始。';
   $('path').title = project?.root || '';
   $('linked').hidden = !project?.linked;
   const ledger = project?.linked ? project.ledger : state.ledger;
   $('ledger').textContent = (project?.linked ? '只读记录库' : '本机记录库') + (ledger ? ' · ' + ledger : '');
   $('ledger').title = ledger || '';
+  $('preferences').inert = false;
   $('add').disabled = state.readonly || !state.ledger;
-  $('overview').hidden = !project || !!state.linkError;
-  $('context').hidden = !state.policy;
-  $('editRepair').hidden = !state.repair;
-  if (project && state.policy) {
-    const c = state.context, pref = state.policy.context;
-    const usage = c?.window ? `<progress value="${Number(c.used)}" max="${Number(c.window)}"></progress>上次采样 ${(100*c.used/c.window).toFixed(1)}% · ` : '';
-    const strategy = {off:'自动交接未开启',notice:'仅提醒 '+pref.warn+'%',ask:'交接前确认 '+pref.at+'%',auto:'自动交接 '+pref.at+'%'};
-    $('context').innerHTML = `${icon('context',16)}${usage}${esc(strategy[pref.mode])}`;
-    $('context').title = '上下文与主控交接' + (c?.window ? ' · 上次采样 '+date(c.at) : '');
-    $('context').disabled = false;
-  }
   update('owner',threadLink(state.owner,'当前主对话'));
-  update('projects', state.projects.map(p => `<div class="project-item" data-current="${p === project}">
+  const pages = $('pages');
+  update('projects', state.projects.map(p => `<div class="project-group"><div class="project-item" data-current="${p === project}">
     <button data-project="${esc(p.id)}" aria-current="${p === project}" title="${esc(p.root)}">
       ${icon(p.linked ? 'database' : 'folder',17)}<span>${esc(p.name)}${p.status === 'paused' ? ' · 暂停' : ''}</span></button>
     <button class="more" data-settings="${esc(p.id)}" aria-label="${esc(p.name)} 项目设置" title="项目设置" aria-haspopup="menu" aria-expanded="false">${icon('more',18)}</button>
-    </div>`).join(''));
-  $('models').disabled = !state.preference;
+    </div></div>`).join(''));
+  placePages(pages);
   $('stop').disabled = false;
   $('bin').disabled = state.readonly;
   const binLabel = '回收站 · ' + state.trash.length;
   $('bin').setAttribute('aria-label', binLabel);
   $('bin').innerHTML = icon('archive') + '<span>' + binLabel + '</span>';
-  list();
+  displaySection(force);
 }
 
 function showDetail(tasks) {
   const selected = tasks.find(t => t.id === state.detail?.id);
-  const hint = state.detail && !selected ? (tasks.length ? '选择一条筛选结果查看详情。' : '调整筛选条件后再查看任务。') : '';
-  const key = JSON.stringify([state.project, state.readonly, state.linkError, hint || state.detail, selected]);
-  if (key === shown || $('screen').open) return;
+  const hint = state.detail && !selected ? (tasks.length ? '选择一条结果查看详情，或在搜索框中按 Enter 打开第一条。' : '清除筛选后可返回原任务。') : '';
+  const key = JSON.stringify([state.project, state.readonly, state.linkError, state.owner, hint || state.detail, selected]);
+  if (key === shown) return;
   const pane = $('detail'), same = pane.dataset.task === selected?.id && pane.dataset.project === state.project;
-  const open = same ? [...pane.querySelectorAll('details.fold')].map(el => el.open) : [];
+  const keys = () => {
+    const seen = new Map();
+    return [...pane.querySelectorAll('details')].map(el => {
+      const title = el.querySelector('summary').textContent.trim().split(' · ')[0];
+      const n = seen.get(title) || 0;
+      seen.set(title,n+1);
+      return [title+n,el];
+    });
+  };
+  const open = new Map(same ? keys().map(([k,el]) => [k,el.open]) : []);
   const html = hint ? empty(hint) : detailMarkup(state);
-  if (pane.rendered !== html || !same) {
+  if (pane.rendered !== html || !same || $('screen').open) {
     if (!same) pane.scrollTop = 0;
+    pane.rendered = null;
     update('detail', html);
-    pane.querySelectorAll('details.fold').forEach((el,i) => { if (i < open.length) el.open = open[i]; });
-    MonitorGraph.attach(state.detail);
+    for (const [k,el] of keys()) if (open.has(k)) el.open = open.get(k);
+    MonitorGraph.attach(selected && state.detail, same && !!pane.querySelector('.chart'));
   }
   pane.dataset.project = state.project || '';
   pane.dataset.task = selected?.id || '';
   shown = key;
 }
 
-async function refresh(project = state?.project, task = state?.detail?.id, force = false) {
+function remember() {
+  if (!history.state || missing) return;
+  history.replaceState({...history.state, group, find:$('find').value, top:$('list').scrollTop, detail:$('detail').scrollTop},'');
+}
+
+async function refresh(project=state?.project, task=state?.detail?.id, force=false, nextPage=section, push=false, saved=null) {
   if (stopped) return;
-  const id = ++revision;
+  const id = ++revision, previousTask = state?.detail?.id;
   clearTimeout(timer);
+  if (push) remember();
   const params = new URLSearchParams();
-  if (project) params.set('project', project);
-  if (task) params.set('task', task);
+  if (nextPage==='home') { project=null; params.set('home','1'); }
+  else if (project) params.set('project',project);
+  if (task && nextPage==='task') params.set('task',task);
   try {
-    const next = await request('observe?' + params);
+    const next = await request('observe?'+params);
     if (id !== revision) return;
-    const changed = state?.project !== next.project || state?.nonce !== next.nonce;
-    if (state?.project !== next.project) {
-      $('find').value = $('status').value = '';
-      $('list').scrollTop = 0;
-    }
-    state = next;
-    render();
-    if (changed) {
-      closeOptions();
-      const current = $('projects').querySelector('[aria-current=true]');
-      if (current && matchMedia('(max-width:1080px)').matches) {
-        $('projects').scrollLeft = current.parentNode.offsetLeft - $('projects').offsetLeft;
+    const switched = state?.project !== next.project, changed = switched || state?.nonce !== next.nonce;
+    const entered = changed || section !== nextPage;
+    const absent = (project && project !== next.project) || (nextPage==='task' && task && !next.linkError && task !== next.detail?.id);
+    const previousMissing = missing;
+    missing = absent ? `没有找到指定的项目或任务（${[project,task].filter(Boolean).join(' / ')}）。` : '';
+    if (absent) {
+      next.detail = null;
+      if (project && project !== next.project) {
+        next.project = null; next.tasks = []; delete next.owner;
       }
     }
-    if (changed || force) revealSelection();
+    if ((switched || (missing && !previousMissing) || (next.linkError && !state?.linkError)) && $('modal').open && !busy) $('modal').close();
+    if (switched || absent || next.linkError) {
+      shown = '';
+      MonitorGraph.attach(null,false);
+      $('detail').rendered = null;
+      $('detail').replaceChildren();
+      $('detail').dataset.task = '';
+      $('detail').dataset.project = '';
+    }
+    if (entered || absent) {
+      closeOptions();
+      if ($('screen').open) $('screen').dispatchEvent(new Event('cancel'));
+      $('dashboard').scrollTop = 0;
+      if (push) window.scrollTo(0,0);
+    }
+    if (switched || saved) {
+      group = saved?.group || 'all';
+      $('find').value = saved?.find || '';
+      $('list').scrollTop = 0;
+    }
+    if (switched) lastTask = null;
+    if (nextPage==='task') lastTask = next.linkError ? task : next.detail?.id;
+    if (nextPage==='versions' && (entered || saved?.git)) {
+      gitView=saved?.git || {tab:'history'};
+      $('dashboard').scrollTop=0;
+    }
+    section = nextPage;
+    state = next;
+    offline = false;
+    if (section!=='home' || changed) cards.clear();
+    render(force);
+    if (changed || (trigger && !trigger.isConnected)) {
+      closeOptions();
+      const current = $('projects').querySelector('[data-project][aria-current=true]');
+      if (current && compactRail.matches)
+        $('projects').scrollLeft = current.parentNode.offsetLeft - $('projects').offsetLeft;
+      else if (current && !compactRail.matches) current.parentNode.parentNode.scrollIntoView({block:'nearest'});
+    }
+    if (saved && saved.top != null) {
+      $('list').scrollTop = saved.top || 0;
+      $('detail').scrollTop = saved.detail || 0;
+    } else if (entered || force || previousTask !== next.detail?.id) revealSelection();
     const selection = new URLSearchParams();
-    if (state.project) selection.set('p', state.project);
-    if (state.detail) selection.set('t', state.detail.id);
-    const hash = state.project ? '#task?' + selection : '';
-    if (location.hash !== hash) history.replaceState(null, '', location.pathname + location.search + hash);
-    $('sync').textContent = state.paused ? '已暂停新分工' : '本机 · ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    if (next.project) selection.set('p', next.project);
+    if (section==='task' && lastTask) selection.set('t',lastTask);
+    if (section==='versions') {
+      if (gitView.tab!=='history') selection.set('tab',gitView.tab);
+      if (gitView.ref) selection.set('ref',gitView.ref);
+      if (gitView.offset) selection.set('offset',gitView.offset);
+    }
+    const hash = section==='home' ? '#home' : next.project ? '#'+section+'?'+selection : '';
+    if (!missing && (location.hash !== hash || !history.state)) {
+      history[push && location.hash !== hash ? 'pushState' : 'replaceState'](saved || {},'',location.pathname+location.search+hash);
+    }
+    lastSync = new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    $('sync').textContent = '本机 · '+lastSync;
     $('sync').classList.toggle('online', !state.paused);
-    $('notice').hidden = Boolean(state.ledger);
-    if (!state.ledger) $('notice').textContent = '本机查看服务仍在运行旧版。空闲时重启服务，即可添加项目、设置交接并查看成果。';
-    refreshGit(state.project, changed || force);
+    $('notice').hidden = !!state.ledger && !state.paused;
+    $('notice').textContent = state.paused ? '已暂停新分工。已有记录仍可查看。' : !state.ledger ? '查看服务版本过旧，请在空闲时更新。' : '';
+    if (changed || absent || next.linkError) { gitRead = null; $('git').replaceChildren(); }
+    if (!missing && !next.linkError && !$('git').hidden) refreshGit(next.project,changed || force,section==='versions',section==='versions'?gitView:{});
   } catch (error) {
     if (id !== revision) return;
+    offline = true;
+    closeOptions();
     $('sync').textContent = '暂未同步';
     $('sync').classList.remove('online');
-    $('notice').textContent = '读取暂停，已保留上次结果。' + error.message;
+    $('notice').textContent = '连接未核实，请刷新。'+(lastSync ? '保留上次结果 '+lastSync+'。' : '')+error.message;
     $('notice').hidden = false;
+    $('addHome').disabled = $('add').disabled = $('stop').disabled = $('bin').disabled = true;
+    $('preferences').inert = true;
   } finally {
-    if (id === revision) timer = setTimeout(() => refresh(), document.hidden ? 60000 : 6000);
+    if (id === revision && !stopped) timer = setTimeout(() => missing || state?.linkError ? refresh(project,task) : refresh(), document.hidden ? 60000 : 6000);
   }
 }
 
 function revealSelection() {
   const box = $('list'), selected = box.querySelector('[aria-current=true]');
-  if (!selected || document.activeElement?.matches('input')) return;
+  if (!selected) return;
   if (selected.offsetTop < box.scrollTop || selected.offsetTop + selected.offsetHeight > box.scrollTop + box.clientHeight)
     box.scrollTop = selected.offsetTop - 6;
 }
@@ -303,6 +665,13 @@ new ResizeObserver(revealSelection).observe($('list'));
 function modal(title, body) {
   $('modalTitle').textContent = title;
   $('content').innerHTML = body;
+  $('content').onkeydown = e => {
+    if (!e.isComposing && e.key === 'Enter' && e.target.matches('#alias,#root,#runtime')) {
+      e.preventDefault();
+      ($('register') || $('rename'))?.click();
+    }
+  };
+  $('content').oninput = () => { $('error').hidden = true; };
   $('error').hidden = true;
   if (!$('modal').open) $('modal').showModal();
   $('modal').scrollTop = 0;
@@ -312,12 +681,14 @@ async function act(action) {
   if (busy) return;
   busy = true;
   $('error').hidden = true;
+  const dialog = $('modal');
+  if (dialog.open) { dialog.setAttribute('aria-busy', 'true'); $('content').inert = true; }
   try { await action(); }
   catch (e) {
     if (!$('modal').open) modal('未完成操作', '');
     $('error').textContent = e.message; $('error').hidden = false;
   }
-  finally { busy = false; }
+  finally { busy = false; dialog.removeAttribute('aria-busy'); $('content').inert = false; }
 }
 
 function choice(view=state) { return view.projects.find(p => p.id === view.project); }
@@ -327,17 +698,23 @@ const folderAction = cmd => request('project-records', cmd);
 const openFolder = (p, receipt=0) => act(() => folderAction({action:'open', ...identity(p), receipt}));
 
 function addProject() {
-  modal('添加项目', `<label class="field">本机项目文件夹<input id="root" placeholder="粘贴完整路径" autocomplete="off"></label>
-    <button data-choose="root">选择项目文件夹…</button>
+  const {initial,roles,channels}=state;
+  const pathField = (id,title,hint)=>`<label class="field">${title}<span class="pick">
+    <input required id="${id}" placeholder="${hint}" autocomplete="off"><button type="button" data-choose="${id}">${icon('folder',16)}选择目录</button></span></label>`;
+  modal('添加项目',`<div id="setup">
+    ${pathField('root','本机项目文件夹','选择目录或粘贴完整路径')}
     <label class="field">显示名称<input id="alias" maxlength="100" placeholder="默认使用文件夹名"></label>
     <label class="check"><input type="checkbox" id="link">关联另一套 Continuum 的项目记录（只读）</label>
-    <div id="linkFields" hidden>
-      <label class="field">对应的程序文件夹<input id="runtime" placeholder="含 records/live/control.db 的目录" autocomplete="off"></label>
-      <button data-choose="runtime">选择程序文件夹…</button>
-      <p class="muted">只读取与项目目录匹配的记录和对应的已验收文件。不会复制记录或更改原来的设置。</p>
-    </div>
-    <p id="localHelp">可选空目录或已有项目。仅登记路径，任务从原对话发起。</p>
-    <div class="actions"><button id="register" class="primary">添加项目</button></div>`);
+    <div id="linkFields" hidden>${pathField('runtime','对应的程序文件夹','含 records/live/control.db 的目录')}
+      <p class="muted">只读取匹配的记录和已验收文件，沿用原项目设置。</p></div>
+    <div id="localHelp"><h3>初始协作设置</h3>
+      <details open><summary>${icon('models')} Agent 模型</summary><div class="modelGrid">${modelFields(roles,channels,initial.models)}</div></details>
+      <details><summary>${icon('context')} 上下文与交接 <small id="modeSummary"></small></summary>${contextFields(initial.context)}</details>
+      <details><summary>${icon('sliders')} 纠错策略 <small id="repairSummary"></small></summary><div id="initialRepair"></div></details>
+      <p class="muted">仅保存新项目偏好。重复添加保留原设置。任务、采样与建聊仍需在对话中授权。</p>
+    </div></div><div class="actions"><button class="primary" id="register">添加项目</button></div>`);
+  const context=bindContext(initial.context);
+  const repair=repairSettings({channels,repair:initial.repair},true);
   $('link').onchange = () => {
     const linked = $('link').checked;
     $('linkFields').hidden = !linked;
@@ -351,11 +728,66 @@ function addProject() {
     });
   });
   $('register').onclick = () => act(async () => {
-    const action = $('link').checked ? {action:'link', runtime:$('runtime').value} : {action:'add'};
-    const {project} = await folderAction({...action, root:$('root').value, name:$('alias').value});
+    const linked=$('link').checked;
+    if (!$('root').reportValidity() || (linked && !$('runtime').reportValidity())) return;
+    if (!linked) {
+      const invalid=$('localHelp').querySelector('input:invalid,select:invalid');
+      if (invalid) {
+        invalid.closest('details').open=true;
+        invalid.reportValidity();
+        return;
+      }
+    }
+    const action = linked ? {action:'link', runtime:$('runtime').value} :
+      {action:'add',initial:{models:selectedModels(),context:context(),repair:repair()}};
+    const {project,existing} = await folderAction({...action,root:$('root').value,name:$('alias').value});
     $('modal').close();
-    await refresh(project, null, true);
+    notify(existing?'项目已存在，保留原设置':linked?'已关联只读项目':'已添加项目');
+    await refresh(project,null,true,'overview',true);
   });
+}
+
+function saveSettings(project, fields, message) {
+  return act(async () => {
+    try {
+      await request('agent-models', {...identity(project), ...fields});
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      const latest = await projectView(project);
+      const key = fields.scope ? 'repair' : fields.models ? 'preference' : 'policy';
+      const pref = latest[key], global = fields.scope === 'global';
+      const actual = fields.scope ? global ? pref.shared : pref.repair : pref.models || pref.context;
+      const draft = fields.scope ? fields.repair ?? pref.shared : fields.models || fields.context;
+      const names = {...latest.roles, mode:'方式', warn:'提醒阈值', at:'交接阈值', checks:'自检上限', turns:'总预算',
+        minutes:'时限', after:'评审阈值', pause:'暂停阈值', audits:'评审上限', model:'评审模型', early:'提前评审'};
+      const diff = Object.keys(actual).filter(k => actual[k] !== draft[k]).map(k =>
+        `<li>${esc(names[k] || k)}　${esc(actual[k])} → ${esc(draft[k])}</li>`);
+      if (fields.scope === 'project' && pref.inherited !== (fields.repair === null))
+        diff.unshift(`<li>继承全局　${pref.inherited ? '是 → 否' : '否 → 是'}</li>`);
+      const box = $('error');
+      box.hidden = false;
+      box.innerHTML = `设置已更新。${diff.length ? '已保存 → 本次草稿' : '当前值与草稿一致。'}
+        <ul>${diff.join('')}</ul><div class="row"><button id="reloadPref">载入最新值</button>
+        ${diff.length ? '<button id="applyDraft">按所示草稿保存</button>' : ''}</div>`;
+      $('reloadPref').onclick = () => {
+        ({repair:repairSettings, preference:settings, policy:contextSettings})[key](latest);
+        if (global) { $('repairScope').value = 'global'; $('repairScope').onchange(); }
+      };
+      if ($('applyDraft')) $('applyDraft').onclick = () => saveSettings(project,{...fields,revision:pref.revision},message);
+      box.scrollIntoView({block:'nearest'});
+      return;
+    }
+    $('modal').close();
+    notify(message);
+    await refresh();
+  });
+}
+
+async function projectView(p) {
+  const v = await request('observe?project='+encodeURIComponent(p.id));
+  if (v.project !== p.id || !v.preference || !v.repair || !v.policy || choice(v)?.created_at !== p.created_at)
+    throw Error(v.linkError || '项目已变化，请刷新。');
+  return v;
 }
 
 function contextSettings(view=state) {
@@ -363,58 +795,86 @@ function contextSettings(view=state) {
   const last = c?.window ? `${date(c.at)} · ${(100*c.used/c.window).toFixed(1)}% · ${Number(c.used).toLocaleString()} / ${Number(c.window).toLocaleString()}
     <br><small>任务 ${esc(c.task)} · 当次阈值 ${esc(c.threshold)}% · 历史读数</small>` : '目前没有采样记录。';
   modal('上下文与主控交接', `<p>${esc(p.name)} · 最近采样</p><p>${last}</p>
-    <label>交接策略<select id="mode">${Object.entries(modes).map(([k,v]) =>
-      `<option value="${k}" ${context.mode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
-    <label>提醒阈值 (%)<input type="number" min="1" max="100" id="warn" value="${context.warn}"></label>
-    <label>交接阈值 (%)<input type="number" min="1" max="100" id="at" value="${context.at}"></label>
-    <p>按协作阶段检查，临近交付时直接完成。允许交接时沿用主控模型，保留已有成果和剩余回合。</p>
+    ${contextFields(context)}
     <p class="muted">仅设置后续协作偏好。实际采样和同项目建聊分别在对话中授权。不会修改桌面 Hook。</p>
     <div class="actions"><button id="saveContext" class="primary">保存偏好</button></div>`);
-  lockSettings(view);
-  if (!$('saveContext')) return;
-  $('saveContext').onclick = () => act(async () => {
-    await request('agent-models', {...identity(p), revision,
-      context:{mode:$('mode').value, warn:Number($('warn').value), at:Number($('at').value)}});
-    $('modal').close();
-    await refresh();
-  });
+  const values=bindContext(context);
+  if (lockSettings(view)) return;
+  $('saveContext').onclick = () => saveSettings(p,{revision,context:values()},'交接偏好已保存');
+}
+
+function contextFields(context) {
+  return `<label>交接策略<select id="mode">${Object.entries(modes).map(([k,v]) =>
+      `<option value="${k}" ${context.mode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+    <label>提醒阈值 (%)<input required type="number" min="1" max="100" id="warn" value="${context.warn}"></label>
+    <label>交接阈值 (%)<input required type="number" min="1" max="100" id="at" value="${context.at}"></label>
+    <p id="modeHelp" class="muted" role="status"></p>`;
+}
+
+function bindContext(context) {
+  const mode = $('mode'), warn = $('warn'), at = $('at');
+  const explain = () => {
+    const off = mode.value === 'off';
+    warn.disabled = off;
+    at.disabled = off || mode.value === 'notice';
+    if (off) warn.value = context.warn;
+    if (at.disabled) at.value = Math.max(context.at, Math.min(100,Number(warn.value)));
+    warn.setCustomValidity('');
+    const invalid = !warn.validity.valid || !at.validity.valid || warn.valueAsNumber > at.valueAsNumber;
+    $('modeHelp').classList.toggle('warning', invalid);
+    $('modeHelp').textContent = invalid ? '请填 1 到 100 的整数，提醒不能晚于交接。' :
+      mode.value === 'off' ? '关闭时不触发提醒或交接，阈值保留。' :
+      `达到 ${warn.value}% 时提醒。` + (mode.value === 'notice' ? '只提醒，不交接。' :
+        `达到 ${at.value}% 时${mode.value === 'ask' ? '先征求确认' : '在已有授权内交接'}，沿用主控模型和剩余回合。`);
+    warn.setCustomValidity(warn.valueAsNumber > at.valueAsNumber ? '提醒不能晚于交接。' : '');
+    if ($('saveContext')) $('saveContext').disabled = invalid;
+    if ($('modeSummary')) $('modeSummary').textContent=modes[mode.value]+(off?'':' · '+warn.value+'% 提醒');
+  };
+  explain();
+  mode.onchange = warn.oninput = at.oninput = explain;
+  return () => ({mode:mode.value,warn:warn.valueAsNumber,at:at.valueAsNumber});
 }
 
 function lockSettings(view) {
   if (!view.readonly && !choice(view).linked) return;
   $('content').querySelectorAll('input,select').forEach(control => { control.disabled = true; });
   $('content').querySelector('.actions').innerHTML = '<p>仅供查看。请在原记录库中更改设置。</p>';
+  return true;
+}
+
+function modelFields(roles,channels,models) {
+  return Object.entries(roles).map(([role, title]) => `<label>${esc(title)}
+      <select data-role="${esc(role)}">${channels.map(model =>
+        `<option value="${esc(model)}" ${model === models[role] ? 'selected' : ''}>${label(model)} High</option>`
+      ).join('')}</select></label>`).join('');
+}
+
+function selectedModels() {
+  return Object.fromEntries([...$('content').querySelectorAll('[data-role]')].map(s => [s.dataset.role, s.value]));
 }
 
 function settings(view=state) {
   const project = choice(view), pref = view.preference;
   modal('Agent 模型', `<p><strong>${esc(project.name)}</strong> · 下一次对话协作</p>
     <p>本次正在运行的任务保持原模型。已有对话的主控由宿主决定。用户单独指定的模型优先。</p>` +
-    Object.entries(view.roles).map(([role, title]) => `<label>${esc(title)}
-      <select data-role="${esc(role)}">${view.channels.map(model =>
-        `<option value="${esc(model)}" ${model === pref.models[role] ? 'selected' : ''}>${label(model)} High</option>`
-      ).join('')}</select></label>`).join('') + `<p class="muted">偏好不代表套餐可用。任务详情按宿主回执显示实际模型。</p>
+    modelFields(view.roles,view.channels,pref.models) + `<p class="muted">偏好不代表套餐可用。任务详情按宿主回执显示实际模型。</p>
       <div class="actions"><button class="primary" id="saveModels">保存偏好</button></div>`);
-  lockSettings(view);
-  if (!$('saveModels')) return;
-  $('saveModels').onclick = () => act(async () => {
-    const next = Object.fromEntries([...$('content').querySelectorAll('select')].map(s => [s.dataset.role, s.value]));
-    await request('agent-models', {project_id:project.id, created_at:project.created_at, revision:pref.revision, models:next});
-    $('modal').close();
-    await refresh();
-  });
+  if (lockSettings(view)) return;
+  $('saveModels').onclick = () => {
+    saveSettings(project, {revision:pref.revision, models:selectedModels()}, '模型偏好已保存');
+  };
 }
 
-function repairSettings(view) {
-  const p = choice(view), pref = view.repair;
+function repairSettings(view, initial=false) {
+  const p = initial ? {name:'新项目'} : choice(view), pref = view.repair;
   const titles = {checks:'每回合自检上限', turns:'子回合总预算', minutes:'时限（分钟，0 不限）',
     after:'连续失败几次后评审', audits:'评审上限（0 关闭）', pause:'累计失败几次后暂停'};
   const number = key => {
     const [min,max] = pref.ranges[key];
     return `<label>${titles[key]}<input type="number" required name="${key}" min="${min}" max="${max}"></label>`;
   };
-  modal('自主执行与纠错', `<div class="repair-scope">
-    <label>设置范围<select id="repairScope"><option value="project">当前项目 · ${esc(p.name)}</option><option value="global">全局默认</option></select></label>
+  const fields=`<div class="repair-scope">
+    <label ${initial?'hidden':''}>设置范围<select id="repairScope"><option value="project">项目 · ${esc(p.name)}</option><option value="global">全局默认</option></select></label>
     <label class="check" id="inheritRow"><input type="checkbox" id="inheritRepair">继承全局策略</label></div>
     <form id="repairForm"><div class="repair-body">
     <fieldset id="repairFields">
@@ -428,8 +888,12 @@ function repairSettings(view) {
     </fieldset>
     <p id="repairHint" role="status"></p>
     <p class="muted" id="repairApplies"></p></div>
-    <div class="actions"><button type="button" id="resetRepair">恢复推荐值</button><button type="submit" class="primary">保存策略</button></div>
-    </form>`);
+    <div class="actions"><button type="button" id="resetRepair">使用内置推荐值</button><button type="submit" class="primary">保存策略</button></div>
+    </form>`;
+  if (initial) {
+    $('initialRepair').innerHTML=fields;
+    $('repairForm').querySelector('.actions').remove();
+  } else modal('自主执行与纠错',fields);
   const form = $('repairForm'), scope = $('repairScope'), inherit = $('inheritRepair');
   const control = k => form.elements.namedItem(k);
   const drafts = {project:pref.repair, global:pref.shared};
@@ -439,6 +903,8 @@ function repairSettings(view) {
   function update() {
     const linked = current === 'project' && inherit.checked;
     $('repairFields').disabled = linked;
+    if (initial) $('repairSummary').textContent=(linked?'继承全局':'项目独立')+' · '+control('turns').value+' 个子回合';
+    if ($('resetRepair')) $('resetRepair').disabled = linked;
     const n = k => Number(control(k).value);
     const budget = 3 + 2*n('pause') + Math.min(n('audits'), Math.max(0,n('pause')-1));
     const bad = n('audits') > 0 && n('after') >= n('pause');
@@ -448,9 +914,13 @@ function repairSettings(view) {
     const invalid = Object.keys(titles).some(k => !control(k).validity.valid);
     $('repairHint').classList.toggle('warning', invalid || budget > n('turns'));
     $('repairHint').textContent = bad ? '评审阈值需小于人工暂停阈值。' : invalid ? '请按字段范围填写整数。' :
-      `每稿测试一次、最后验收一次，预计最多需 ${budget} 个子回合。预算 ${n('turns')} 个${budget > n('turns') ? '，可能提前用尽。' : '。'}`;
-    $('repairApplies').textContent = (current === 'global' ? '适用于继承全局策略的项目。' :
-      linked ? '取消继承后可单独调整本项目。' : '仅适用于当前项目。') + '保存只影响新任务，不增加权限或恢复已暂停的任务。';
+      `每稿测试一次、最后验收一次，预计最多需 ${budget} 个子回合。预算 ${n('turns')} 个${budget > n('turns') ? '，可能无法完成复测或验收。' : '。'}`;
+    const other = current === 'global' ? 'project' : 'global';
+    const unsaved = Object.keys(drafts[other]).some(k => String(drafts[other][k]) !== String((other === 'global' ? pref.shared : pref.repair)[k])) ||
+      (other === 'project' && inherit.checked !== pref.inherited);
+    $('repairApplies').textContent = (unsaved ? '另一范围有草稿，保存后仅保留当前范围。' : '') +
+      (!n('audits') && control('early').checked ? '评审已关闭，遇到重复失败稿将直接暂停。' : '') + (current === 'global' ? '适用于继承全局策略的项目。' :
+      linked ? '继承已保存的全局策略。取消继承后可单独调整。' : '仅适用于当前项目。') + '保存只影响新任务，不增加权限或恢复已暂停的任务。';
   }
   function fill(values) {
     for (const [k,v] of Object.entries(values)) control(k)[k === 'early' ? 'checked' : 'value'] = v;
@@ -465,20 +935,23 @@ function repairSettings(view) {
   };
   form.oninput = update;
   scope.onchange();
-  if (view.readonly || p.linked) return lockSettings(view);
-  $('resetRepair').onclick = () => {
-    if (current === 'project') inherit.checked = false;
-    fill(pref.defaults);
+  const readRepair = () => {
+    if (current==='project' && inherit.checked) return null;
+    const repair=values();
+    for (const key of Object.keys(titles)) repair[key] = Number(repair[key]);
+    return repair;
   };
+  if (initial) {
+    form.onsubmit=e=>e.preventDefault();
+    return readRepair;
+  }
+  if (view.readonly || p.linked) return lockSettings(view);
+  $('resetRepair').onclick = () => fill(pref.defaults);
   form.onsubmit = e => {
     e.preventDefault();
-    const repair = current === 'project' && inherit.checked ? null : values();
-    if (repair) for (const key of Object.keys(titles)) repair[key] = Number(repair[key]);
-    act(async () => {
-      await request('agent-models', {...identity(p), revision:pref.revision, scope:scope.value, repair});
-      $('modal').close();
-      await refresh();
-    });
+    const repair=readRepair();
+    saveSettings(p, {revision:pref.revision, scope:current, repair},
+      current === 'global' ? '全局纠错策略已保存' : repair ? '项目纠错策略已保存' : '已恢复继承全局策略');
   };
 }
 
@@ -495,7 +968,7 @@ function confirmChange(p, operation) {
         <input id="typed" aria-label="完整项目编号" autocomplete="off">` : ''}
       <div class="actions"><button id="cancel">取消</button>
       <button id="confirm" class="${operation === 'restore' ? 'primary' : 'danger'}">${operations[operation]}</button></div>`);
-    $('cancel').onclick = () => $('modal').close();
+    $('cancel').onclick = () => operation === 'trash' ? $('modal').close() : $('bin').click();
     if (purge) {
       $('confirm').disabled = true;
       $('typed').oninput = () => { $('confirm').disabled = $('typed').value !== p.id; };
@@ -503,23 +976,34 @@ function confirmChange(p, operation) {
     $('confirm').onclick = () => act(async () => {
       await request('project-records', {...cmd, action:'confirm', ticket:preview.ticket, typed:purge ? $('typed').value : ''});
       $('modal').close();
-      if (operation === 'restore') await refresh(p.id,null,true);
-      else if (state.project === p.id) await refresh(null,null,true);
+      if (operation === 'restore') await refresh(p.id,null,true,'overview',true);
+      else if (state.project === p.id) await refresh(null,null,true,'home',true);
       else await refresh();
     });
   });
 }
 
-$('add').onclick = addProject;
+$('addHome').onclick = $('add').onclick = addProject;
 $('context').onclick = () => contextSettings();
 $('detail').onclick = event => {
   const button = event.target.closest('button');
   if (!button) return;
-  const {task,add,open,file} = button.dataset, p = choice();
-  if (add != null) return addProject();
+  const {task,open,file} = button.dataset, p = choice();
+  if (button.hasAttribute('data-reason')) return copy([state.detail.id,state.detail.stop].filter(Boolean).join(' · '),'任务信息');
+  if (button.hasAttribute('data-copy')) {
+    const url = new URL(location.href);
+    url.hash = 'task?'+new URLSearchParams({p:state.project,t:state.detail.id});
+    return copy(url.href,'任务链接');
+  }
+  if (button.hasAttribute('data-back')) {
+    const target = $('list').querySelector('[aria-current=true]') || $('find');
+    target.focus({preventScroll:true});
+    $('tasks').scrollIntoView({block:'start'});
+    return;
+  }
   if (task) {
-    $('find').value = $('status').value = '';
-    return openTask(state.project, task, true);
+    if (history.state?.source === task) return history.back();
+    return openTask(state.project, task, true, {group:'all',source:state.detail.id});
   }
   const receipt = state.detail?.receipt;
   if (open != null) return openFolder(p, receipt);
@@ -546,21 +1030,19 @@ function projectOptions(button) {
   closeOptions();
   if (same) return;
   const p = state.projects.find(item => item.id === button.dataset.settings);
-  if (!p) return;
+  if (!p || offline) return;
   trigger = button;
   trigger.setAttribute('aria-expanded','true');
   const menu = $('options');
   const actions = [
     ['openFolder','folder','打开目录'], ['copyPath','file','复制路径'], ['rename','edit','重命名'],
-    ['agents','sliders','Agent 模型'], ['repair','sliders','自主执行与纠错'], ['handoff','context','上下文与交接'],
+    ...(p.id === state.project ? [] : [['agents','models','Agent 模型'], ['repair','sliders','纠错策略'], ['handoff','context','上下文与交接']]),
     p.linked ? ['unlink','close','取消只读关联'] : ['trash','archive','移入回收站']
   ];
   menu.innerHTML = `<strong title="${esc(p.root)}">${esc(p.name)}${p.linked ? ' · 只读' : ''}</strong>` +
     actions.map(([key,glyph,title]) => `<button role="menuitem" data-command="${key}" ${state.readonly && !['agents','repair','handoff','copyPath'].includes(key) ? 'disabled' : ''}>${icon(glyph,16)}${title}</button>`).join('');
   menu.hidden = false;
-  const rect = button.getBoundingClientRect();
-  menu.style.left = Math.min(innerWidth - menu.offsetWidth - 10, Math.max(10,rect.right - 30))+'px';
-  menu.style.top = Math.max(8,Math.min(innerHeight - menu.offsetHeight - 8,rect.bottom + 3))+'px';
+  positionOptions();
   const entries = [...menu.querySelectorAll('button:enabled')];
   entries[0].focus({preventScroll:true});
   menu.onkeydown = e => {
@@ -578,16 +1060,10 @@ function projectOptions(button) {
     closeOptions(true);
     if (cmd === 'trash') return confirmChange(p,'trash');
     if (cmd === 'openFolder') return openFolder(p);
-    if (cmd === 'copyPath') return act(async () => {
-      await navigator.clipboard.writeText(p.root);
-      $('sync').textContent = '已复制项目路径';
-    });
+    if (cmd === 'copyPath') return copy(p.root,'项目路径');
     if (['agents','repair','handoff'].includes(cmd)) return act(async () => {
-      const v = state.project === p.id ? state : await request('observe?project='+encodeURIComponent(p.id));
-      if (v.project !== p.id || !v.policy || choice(v)?.created_at !== p.created_at) throw Error(v.linkError || '项目已变化，请刷新。');
-      if (cmd === 'agents') settings(v);
-      else if (cmd === 'repair') repairSettings(v);
-      else contextSettings(v);
+      const v = await projectView(p);
+      ({agents:settings, repair:repairSettings, handoff:contextSettings})[cmd](v);
     });
     if (cmd === 'unlink') {
       modal('取消只读关联', `<p>从列表移除 ${esc(p.name)} 的关联。原记录库、项目文件和对话均保留，可随时重新关联。</p>
@@ -595,7 +1071,8 @@ function projectOptions(button) {
       $('detach').onclick = () => act(async () => {
         await folderAction({action:'unlink',...identity(p)});
         $('modal').close();
-        await refresh(state.project === p.id ? null : state.project, state.project === p.id ? null : state.detail?.id, true);
+        if (state.project === p.id) await refresh(null,null,true,'home',true);
+        else await refresh();
       });
       return;
     }
@@ -614,12 +1091,23 @@ $('projects').onclick = event => {
   const opt = event.target.closest('[data-settings]');
   if (opt) return projectOptions(opt);
   const btn = event.target.closest('[data-project]');
-  if (btn && btn.dataset.project !== state.project) refresh(btn.dataset.project, null, true);
+  if (btn) refresh(btn.dataset.project,null,true,'overview',true);
 };
 document.addEventListener('pointerdown', e => {
   if (!$('options').contains(e.target) && !trigger?.contains(e.target)) closeOptions();
 });
-$('projects').onscroll = () => closeOptions();
+function positionOptions() {
+  if (!trigger) return;
+  const rect = trigger.getBoundingClientRect(), rail = $('projects').getBoundingClientRect();
+  if (rect.bottom <= 0 || rect.top >= innerHeight || rect.right <= rail.left || rect.left >= rail.right || rect.top >= rail.bottom || rect.bottom <= rail.top) {
+    return closeOptions();
+  }
+  const menu = $('options');
+  menu.style.left = Math.max(8, Math.min(innerWidth - menu.offsetWidth - 8, rect.right - 30))+'px';
+  menu.style.top = Math.max(8, Math.min(innerHeight - menu.offsetHeight - 8, rect.bottom + 3))+'px';
+}
+$('projects').onscroll = positionOptions;
+window.addEventListener('scroll', positionOptions);
 window.addEventListener('resize', () => closeOptions());
 
 $('toggleRail').onclick = () => {
@@ -656,16 +1144,30 @@ function splitter(handle, pane, property, low, max) {
 }
 splitter($('railSize'),$('rail'),'--rail',168,()=>Math.min(330,Math.floor(innerWidth*.26)));
 splitter($('taskSize'),$('tasks'),'--list',242,()=>Math.floor($('tasks').parentNode.clientWidth*.44));
-$('totals').onclick = e => {
-  const group = e.target.closest('[data-filter]')?.dataset.filter;
-  if (!group) return;
-  $('status').value = $('status').value === group ? '' : group;
+function filterTasks(next) {
+  group = next;
+  $('list').scrollTop = 0;
   list();
+}
+$('totals').onclick = e => {
+  const filter = e.target.closest('[data-filter]')?.dataset.filter;
+  if (!filter) return;
+  filterTasks(filter);
+  if (!$('list').querySelector('[aria-current=true]')) {
+    const first = $('list').querySelector('[data-task]');
+    if (first) refresh(state.project, first.dataset.task,false,'task',true);
+  }
 };
-$('screen').onclose = () => list();
-async function openTask(project, task, force = false) {
-  const clicked = document.activeElement?.matches('button');
-  await refresh(project, task, force);
+$('resetFilter').onclick = () => {
+  $('find').value = '';
+  filterTasks('all');
+  $('find').focus();
+  revealSelection();
+};
+$('screen').onclose = () => { if (section === 'task' && !missing) list(); };
+async function openTask(project, task, force = false, saved = null) {
+  const clicked = document.activeElement?.matches('button, #find');
+  await refresh(project, task, force, 'task', true, saved);
   const pane = $('detail');
   if (task && pane.dataset.task === task && (clicked || pane.querySelector('.chart')) && matchMedia('(max-width:780px)').matches) {
     if (clicked) pane.focus({preventScroll:true});
@@ -676,9 +1178,14 @@ $('list').onclick = event => {
   const btn = event.target.closest('[data-task]');
   if (btn) openTask(state.project, btn.dataset.task);
 };
-$('find').oninput = $('status').onchange = list;
-$('refresh').onclick = () => refresh(undefined, undefined, true);
-$('close').onclick = () => $('modal').close();
+$('find').oninput = () => filterTasks(group);
+$('find').onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'Enter') $('list').querySelector('[data-task]')?.click();
+};
+$('refresh').onclick = () => missing || offline || state?.linkError ? fromLink() : refresh(undefined, undefined, true);
+$('modal').oncancel = e => { if (busy) e.preventDefault(); };
+$('close').onclick = () => { if (!busy) $('modal').close(); };
 $('models').onclick = () => settings();
 $('editRepair').onclick = () => repairSettings(state);
 $('stop').onclick = () => {
@@ -690,8 +1197,11 @@ $('stop').onclick = () => {
     ++revision;
     clearTimeout(timer);
     $('modal').close();
-    $('sync').textContent = '服务已停止 · 本页仅保留上次结果';
+    $('notice').hidden = false;
+    $('notice').textContent = '查看服务已停止。运行 start.cmd 重新启动，当前页仅保留上次结果。';
+    $('sync').textContent = '服务已停止';
     $('sync').classList.remove('online');
+    document.querySelectorAll('input,select').forEach(field => { field.disabled = true; });
     document.querySelectorAll('button').forEach(btn => { btn.disabled = true; });
   });
 };
@@ -705,14 +1215,36 @@ $('bin').onclick = () => {
     btn.onclick = () => confirmChange(trash[btn.dataset.i], btn.dataset.op);
   });
 };
-document.addEventListener('visibilitychange', () => refresh());
+document.addEventListener('visibilitychange', () => missing || state?.linkError ? fromLink() : refresh());
 window.addEventListener('pagehide', () => {
   clearTimeout(timer);
-  if (state) request('local', {action:'leave',page}, {keepalive:true}).catch(() => {});
+  if (state && !stopped) request('local', {action:'leave',page}, {keepalive:true}).catch(() => {});
 });
 function fromLink() {
-  const params = new URLSearchParams(location.hash.split('?')[1]);
-  return openTask(params.get('p'), params.get('t'), true);
+  const [name,query] = location.hash.slice(1).split('?');
+  const params = new URLSearchParams(query);
+  return refresh(params.get('p'),params.get('t'),true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'home',false,name==='versions'?{...history.state,git:gitOptions(params)}:history.state);
 }
 window.addEventListener('hashchange', fromLink);
+document.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b || stopped) return;
+  const {page,hash,group:filter,task} = b.dataset;
+  if (hash) return copy(hash,'提交号');
+  if (page==='home') { homeFilter='all'; $('projectSearch').value=''; return refresh(null,null,false,'home',true); }
+  if (page) {
+    if (page !== section || missing) {
+      refresh(state.project, page==='task' ? lastTask : null,false,page,true);
+    }
+    return;
+  }
+  if (b.id==='recover') return state.linkError ? fromLink() :
+    refresh(state.project,null,true,state.project?'overview':'home',true);
+  if (filter) {
+    const rows = filterResult(state.tasks,null,'',filter).tasks;
+    const first = filter==='issue' ? rows.find(t=>t.status==='approval') || rows[0] : rows[0];
+    return refresh(state.project,first?.id || null,false,'task',true,{group:filter});
+  }
+  if (task && $('overview').contains(b)) openTask(state.project,task,false,{group:'all'});
+});
 fromLink();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>任务进度 · Continuum</title>
+  <title>首页 · Continuum</title>
   <link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/team_graph.css">
   <link rel="stylesheet" href="/monitor.css">
@@ -14,48 +14,63 @@
 </head>
 <body>
   <header>
-    <img class="brand" src="/continuum.svg" width="145" height="30" alt="Continuum">
+    <button id="brand" data-page="home" aria-label="返回首页"><img class="brand" src="/continuum.svg" width="145" height="30" alt="Continuum"></button>
     <button id="toggleRail" data-icon="panel" aria-label="收起项目栏" title="收起项目栏" aria-controls="rail" aria-expanded="true"></button>
-    <strong>任务进度</strong>
+    <strong id="project">Continuum</strong><span id="linked" hidden>只读关联</span>
     <div class="spring"></div><span id="sync" role="status">读取本机记录中</span>
     <button id="refresh" aria-label="刷新本机记录" title="刷新" data-icon="restart"></button>
-    <button id="models" class="primary" data-icon="sliders" disabled>Agent 模型</button>
+    <span id="owner"></span>
   </header>
+  <div id="toast" role="status" hidden></div>
   <div id="notice" role="alert" hidden></div>
   <div class="shell">
     <aside id="rail">
+      <button id="home" data-page="home" data-icon="home">首页</button>
       <div class="bar"><h2>我的项目</h2>
         <button id="add" data-icon="plus" title="添加项目" aria-label="添加项目" disabled></button></div>
       <nav id="projects" aria-label="项目列表"></nav>
+      <nav id="pages" aria-label="项目导航" hidden>
+        <button data-page="overview" data-icon="panel">项目总览</button>
+        <button data-page="task" data-icon="tasks">任务列表 <small id="total"></small></button>
+        <button data-page="versions" data-icon="history">Git 版本</button>
+        <button data-page="settings" data-icon="settings">协作设置</button>
+      </nav>
       <div class="spacer"></div>
       <button id="bin" data-icon="archive" disabled>回收站</button>
-      <div class="splitter" id="railSize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整项目栏宽度" aria-controls="rail"></div>
+      <div class="splitter" id="railSize" title="拖动调整宽度，双击或按 Home 复位" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整项目栏宽度" aria-controls="rail"></div>
     </aside>
     <main>
-      <section class="summary">
-        <div><div class="row"><h1 id="project">项目概览</h1><span id="linked" hidden>只读关联</span></div>
-          <div id="path" class="muted"></div></div>
-        <div id="git" aria-label="本地 Git 版本"></div>
-      </section>
-      <section id="overview" aria-label="项目状态" hidden>
-        <div id="totals" class="row"></div>
-        <div class="row"><span id="owner"></span>
-          <button id="editRepair" data-icon="sliders" hidden>纠错策略</button>
-          <button id="context" disabled>上下文与交接</button></div>
-      </section>
-      <div class="columns">
+      <div class="summary">
+        <h1 id="title">首页</h1><button hidden id="addHome" class="primary" data-icon="plus">添加项目</button><span id="path" class="muted"></span>
+      </div>
+      <section id="missing" class="empty" hidden></section>
+      <div id="dashboard" class="scroll" hidden>
+        <div id="landing" hidden>
+          <div class="panel status"><div class="stats" id="summaryStats"></div><small id="partial" hidden>只读记录暂不可用，任务统计仅含已读取的项目。</small></div>
+          <div class="bar shelf"><h2 id="shelfTitle">我的项目</h2>
+            <label class="search" data-icon="search"><input id="projectSearch" type="search" aria-label="搜索项目" placeholder="搜索名称或目录"></label>
+          </div>
+          <div id="cards"></div><div id="attention"></div>
+        </div>
+        <section id="git" aria-label="本地版本"></section>
+        <div id="overview"></div>
+        <section id="preferences" aria-label="协作设置" class="panel pad" hidden>
+          <button id="models" data-icon="models">Agent 模型</button>
+          <button id="editRepair" data-icon="sliders">纠错策略</button>
+          <button id="context" data-icon="context">上下文与交接</button>
+        </section>
+      </div>
+      <div id="totals" role="group" aria-label="按任务状态筛选" hidden></div>
+      <div class="columns" id="columns" hidden>
         <section class="panel tasks" id="tasks" aria-label="任务列表">
-          <div class="bar"><h2>任务列表 <span id="count"></span></h2>
-            <select id="status" aria-label="按状态筛选">
-              <option value="">全部状态</option><option value="live">进行中</option>
-              <option value="issue">待处理</option><option value="done">已结束</option>
-            </select>
+          <div class="bar"><h2>任务列表 <span id="count" aria-live="polite"></span></h2>
+            <button id="resetFilter" hidden>清除筛选</button>
           </div>
           <label class="search" data-icon="search"><input id="find" type="search" autocomplete="off"
             aria-label="搜索任务名或编号" placeholder="搜索任务名或编号"></label>
           <div id="list" class="scroll" role="group" aria-label="选择任务"></div>
         </section>
-        <div class="splitter" id="taskSize" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整任务列表宽度" aria-controls="tasks"></div>
+        <div class="splitter" id="taskSize" title="拖动调整宽度，双击或按 Home 复位" role="separator" aria-orientation="vertical" tabindex="0" aria-label="调整任务列表宽度" aria-controls="tasks"></div>
         <section class="panel detail scroll" id="detail" aria-label="任务详情" tabindex="-1"></section>
       </div>
       <footer class="bar"><span id="ledger">本机记录</span><button id="stop" data-icon="stop" disabled>停止查看服务</button></footer>
@@ -66,7 +81,7 @@
   <dialog id="modal" aria-labelledby="modalTitle">
     <div class="bar"><h2 id="modalTitle"></h2><button id="close" data-icon="close" aria-label="关闭"></button></div>
     <section id="content"></section>
-    <p id="error" role="alert" hidden></p>
+    <div id="error" role="alert" hidden></div>
   </dialog>
 </body>
 </html>

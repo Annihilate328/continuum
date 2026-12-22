@@ -42,12 +42,16 @@ def update(db, pid, cmd):
     require(current['revision'] == cmd['revision'], '纠错策略已被更新，请刷新后再保存。', 'conflict')
     if cmd['scope'] == 'global':
         chosen = validate(cmd['repair'])
+        if chosen == current['shared']:
+            return current
         db.execute('CREATE TABLE IF NOT EXISTS console_settings('
                    'key TEXT PRIMARY KEY, revision INTEGER NOT NULL, value INTEGER NOT NULL)')
         db.execute('INSERT OR REPLACE INTO console_settings VALUES (?,?,?)',
                    (KIND, current['revision'][0] + 1, json.dumps(chosen)))
     else:
         chosen = None if cmd['repair'] is None else validate(cmd['repair'])
+        if chosen == (None if current['inherited'] else current['repair']):
+            return current
         store.apply_in(db, dict(action='event.record', project_id=pid, kind=KIND,
                                 source='本机 · 自主纠错', evidence=dict(repair=chosen)))
     return preferences(store.read_events(db), pid)

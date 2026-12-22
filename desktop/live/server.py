@@ -120,9 +120,10 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 pairs = parse_qsl(query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
                 params = dict(pairs)
-                if len(pairs) != len(params) or params.keys() - {'project', 'task'}:
+                home = params == {'home':'1'}
+                if len(pairs) != len(params) or (not home and params.keys() - {'project', 'task'}):
                     return self.reply(400, {})
-                view = observer.read(self.server.db, params.get('project'), params.get('task'))
+                view = observer.read(self.server.db, params.get('project'), params.get('task'), home=home)
                 return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only))
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 return self.reply(503, {'error': '本机记录读取失败，请保留现场并刷新。'})
@@ -130,12 +131,23 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get_all('X-Continuum') != [self.server.nonce]:
                 return self.reply(403,{'error':'请刷新本机控制台。'})
             try:
-                fields=parse_qsl(self.path.partition('?')[2],keep_blank_values=True,
-                                 strict_parsing=True,max_num_fields=1)
-                if len(fields)!=1 or fields[0][0]!='project':
+                fields = parse_qsl(query, keep_blank_values=True, strict_parsing=True, max_num_fields=5)
+                args = dict(fields)
+                if len(args)!=len(fields) or not all(args.values()):
                     raise ValueError()
-                return self.reply(200,git_workspace.describe(self.server.db,fields[0][1], viewer=True))
-            except (ValueError,store.StoreError,sqlite3.Error,OSError):
+                pid = args.pop('project')
+                details = args.pop('details', None)
+                brief = args.pop('brief', None)
+                if (details not in (None,'1') or brief not in (None,'1') or (brief and details)
+                        or (args and not details) or args.keys()-{'ref','offset','commit','file'}
+                        or ('file' in args and len(args)!=1)):
+                    raise ValueError()
+                offset = int(args.pop('offset', '0'))
+                if not 0<=offset<=1000000 or any(not git_workspace.oid(args[k]) for k in ('commit','file') if k in args):
+                    raise ValueError()
+                return self.reply(200, git_workspace.describe(self.server.db, pid, viewer=True,
+                                  details=bool(details), brief=bool(brief), offset=offset, **args))
+            except (KeyError,ValueError,store.StoreError,sqlite3.Error,OSError):
                 return self.reply(400,{'error':'请选择已登记的本机项目。'})
         # A local compatibility snapshot for maintenance and recovery clients.
         # The viewer uses only /api/observe and never downloads this full ledger.

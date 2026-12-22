@@ -13,7 +13,7 @@ test('Monitor uses the packaged wordmark and no external assets', () => {
 test('All direct control references have a corresponding element', () => {
   const ids = [...html.matchAll(/\bid="([\w-]+)"/g)].map(m => m[1]);
   assert.equal(new Set(ids).size, ids.length);
-  const present = new Set([...ids, ...[...js.matchAll(/\bid="([\w-]+)"/g)].map(m => m[1])]);
+  const present = new Set([...ids, ...[...js.matchAll(/pathField\('([\w-]+)'/g)].map(m=>m[1]), ...[...js.matchAll(/\bid="([\w-]+)"/g)].map(m => m[1])]);
   for (const [,id] of js.matchAll(/\$\('([\w-]+)'\)/g)) assert(present.has(id),id);
 });
 test('Buttons without text have accessible names', () => {
@@ -33,9 +33,9 @@ test('Graph controls and the router load before the viewer at every width', () =
 test('A late Git response cannot clear or replace the active project', async () => {
   const box = {replaceChildren() { this.innerHTML = ''; }};
   const pending = [];
-  const source = js.slice(js.indexOf('async function refreshGit('), js.indexOf('function list()'));
+  const source = js.slice(js.indexOf('function gitQuery('), js.indexOf('function list()'));
   const refresh = require('node:vm').runInNewContext('let gitRead, stopped = false;\n' + source + '\nrefreshGit', {
-    $: () => box, gitLine: data => data,
+    URLSearchParams, $: () => box, gitLine: data => data,
     request: () => new Promise(resolve => pending.push(resolve))
   });
   const first = refresh('a', true);
@@ -68,7 +68,7 @@ test('Project and global repair edits stay separate until the selected scope is 
   const edit = require('node:vm').runInNewContext(js.slice(js.indexOf('function repairSettings('),
     js.indexOf('const operations =')) + '\nrepairSettings', {
     $:id => ui[id], choice:() => ({}), identity:() => ({}), esc:String, modal() {},
-    act:fn => fn(), request:(_,body) => saved.push(body), refresh() {}
+    saveSettings:(_,body) => saved.push(body)
   });
   edit({channels:[],repair:{defaults,shared:defaults,repair:defaults,inherited:true,ranges:new Proxy({}, {get:()=>[1,12]})}});
   const inherit = value => { ui.inheritRepair.checked = value; ui.inheritRepair.onchange(); };
@@ -95,4 +95,114 @@ test('Project and global repair edits stay separate until the selected scope is 
   inherit(true);
   save();
   assert.equal(saved[2].repair,null);
+});
+
+test('One filter counts the same rows it can display, including searchable history', () => {
+  assert.doesNotMatch(html, /id="status"/);
+  const select = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('const bucket'), js.indexOf('const pill')) +
+    js.slice(js.indexOf('function filterResult('), js.indexOf('function list()')) + '\nfilterResult');
+  const rows = ['completed','running','failed','pending'].map((status,id) =>
+    ({status, id:'T'+id, title:'标题', history_of:id===2 ? 'T0' : null}));
+  for (const [key, selected, total] of [['',null,3],['','T2',4],['标题',null,4],['t2',null,1],['missing',null,0]]) {
+    for (const group of ['all','issue','live','done']) {
+      const {counts,tasks} = select(rows,selected,key,group);
+      assert.equal(counts.all,total);
+      assert.equal(counts.live+counts.issue+counts.done,total);
+      assert.equal(counts[group],tasks.length);
+    }
+  }
+});
+
+test('Preference changes retain project identity and close only after success', async () => {
+  let closed = false, saved;
+  const save = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('function saveSettings('),js.indexOf('function contextSettings(')) + '\nsaveSettings', {
+      act:fn=>fn(), identity:p=>({project_id:p.id,created_at:p.created_at}), notify(){}, refresh(){},
+      $:()=>({close(){closed=true;}}), request:async (_,body)=>{saved=body;if(!body.revision)throw Error('conflict');}
+    });
+  const project={id:'a',created_at:'date'};
+  await assert.rejects(save(project,{revision:0}),/conflict/);
+  assert.equal(closed,false);
+  await save(project,{revision:1,repair:null});
+  assert.equal(closed,true);
+  assert.deepEqual({...saved},{project_id:'a',created_at:'date',revision:1,repair:null});
+});
+
+test('Overview scopes counts to primary tasks and separates actual running turns', () => {
+  const load = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
+  const overview = require('node:vm').runInNewContext(
+    load('const bucket','const pill') + load('function filterResult(', 'function list()') +
+    load('function overview(', 'function displaySection(') + '\noverview',
+    {esc:String,icon:()=>'',date:String,pill:String});
+  const rows = ['running','pending','completed','cancelled'].map((status,i) =>
+    ({id:'t'+i, updated:String(i), status, active:0}));
+  rows.push({...rows[1],id:'old',history_of:'t2'});
+  const html = overview(rows);
+  assert.match(html,/当前执行回合 0/);
+  assert.match(html,/全部任务<\/small><b>4/);
+  assert.match(html,/待处理<\/small><b>1/);
+  assert.match(html,/已结束<\/small><b>2/);
+  assert.doesNotMatch(html,/data-task="old"/);
+  assert.deepEqual(rows.map(r=>r.id),['t0','t1','t2','t3','old']);
+});
+
+test('Known usage is summed without turning absent receipts into zero', () => {
+  const usage = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('function jobUsage('),js.indexOf('function jobLine(')) + '\njobUsage');
+  assert.match(usage([{used:5,cached:7},{used:4,cached:1},{}]),/非缓存 9 · 缓存 8 tokens · 1 个回合数据不全/);
+  assert.match(usage([{used:0,cached:null}]),/非缓存 0 · 缓存 待核对/);
+});
+
+test('Version details are opt-in and distinguish missing data, untracked and partial changes', () => {
+  const source = js.slice(js.indexOf('const branchArt'),js.indexOf('async function refreshGit('));
+  const draw = require('node:vm').runInNewContext(source+'\ngitLine', {
+    icon:()=>'',esc:x=>String(x??''),empty:String,date:String
+  });
+  const repo = {state:'repository',branch:'topic',tracking:{state:'unborn'},changed:2,
+    counts:{staged:1,unstaged:1,untracked:1,conflicts:0},files:[
+      {name:'one.txt',status:'MM'},{name:'two.txt',status:'??'}]};
+  assert.doesNotMatch(draw(repo,false),/one.txt|two.txt/);
+  assert.match(draw(repo,true),/one.txt.*部分暂存[\s\S]*two.txt.*未跟踪/);
+  assert.match(draw({...repo,changed:undefined},false),/无法核对/);
+  const branches=[{name:'topic',ref:'refs/heads/topic',local:true,current:true},
+    {name:'up/topic',ref:'refs/remotes/up/topic',local:false,unique:true}];
+  const html=draw({...repo,branches},true,'branches');
+  assert.match(html,/当前[\s\S]*远程跟踪 · up[\s\S]*有独有提交/);
+  assert.doesNotMatch(html,/one.txt/);
+  assert.match(draw({...repo,branches},true,'history','refs/remotes/up/topic'),/up\/topic" selected/);
+  assert.equal(draw({state:'directory',message:'目录'}),'目录');
+});
+
+test('Home excludes completed work from attention and counts only running jobs', () => {
+  const project = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('const bucket'),js.indexOf('const pill'))+
+    js.slice(js.indexOf('function homeData('),js.indexOf('function homeView('))+'homeData');
+  const p=project({total:14,activity:['queued','executing','approval','unknown'].map(status=>
+    ({status,running:status==='executing'?2:0}))});
+  assert.deepEqual([p.all,p.live,p.running,p.issues.length],[14,2,2,2]);
+});
+
+test('Retry and background refresh preserve the selected linked project and task', async () => {
+  const routes=[], urls=[];
+  const panel={dataset:{},replaceChildren(){},classList:{toggle(){}},querySelector(){return null;}};
+  const context={
+    URLSearchParams, cards:new Map(), clearTimeout(){}, setTimeout(fn){context.poll=fn;},
+    location:{hash:'#overview?p=first',pathname:'/',search:''}, document:{hidden:false},
+    history:{pushState(s,t,url){urls.push(url);},replaceState(s,t,url){urls.push(url);}},
+    $:()=>panel, MonitorGraph:{attach(){}}, closeOptions(){}, render(){}, revealSelection(){},
+    remember(){},window:{scrollTo(){}}, request:async url=>{
+      routes.push(url);
+      return {project:'second',tasks:[],linkError:'unavailable',ledger:'local'};
+    }
+  };
+  const refresh=require('node:vm').runInNewContext(`
+    let state={project:'first'}, section='overview', revision=0, stopped=false, timer, missing,
+        shown, group, lastTask, offline, trigger, lastSync, gitRead;
+    ${js.slice(js.indexOf('async function refresh('),js.indexOf('function revealSelection('))}
+    refresh`,context);
+  await refresh('second','task-1',false,'task',true);
+  assert.equal(urls[0],'/#task?p=second&t=task-1');
+  await context.poll();
+  assert.deepEqual(routes,['observe?project=second&task=task-1','observe?project=second&task=task-1']);
 });

@@ -36,6 +36,9 @@ def settings(path, project):
     assert not current['inherited'] and current['repair']['checks'] == 5
     assert observer.read(path, pid)['repair'] == current
     restored = agent_models.update(path, dict(cmd, revision=current['revision'], repair=None))
+    for scope, value in [('project', None), ('global', restored['shared'])]:
+        same = dict(cmd, revision=restored['revision'], scope=scope, repair=value)
+        assert agent_models.update(path, same) == restored
     assert restored['inherited'] and restored['repair'] == shared['repair']
 
 

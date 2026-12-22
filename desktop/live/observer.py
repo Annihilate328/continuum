@@ -167,7 +167,7 @@ def attempts(rows, details, history, prior):
             turn = prior.get((d['owner'], turn))
 
 
-def read(path, pid=None, tid=None):
+def read(path, pid=None, tid=None, *, home=False):
     data, runs = snapshot(path, links=True)
     events = oversight._DisplayEvents(data['events'])
     projects, trash = [], []
@@ -175,21 +175,39 @@ def read(path, pid=None, tid=None):
         (trash if item['status'] == 'trashed' else projects).append(item)
     response = dict(projects=projects, trash=trash, tasks=[], detail=None, roles=agent_models.ROLES, ledger=str(path),
                     channels=oversight.CHANNELS, paused=oversight.global_hold(events)['paused'])
+    response['initial'] = dict(models=contract.DEFAULTS, context=agent_models.DEFAULT_CONTEXT,
+                               repair=retry_policy.preferences(events, None))
+    if home:
+        for project in projects:
+            view = _view(path, data, runs, response, project, None, summary=True)
+            if view.get('linkError'):
+                project['unavailable'] = True
+            else:
+                rows = [t for t in view['tasks'] if not t.get('history_of')]
+                project['total'] = len(rows)
+                project['latest'] = max((t['updated'] for t in rows), default=project['created_at'])
+                project['activity'] = [{k:t[k] for k in ('id','headline','status','running')} for t in rows
+                                       if t['running'] or t['status'] not in ('completed','cancelled')]
+        return response
     if not projects:
         return response
     project = next((p for p in projects if p['id'] == pid), projects[0])
     response['project'] = project['id']
+    return _view(path, data, runs, response, project, tid)
+
+
+def _view(path, data, runs, response, project, tid, *, summary=False):
     if project.get('linked'):
         try:
             with project_links.source(path, project['root'], project['runtime'], project) as (db, foreign):
                 data, runs = project_links.records(db, foreign)
-            return project_view(data, runs, response, foreign['id'], tid)
+            return project_view(data, runs, response, foreign['id'], tid, summary=summary)
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return dict(response, linkError='请核对项目和程序目录，确认记录库可用后刷新。原记录仍在原位置。')
-    return project_view(data, runs, response, project['id'], tid)
+    return project_view(data, runs, response, project['id'], tid, summary=summary)
 
 
-def project_view(data, runs, response, pid, tid):
+def project_view(data, runs, response, pid, tid, *, summary=False):
     events = oversight._DisplayEvents(data['events'])
     response = dict(response, tasks=[], preference=agent_models.selection(events, pid),
                     repair=retry_policy.preferences(events, pid),
@@ -261,6 +279,7 @@ def project_view(data, runs, response, pid, tid):
             continue
         history, rows = evidence[key], by_task[key]
         active = [j for j in rows if j['status'] in oversight.ACTIVE]
+        running = [j for j in active if j['status']=='running']
         progress, details[key] = file_work(history)
         status = t['status']
         if any(j['status'] == 'unknown' for j in active):
@@ -268,7 +287,8 @@ def project_view(data, runs, response, pid, tid):
         elif key in approvals:
             status = 'approval'
         elif active:
-            status = 'executing'
+            status = ('executing' if running else
+                      'starting' if any(j['status']=='starting' for j in active) else 'queued')
         elif key in waiting:
             status = 'queued'
         elif progress == 'saved':
@@ -280,16 +300,16 @@ def project_view(data, runs, response, pid, tid):
                 status = oversight.outcome(rows[-1], events)['stage']
         updated = max([t['updated_at']] + [j['updated_at'] for j in rows]
                       + [e['recorded_at'] for e in history])
-        working = '、'.join(labels[j['request_id']].split(' ')[0] for j in active if j['request_id'] in labels)
+        working = '、'.join(labels[j['request_id']].split(' ')[0] for j in running if j['request_id'] in labels)
         response['tasks'].append(dict(id=key, title=t['title'], headline=headline(t['title'], goals.get(key)),
             status=status, updated=updated, working=working,
             edition=details[key].get('edition'), returned=details[key].get('returned'),
-            jobs=len(rows), active=len(active), assignments=len(assigned[key])))
+            jobs=len(rows), active=len(active), running=len(running), assignments=len(assigned[key])))
     attempts(response['tasks'], details, evidence, prior)
     rank = dict(executing=4, approval=4, unknown=4, handoff=4, running=3, cancelled=-1)
     response['tasks'].sort(key=lambda row: (-2 if 'history_of' in row else rank.get(row['status'], 2),
                                              row['updated']), reverse=True)
-    if not response['tasks']:
+    if summary or not response['tasks']:
         return response
     selected = next((row for row in response['tasks'] if row['id'] == tid), response['tasks'][0])
     key = selected['id']

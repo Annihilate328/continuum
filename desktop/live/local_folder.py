@@ -18,7 +18,12 @@ def register(path, cmd):
     import store
     from oversight import require
     add = cmd.get('action') == 'add'
-    require(set(cmd) == ({'action','root','name'} if add else
+    fields = {'action','root','name'}
+    if add and 'initial' in cmd:
+        fields.add('initial')
+        initial = cmd['initial']
+        require(type(initial) is dict and initial.keys() == {'models','context','repair'}, '请核对初始设置。')
+    require(set(cmd) == (fields if add else
             {'action','project_id','created_at','previous','name'}) and type(cmd['name']) is str,
             '请核对项目名称和目录。')
     root = folder(cmd['root'].strip()) if add and isinstance(cmd['root'], str) else None
@@ -36,6 +41,17 @@ def register(path, cmd):
                 return dict(project=row['id'], existing=True)
             pid = 'P-' + secrets.token_hex(6)
             store.apply_in(db, dict(action='project.create', project_id=pid, source=source, root=root, name=name))
+            if 'initial' in cmd:
+                import agent_models
+                project = store._require(db, 'projects', id=pid)
+                base = dict(project_id=pid, created_at=project['created_at'])
+                for key in ('models','context'):
+                    agent_models.apply_preference(db, dict(base, revision=0, **{key:initial[key]}))
+                if initial['repair'] is not None:
+                    import retry_policy
+                    revision = retry_policy.preferences(store.read_events(db), pid)['revision']
+                    agent_models.apply_preference(db, dict(base, scope='project', revision=revision,
+                                                           repair=initial['repair']))
         else:
             pid = store._text(cmd, 'project_id')
             row = store._require(db, 'projects', id=pid)
@@ -187,9 +203,36 @@ def windows_folder():
     import ctypes as c
     from uuid import UUID
 
+    import base64
+    import brand_assets
+
     ptr,dword=c.c_void_p,c.c_uint32
+    user=c.WinDLL('user32')
+    # The isolated process creates no windows before this point.
+    if hasattr(user, 'SetProcessDpiAwarenessContext'):
+        user.SetProcessDpiAwarenessContext(ptr(-4))  # PER_MONITOR_AWARE_V2
+        user.SetThreadDpiAwarenessContext(ptr(-4))
+    else:
+        user.SetProcessDPIAware()
+    user.GetActiveWindow.restype=ptr
+    user.CreateIconFromResourceEx.restype=ptr
+    user.SetTimer.restype=c.c_size_t
+    png=base64.b64decode(brand_assets.FOLDER_ICON)
+    icon=user.CreateIconFromResourceEx(png,len(png),1,0x30000,0,0,0)
+
+    # IFileDialog creates its own top-level window inside Show. Only target
+    # the active window of this dedicated picker thread, never another app.
+    @c.WINFUNCTYPE(None,ptr,dword,c.c_size_t,dword)
+    def brand(hwnd, message, timer, tick):
+        window=ptr(user.GetActiveWindow())
+        if window:
+            for size in (0,1):
+                user.SendMessageW(window,0x80,size,ptr(icon))
+            user.KillTimer(None,c.c_size_t(timer))
+
     ole=c.WinDLL('ole32')
     shell=c.WinDLL('shell32')
+    shell.SetCurrentProcessExplicitAppUserModelID('Continuum.ProjectFolder')
     ole.CoCreateInstance.argtypes=[ptr,ptr,dword,ptr,c.POINTER(ptr)]
     ole.CoTaskMemFree.argtypes=[ptr]
     shell.SHCreateItemFromParsingName.argtypes=[c.c_wchar_p,ptr,ptr,c.POINTER(ptr)]
@@ -217,11 +260,19 @@ def windows_folder():
         # do not follow shortcuts or add the selection to the recent items list.
         flags=0x20|0x40|0x800|0x8|0x100000|0x2000000
         check(method(dialog,9,dword)(dialog,options.value|flags))  # SetOptions
-        check(method(dialog,17,c.c_wchar_p)(dialog,'选择已有项目文件夹'))  # SetTitle
+        check(method(dialog,17,c.c_wchar_p)(dialog,'Continuum · 选择文件夹'))
+        check(method(dialog,18,c.c_wchar_p)(dialog,'选择文件夹'))
+        # Keep the picker history separate from other Python applications.
+        check(method(dialog,24,ptr)(dialog,guid('80ae0d82-35b1-457a-9da8-f30c31c179bf')))
         start=str(Path(__file__).resolve().parents[2])
         check(shell.SHCreateItemFromParsingName(start,None,item_id,c.byref(initial)))
-        check(method(dialog,12,ptr)(dialog,initial))  # SetFolder
-        status=method(dialog,3,ptr)(dialog,None)  # Show
+        check(method(dialog,11,ptr)(dialog,initial))
+        timer=user.SetTimer(None,0,40,brand) if icon else 0
+        try:
+            status=method(dialog,3,ptr)(dialog,None)
+        finally:
+            if timer:
+                user.KillTimer(None,c.c_size_t(timer))
         if status&0xffffffff==0x800704c7:  # ERROR_CANCELLED
             return ''
         check(status)
@@ -234,10 +285,13 @@ def windows_folder():
         for obj in (selected,initial,dialog):
             if obj:
                 method(obj,2)(obj)  # Release
+        if icon:
+            user.DestroyIcon(ptr(icon))
         ole.CoUninitialize()
 
 
 if __name__=='__main__':
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
     picked=windows_folder()
     if picked:
         sys.stdout.buffer.write(picked.encode('utf8'))

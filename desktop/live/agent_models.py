@@ -37,26 +37,26 @@ def selection(events, pid, kind=KIND):
 
 
 def update(path, cmd):
+    with jobs._transaction(path, write=True) as db:
+        return apply_preference(db, cmd)
+
+
+def apply_preference(db, cmd):
+    pid = cmd.get('project_id')
+    require(type(pid) is str, '请核对项目。')
+    p = store._require(db, 'projects', id=pid)
+    require(p['status'] != 'trashed' and p['created_at'] == cmd.get('created_at'), '项目已变化。', 'conflict')
     if 'repair' in cmd:
-        with jobs._transaction(path, write=True) as db:
-            pid = cmd.get('project_id')
-            require(type(pid) is str, '请核对项目。')
-            p = store._require(db, 'projects', id=pid)
-            require(p['status'] != 'trashed' and p['created_at'] == cmd.get('created_at'), '项目已变化。')
-            return retry_policy.update(db, pid, cmd)
+        return retry_policy.update(db, pid, cmd)
     key, validate, kind = ('context', check_context, CONTEXT) if 'context' in cmd else ('models', check, KIND)
     require(set(cmd) == {'project_id', 'created_at', 'revision', key}
             and type(cmd['revision']) is int and type(cmd['project_id']) is str,
             '请重新读取当前项目。')
     chosen = validate(cmd[key])
-    pid = cmd['project_id']
-    with jobs._transaction(path, write=True) as db:
-        p = store._require(db, 'projects', id=pid)
-        current = selection(store.read_events(db), pid, kind)
-        require(p['status'] != 'trashed' and p['created_at'] == cmd['created_at']
-                and cmd['revision'] == current['revision'], '偏好或项目已变化，请刷新后重选。', 'conflict')
-        if chosen == current[key]:
-            return current
-        event = store.apply_in(db, dict(action='event.record', project_id=pid, kind=kind,
-                                       source=SOURCE, evidence={key: chosen}))['event']
-        return dict(revision=event['id'], **{key: chosen})
+    current = selection(store.read_events(db), pid, kind)
+    require(cmd['revision'] == current['revision'], '偏好已变化，请刷新后重选。', 'conflict')
+    if chosen == current[key]:
+        return current
+    event = store.apply_in(db, dict(action='event.record', project_id=pid, kind=kind,
+                                   source=SOURCE, evidence={key: chosen}))['event']
+    return dict(revision=event['id'], **{key: chosen})

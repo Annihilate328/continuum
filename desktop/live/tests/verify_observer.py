@@ -15,6 +15,22 @@ import orchestrator
 import store
 
 
+def check_activity(data, runs, pid):
+    # Change only the isolated read model. Queued or uncertain jobs must never
+    # contribute to the running count or label a role as working.
+    example = next((r for r in runs if r['project_id']==pid), None)
+    if not example:
+        return
+    for phase in ('starting','queued','unknown','running'):
+        row = dict(example, status=phase)
+        tasks = observer.project_view(data, [row], {}, pid, None, summary=True)['tasks']
+        target, = [t for t in tasks if t['jobs']]
+        assert target['active']==1 and target['running']==int(phase=='running')
+        if target['status']!='approval':
+            assert target['status']==('executing' if phase=='running' else phase)
+        assert phase=='running' or not target['working']
+
+
 def verify():
     with backup() as db, isolated_service(db) as port:
         assert port != LIVE_PORT
@@ -36,11 +52,18 @@ def verify():
         status, view = request('observe')
         assert status == 200 and view['roles'] == agent_models.ROLES
         key = view['nonce']
+        status, home = request('observe?home=1')
+        assert status==200 and not home.get('project') and not home.get('detail')
+        assert request('observe?home=1&project=x')[0]==400
+        card = next(p for p in home['projects'] if p['id']==view['project'])
+        assert card['total']==sum(not t.get('history_of') for t in view['tasks'])
+        assert not any(p['status']=='trashed' for p in home['projects'])
         local = [p for p in view['projects'] if not p.get('linked')]
         assert len(local) + len(view['trash']) == len(original['projects'])
         assert not {'events','jobs','flows','usage','execution'}.intersection(view)
         p = next(project for project in view['projects'] if project['id'] == view['project'])
         pid = p['id']
+        check_activity(observer.snapshot(db)[0],runs,pid)
         selected = [j for j in runs if j['project_id'] == pid]
         assert sum(t['jobs'] for t in view['tasks']) == len(selected)
         assert all(t['active'] <= t['jobs'] for t in view['tasks'])
@@ -96,13 +119,29 @@ def verify():
         with TemporaryDirectory(prefix='continuum-project-') as temp:
             root = Path(temp).resolve()
             add = dict(action='add', root=str(root), name='')
-            code, result = request('project-records', body=add, token=key)
+            initial = dict(models=new,context=dict(mode='notice', warn=62, at=80),
+                           repair=dict(home['initial']['repair']['shared'], checks=5))
+            for invalid in (dict(initial,repair={}),dict(initial,models={}),dict(initial,context=None)):
+                assert request('project-records',body=dict(add,initial=invalid),token=key)[0] in (400,409)
+                assert store.snapshot(db)==after
+            code, result = request('project-records', body=dict(add,initial=initial), token=key)
             assert code == 200 and request('project-records', body=add, token=key) == (
                 200, dict(result, existing=True))
             query = 'observe?' + urlencode(result)
             code, fresh = request(query)
+            assert fresh['policy']['context']==initial['context'] and fresh['preference']['models']==new
+            assert fresh['repair']['repair']==initial['repair'] and not fresh['repair']['inherited']
+            other = dict(initial,context=dict(initial['context'],mode='off'))
+            assert request('project-records',body=dict(add,initial=other),token=key)[1]['existing']
+            assert request(query)[1]['policy']==fresh['policy']
             project = next(x for x in fresh['projects'] if x['id'] == result['project'])
             assert code == 200 and fresh['project'] == project['id'] and not fresh['tasks']
+            git = 'git?' + urlencode(result)
+            assert request(git)[0] == 403
+            for bad in ('&details=0','&details=1&brief=1','&ref=HEAD','&details=1&file=abc',
+                        '&details=1&offset=-1','&details=1&commit=HEAD','&details=1&details=1'):
+                assert request(git + bad, token=key)[0] == 400
+            assert request(git + '&details=1', token=key)[1]['state'] == 'directory'
             config = dict(project_id=project['id'], created_at=project['created_at'],
                           revision=fresh['policy']['revision'], context=dict(fresh['policy']['context'], mode='ask'))
             code, change = request('agent-models', body=config, token=key)
