@@ -13,6 +13,7 @@ import creation_contract as contract
 import dialogue
 import jobs
 import local_folder
+import node_runtime
 import observer
 import project_tests
 import retry_policy as policy
@@ -90,10 +91,12 @@ def workflow(folder, work, outcome):
     roles = []
     src = (ROOT/'README.md').read_text(encoding='utf8').splitlines()
     recovery = outcome in ('checkpoint', 'short', 'syntax', 'disabled', 'no_fix')
-    hosted = outcome in ('resume', 'dispute', 'pause', 'unfinished', 'review')
+    hosted = outcome in ('resume', 'dispute', 'pause', 'unfinished', 'review', 'environment')
     name = 'test_repair.py' if recovery or hosted else 'README.md'
 
-    def suite(exe, folder, manifest):
+    def suite(exe, folder, manifest, *, root=None):
+        if outcome == 'environment' and roles[-1] == 'test':
+            raise node_runtime.Unavailable('Node.js 检查受阻')
         passed = hosted or roles.count('build') > 1
         return dict(passed=passed, tests=1, duration_ms=1, exit_code=int(not passed),
                     evidence='verified-failure' if not passed else 'ok', sandbox='readOnly', network=False,
@@ -197,6 +200,12 @@ def workflow(folder, work, outcome):
         first = view['candidate']['digest']
         if hosted:
             assert not list(work.glob('*/check-*')), '已落库的候选不应留下自检副本'
+            if outcome == 'environment':
+                reply, value = chat_host.tool_output(session, 'test_files', {})
+                assert not reply['success'] and value['stopped'] and session.stopped
+                blocked(session.call, 'revise_files', {})
+                assert roles == ['build', 'test'] and not list(project.iterdir())
+                return
             def tool(name):
                 reply, value = chat_host.tool_output(session, name, {})
                 assert reply['success'], reply
@@ -328,7 +337,7 @@ def workflow(folder, work, outcome):
 
 if __name__ == '__main__':
     limits()
-    for outcome in ('review', 'unfinished', 'resume', 'pause', 'dispute', 'rejected', 'accepted', 'expired', 'checkpoint', 'short', 'syntax', 'disabled', 'no_fix'):
+    for outcome in ('environment', 'review', 'unfinished', 'resume', 'pause', 'dispute', 'rejected', 'accepted', 'expired', 'checkpoint', 'short', 'syntax', 'disabled', 'no_fix'):
         with TemporaryDirectory() as tmp, TemporaryDirectory(dir=ROOT, prefix='check-repair-') as work:
             workflow(Path(tmp).resolve(), Path(work), outcome)
     print('Offline checks passed: inheritance, budgets, audit, reattachment, rollback, manual stop and delivery.')

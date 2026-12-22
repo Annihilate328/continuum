@@ -210,7 +210,7 @@ test('Retry and background refresh preserve the selected linked project and task
     location:{hash:'#overview?p=first',pathname:'/',search:''}, document:{hidden:false},
     history:{pushState(s,t,url){urls.push(url);},replaceState(s,t,url){urls.push(url);}},
     $:()=>panel, MonitorGraph:{attach(){}}, closeOptions(){}, render(){}, revealSelection(){},
-    remember(){},window:{scrollTo(){}}, request:async url=>{
+    remember(){},nodeStatus(){},window:{scrollTo(){}}, request:async url=>{
       routes.push(url);
       return {project:'second',tasks:[],linkError:'unavailable',ledger:'local'};
     }
@@ -224,4 +224,24 @@ test('Retry and background refresh preserve the selected linked project and task
   assert.equal(urls[0],'/#task?p=second&t=task-1');
   await context.poll();
   assert.deepEqual(routes,['observe?project=second&task=task-1','observe?project=second&task=task-1']);
+});
+
+test('Node status is passive on entry and scoped to local settings', async () => {
+  const calls=[], status={}, refresh={}, panel={nodeStatus:status,refresh};
+  const ctx={section:'settings',state:{},choice:()=>({}),$:id=>panel[id],
+    request:async (path,body)=>{ calls.push([path,body?.action]); return {text:'Node.js'}; }};
+  refresh.setAttribute=()=>{};
+  const show=require('node:vm').runInNewContext(
+    js.slice(js.indexOf('let nodeRead'), js.indexOf('async function refresh('))+'\nnodeStatus',ctx);
+  await show();
+  assert.match(status.textContent,/刷新/);
+  await show(true);
+  assert.match(status.textContent,/Node\.js$/);
+  ctx.choice=()=>({linked:true});
+  await show(true);
+  assert.ok(status.hidden);
+  ctx.choice=()=>({});
+  ctx.state.readonly=true;
+  await show(true);
+  assert.deepEqual(calls,[['local?node',undefined],['local','check-node']]);
 });

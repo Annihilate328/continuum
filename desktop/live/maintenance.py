@@ -243,22 +243,21 @@ def _in_path(executables):
     return False
 
 
-def tools(server=None):
+def tools(server=None, *, probe=False):
     import git_workspace
-    import preset_checks
+    import node_runtime
     import template_access
     try:
         git_workspace._exe(ws.ROOT)
         git_ok=True
     except (OSError,ValueError):
         git_ok=False
-    js=preset_checks.NODE.is_file()
     linked=bool(server and template_access.trusted(server.db,server.access)
                 and Path(server.access.get('exe','')).is_file())
     found=linked or _in_path(('codex.exe','codex.cmd') if os.name=='nt' else ('codex',))
     return [
         ('git','Git',git_ok,'已找到本机 Git。没有连接远端。' if git_ok else '未定位到本机 Git，仍可登记项目。'),
-        ('node','JavaScript 预设检查',js,'找到预设检查实际使用的 Node.js。' if js else '未找到配套的 Node.js。相关文件不能使用自动语法检查。'),
+        ('node','JavaScript 预设检查',*node_runtime.diagnose(probe=probe)),
         ('codex','Codex 程序',found,'已找到程序入口。未启动或检查登录。' if found else '未在可检查的位置发现程序，仍可手工管理任务。'),
         ('host','Codex 执行入口',linked,'已配置本机入口。未检查登录，实际派发仍需逐任务授权。' if linked else
          '尚未接入本机执行入口。仍可登记项目与管理任务。' if server else '请在控制台的本机维护中核对项目执行入口。')

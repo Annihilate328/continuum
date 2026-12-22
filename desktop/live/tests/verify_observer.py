@@ -133,6 +133,12 @@ def verify():
                      'idea', 'permission', 'delivery', 'git/commit', 'git/publish', 'reconcile', 'measure'):
             assert request(path, body={}, token=key)[0] == 404
         assert request('local', body={'action':'recover'}, token=key)[0] == 403
+        with patch('node_runtime._run') as run:
+            assert request('local?node')[0] == 403
+            assert request('local?node', token=key)[0] == 200
+            assert request('local', body={'action':'check-node'})[0] == 403
+            assert request('local', body={'action':'check-node','path':'node'}, token=key)[0] == 403
+            run.assert_not_called()
         assert store.snapshot(db) == original
         prefs = view['preference']
         new = {k:next(m for m in view['channels'] if m != v) for k,v in prefs['models'].items()}

@@ -1,21 +1,18 @@
 """Host-selected, non-executing checks on sealed content. No user commands, paths or plugins."""
-import os
 from pathlib import Path
-import subprocess
-import sys
 
 import development
+import node_runtime
 import workspaces as ws
 from oversight import require
 
-NODE = Path(sys.executable).parent.parent / 'node/bin/node.exe'
 EXTENSIONS = {'.js':'Node 语法', '.cjs':'Node 语法', '.py':'Python 编译',
               '.css':'CSS 分隔符和引用', '.md':'Markdown 文本'}
 # Keep the mechanisms that enforce the click, sandbox, permissions and receipts behind manual review.
 RESTRICTED = frozenset((
     'autonomy', 'bridge', 'contracts', 'delivery', 'development', 'dispatch_queue', 'exchange',
     'goal_match', 'goal_entry', 'goals', 'home_approvals', 'jobs', 'meter', 'operator_prompt',
-    'orchestrator', 'oversight', 'preset_checks', 'projects', 'project_start', 'local_folder', 'resource_pool', 'resources',
+    'orchestrator', 'oversight', 'node_runtime', 'preset_checks', 'projects', 'project_start', 'local_folder', 'resource_pool', 'resources',
     'revisions', 'server', 'store', 'template_access', 'workspaces', 'adaptive', 'team_rules',
     'team_editor', 'team_graph', 'maintenance', 'launch', 'portable', 'quality', 'project_memory',
     'release_checks', 'roadmap', 'verify_source', 'workspace_package'
@@ -32,14 +29,15 @@ def protect_release(template):
 
 def options(template):
     result={}
+    node = None
     for paths in template['targets'].values():
         for name in paths:
             path=Path(name)
             suffix=path.suffix.lower()
             require(path.stem.casefold() not in RESTRICTED and suffix in EXTENSIONS,
                     '这项改动涉及控制台权限或缺少预设检查，请改用分步开发并人工核对。')
-            if suffix in ('.js','.cjs'):
-                require(NODE.is_file(),'未找到本机预设的 Node 语法检查，暂停自动执行。')
+            if suffix in ('.js','.cjs') and node is None:
+                node = node_runtime.locate(template.get('root'))
             result[name]=EXTENSIONS[suffix]
     return result
 
@@ -78,22 +76,14 @@ def css_structure(text):
     return blocks>0 and not stack and quote is None
 
 
-def check(name,raw):
+def check(name,raw,*,root=None):
     body=raw.decode('utf-8-sig')
     require(body.strip() and '\0' not in body,'交付内容为空或格式不符 · '+name)
     suffix=Path(name).suffix.lower()
     if suffix=='.py':
         development.bytes_check(raw,name)
     elif suffix in ('.js','.cjs'):
-        # Feed bytes to the bundled parser, never import or evaluate the candidate.
-        env={k:os.environ[k] for k in ('SystemRoot','WINDIR','TEMP','TMP') if k in os.environ}
-        try:
-            done=subprocess.run([str(NODE),'--check','-'],input=raw,stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,env=env,cwd=NODE.parent,timeout=8,
-                                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        except (OSError,subprocess.TimeoutExpired):
-            require(False,'预设语法检查未完成 · '+name)
-        require(done.returncode==0,'JavaScript 语法检查未通过 · '+name)
+        node_runtime.syntax(name, raw, False if suffix == '.cjs' else None, root=root)
     elif suffix=='.css':
         require(css_structure(body),'CSS 括号、字符串或注释未通过检查 · '+name)
     else:
@@ -113,6 +103,6 @@ def run(db,flow):
             path=item['path']
             require(path in dev['targets'][key] and path in checks and
                     item['after']==ws.digest(merged[path]),'交付的文件和摘要与预设范围不一致')
-            check(path,merged[path])
+            check(path,merged[path],root=dev.get('root'))
             receipts.append(dict(branch=key,path=path,check=checks[path],sha256=item['after']))
     return receipts

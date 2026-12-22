@@ -367,7 +367,7 @@ class Session:
         require(not (self.parent or {}).get('draft', {}).get('run_tests') or test,
                 '请保留原项目自带的测试并重新实跑。')
         if test:
-            project_tests.suite(args['names'])
+            project_tests.suite(args['names'], root=self.root)
         uid = secrets.token_hex(10)
         with jobs._transaction(DB, write=True) as db:
             data = dispatch_queue.data_in(db)

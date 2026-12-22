@@ -11,6 +11,7 @@ import local_service
 import brand_assets
 import git_workspace
 import maintenance
+import node_runtime
 import workspaces
 import bridge
 import creation
@@ -96,9 +97,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, brand_assets.LOGO, 'image/svg+xml')
         if self.path=='/api/identity':
             return self.reply(200,maintenance.identity())
-        if self.path=='/api/local':
+        if self.path in ('/api/local', '/api/local?node'):
             if self.headers.get_all('X-Continuum')!=[self.server.nonce]:
                 return self.reply(403,{'error':'管理服务已更新，请刷新。'})
+            if self.path=='/api/local?node':
+                return self.node_status(probe=False)
             try:
                 with self.server.gate:
                     result=maintenance.summary(self.server,FILES)
@@ -216,6 +219,10 @@ class Handler(BaseHTTPRequestHandler):
             return 400, None
         return (0, body) if len(body) == size else (400, None)
 
+    def node_status(self, *, probe):
+        available, text = node_runtime.diagnose(probe=probe)
+        return self.reply(200, dict(available=available, text=text))
+
     def do_POST(self):
         self.close_connection = True
         if not self.allowed(True):
@@ -272,6 +279,8 @@ class Handler(BaseHTTPRequestHandler):
                     finally:
                         self.server.shutdown()
                     return
+                if cmd == {'action':'check-node'} and not self.server.review_only:
+                    return self.node_status(probe=True)
                 if cmd.get('action') == 'backup' and not self.server.review_only:
                     return self.reply(200, maintenance.command(self.server,cmd))
                 return self.reply(403, {})

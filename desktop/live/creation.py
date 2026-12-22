@@ -20,6 +20,7 @@ import dispatch_queue
 import oversight
 from oversight import require
 import project_tests
+import node_runtime
 import retry_policy
 import store
 import workspaces as ws
@@ -444,6 +445,8 @@ def _build_reply(group, job, *, runtime=None, recovering=False):
     if body['status'] != 'blocked':
         return body
     attempts = job['receipts']['finished']['self_check']['attempts']
+    if attempts and attempts[-1].get('stage') == 'environment':
+        require(False, attempts[-1]['error'])
     require(len(attempts) == group['repair']['checks'], '开发提前受阻。' + body['summary'][:400])
     run = next((a['run'] for a in reversed(attempts) if 'run' in a), None)
     require(run and run.get('network') is False and run.get('sandbox') == 'readOnly'
@@ -656,7 +659,10 @@ def _turn(server, group, role):
 
     def run_suite():
         item = stages['candidate']
-        proof = project_tests.run(config['exe'], env.folder / 'candidate', item['manifest'])
+        try:
+            proof = project_tests.run(config['exe'], env.folder / 'candidate', item['manifest'], root=group['root'])
+        except node_runtime.Unavailable as exc:
+            proof = dict(passed=False, blocked=True, evidence=str(exc))
         return dict(proof, uid=group['uid'], job=rid, digest=item['digest'])
 
     bridge.execute(server.db, config, cmd, server.gate, recheck, schema,
@@ -664,6 +670,10 @@ def _turn(server, group, role):
     with server.gate, jobs._transaction(server.db) as db:
         job = _job(_task_jobs(db, group), group, role)
         require(job['status'] == 'completed', job.get('progress') or '未收到宿主完成回执。')
+        if testing:
+            run = job['receipts']['finished']['test_run']
+            if run.get('blocked'):
+                require(False, run['evidence'])
         body = _build_reply(group, job) if role == 'build' else contract.reply(job, role)
         if role in ('test', 'review'):
             require(('previous' in body) == compare, '检查对象与本轮候选数量不符。')

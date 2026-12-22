@@ -4,11 +4,11 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 import time
 
 import bridge
+import node_runtime
 import creation_contract as contract
 import creation_files as files
 from oversight import require
@@ -35,20 +35,14 @@ def entries(names):
     return py, js
 
 
-def node_executable():
-    node = shutil.which('node.exe' if os.name == 'nt' else 'node')
-    require(node and Path(node).is_absolute() and not Path(node).resolve().is_relative_to(ws.ROOT),
-            '未确认已安装的 Node.js。不会下载或安装。')
-    return node
-
-
-def suite(names):
+def suite(names, *, root=None):
     """Use the runtime's standard test runner, never shell strings, dependency installers or package hooks."""
     py, js = entries(names)
     require(bool(py) != bool(js), '请提供一种可识别的项目测试套件。支持 Python unittest 和 Node.js 内置测试。')
     if py:
         return 'unittest', py, [sys.executable, '-I', '-B', '-S', '-X', 'utf8', '-c', PYTHON, *py]
-    return 'node:test', js, [node_executable(), '--test-reporter=tap', '--input-type=module', '-e', NODE, *js]
+    node, _ = node_runtime.locate(root)
+    return 'node:test', js, [str(node), '--test-reporter=tap', '--input-type=module', '-e', NODE, *js]
 
 
 def failures(log):
@@ -101,10 +95,10 @@ def scope(names):
     return text
 
 
-def run(exe, folder, manifest):
+def run(exe, folder, manifest, *, root=None):
     """Only a fresh read-only candidate copy is eligible. Probe and execute in the same sandbox host."""
     names = [m['name'] for m in manifest]
-    kind, entries, command = suite(names)
+    kind, entries, command = suite(names, root=root)
     def check():
         ws.directory(folder)
         files.verify_saved(folder, manifest, exact=True)
@@ -119,6 +113,9 @@ def run(exe, folder, manifest):
                             sandboxPolicy=dict(type='readOnly', networkAccess=False), command=command, env=clean)
         ms = round(1000 * (time.monotonic() - start))
     check()
+    if (kind == 'node:test' and result['exitCode'] and not result['stdout']
+            and re.search(r'(?i)\bbad option: --(?:test-reporter|input-type)', result['stderr'])):
+        raise node_runtime.Unavailable('此 Node.js 版本不支持项目测试参数。')
     return dict(outcome(kind, result), runner=kind, files=entries, duration_ms=ms, scope=scope(names),
                 sandbox='readOnly', network=False, probe_sha256=probe)
 

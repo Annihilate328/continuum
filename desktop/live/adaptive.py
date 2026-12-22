@@ -247,7 +247,7 @@ def upstream(db,f,k,*,live=False):
                 p=ws.location(f['id'],rid)
                 ws.directory(p)
                 require(ws.inspect(p).get(name)==raw,'上游停写副本发生变化，暂停派发。')
-                preset_checks.check(name,raw)
+                preset_checks.check(name,raw,root=f['development'].get('root'))
             sources.append(dict(branch=parent,job=rid,path=name,sha256=ws.digest(raw)))
     return sources
 

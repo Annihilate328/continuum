@@ -599,6 +599,25 @@ function remember() {
   history.replaceState({...history.state, group, find:$('find').value, top:$('list').scrollTop, detail:$('detail').scrollTop},'');
 }
 
+let nodeRead = 0;
+async function nodeStatus(probe = false) {
+  const target = $('nodeStatus'), id = ++nodeRead;
+  const project = choice();
+  target.hidden = section !== 'settings' || state.readonly || !project || project.linked;
+  const title = target.hidden ? '刷新本机记录' : '刷新本机记录并检查 Node.js';
+  $('refresh').title = title;
+  $('refresh').setAttribute('aria-label', title);
+  if (target.hidden) return;
+  target.textContent = probe ? '正在检查本机 Node.js…' : '正在查找本机 Node.js…';
+  try {
+    const result = await (probe ? request('local', {action:'check-node'}) : request('local?node'));
+    if (id === nodeRead) target.textContent = '本机 · ' + result.text +
+      (probe ? '' : '　点击右上角刷新可检查 Node.js');
+  } catch {
+    if (id === nodeRead) target.textContent = '未能核对本机 Node.js，请刷新后重试。';
+  }
+}
+
 async function refresh(project=state?.project, task=state?.detail?.id, force=false, nextPage=section, push=false, saved=null) {
   if (stopped) return;
   const id = ++revision, previousTask = state?.detail?.id;
@@ -653,6 +672,7 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
     offline = false;
     if (section!=='home' || changed) cards.clear();
     render(force);
+    if (entered || previousMissing || absent) nodeStatus();
     if (changed || (trigger && !trigger.isConnected)) {
       closeOptions();
       const current = $('projects').querySelector('[data-project][aria-current=true]');
@@ -1227,7 +1247,11 @@ $('find').onkeydown = e => {
   if (e.isComposing) return;
   if (e.key === 'Enter') $('list').querySelector('[data-task]')?.click();
 };
-$('refresh').onclick = () => missing || offline || state?.linkError ? fromLink() : refresh(undefined, undefined, true);
+$('refresh').onclick = () => {
+  if (missing || offline || state?.linkError) return fromLink();
+  if (section === 'settings') nodeStatus(true);
+  return refresh(undefined, undefined, true);
+};
 $('modal').oncancel = e => { if (busy) e.preventDefault(); };
 $('close').onclick = () => { if (!busy) $('modal').close(); };
 $('models').onclick = () => settings();

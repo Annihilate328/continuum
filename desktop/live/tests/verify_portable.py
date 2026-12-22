@@ -111,6 +111,7 @@ def verify():
         local(initial,'import launch;launch.check()')
         diagnostics = local(initial, "import launch; launch.main()", '--check', '--no-browser')
         assert '原对话' in diagnostics and '本机维护中' not in diagnostics
+        assert 'JavaScript 预设检查' in diagnostics
         # Unpacked recipients must be able to reproduce this file, too.
         rebuilt=local(initial,'import portable,hashlib;print(hashlib.sha256(portable.build()).hexdigest())')
         assert rebuilt==hashlib.sha256(raw).hexdigest(), 'unpacked program failed to reproduce the source build'
@@ -124,6 +125,9 @@ def verify():
                 view = json.load(response)
                 assert not view['projects'] and not view['tasks'] and view['detail'] is None
             headers = {'Origin':url[:-5], 'X-Continuum':view['nonce'], 'Content-Type':'application/json'}
+            with urlopen(Request(url+'local', data=b'{"action":"check-node"}', headers=headers), timeout=12) as r:
+                node=json.load(r)
+                assert node['text'] in diagnostics and node['available']==('语法检查可用' in diagnostics)
             for old_path in ('command','creation','dispatch','run','control','git/commit','git/publish'):
                 try:
                     urlopen(Request(url+old_path,data=b'{}',headers=headers),timeout=5)

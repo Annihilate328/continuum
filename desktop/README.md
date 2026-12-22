@@ -28,11 +28,14 @@ python -B desktop/live/tests/verify_continuity.py
 python -B desktop/live/tests/verify_file_tree.py
 python -B desktop/live/tests/verify_retry_policy.py
 python -B desktop/live/tests/verify_storage.py
+python -B desktop/live/tests/verify_node.py
 python -B desktop/live/tests/verify_portable.py
 node --check desktop/live/monitor.js
 node --check desktop/live/monitor_graph.js
 node --test desktop/live/tests/monitor.test.cjs
 ```
+
+`verify_node.py` 验证配套环境和 `PATH` 的优先级、项目目录排除、环境受阻和真实语法检查，实测部分需要本机已有 Node.js。`start.cmd --check` 会显示当前启动环境的 Node.js 来源、版本或受阻原因。详见[环境说明](live/LOCAL.md#检查-javascript-环境)。
 
 多级目录的文件、版本和复用检查不需要宿主。获准在本机只读隔离环境执行项目测试时，给 `verify_file_tree.py` 加 `--sandbox` 可实跑 Python 和 Node.js 两套测试。已有本机记录时，可用 `verify_observer.py` 在隔离副本验证进度投影。真实对话、派发、登录和权限变更单独授权。
 

@@ -157,8 +157,8 @@ def main():
             'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
     if args.check:
         check()
-        for key,label,_,text in maintenance.tools():
-            if key in ('git', 'codex'):
+        for key,label,_,text in maintenance.tools(probe=True):
+            if key in ('git', 'node', 'codex'):
                 print(label+' · '+text)
         print('本次检查未执行 Git 或 Codex。请在原对话提出任务，查看页只用于核对进度与调控。')
         print(dict(same='当前工作区已在运行 · '+ADDRESS,free='本机服务可启动。',**reason)[state])
