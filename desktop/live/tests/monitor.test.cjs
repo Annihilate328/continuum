@@ -174,6 +174,25 @@ test('Version details are opt-in and distinguish missing data, untracked and par
   assert.equal(draw({state:'directory',message:'目录'}),'目录');
 });
 
+test('Remote snapshots keep local history separate from remote-only tips and failed checks', () => {
+  const draw = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('const branchArt'),js.indexOf('async function refreshGit('))+'branchRows',
+    {icon:()=>'',esc:x=>String(x??''),date:String});
+  const remote={name:'up',fetch:'github.com/test/repo',refreshable:true};
+  const git={remotes:[remote],branches:['main','gone'].map(k=>({name:'up/'+k,ref:'refs/remotes/up/'+k,id:'aa'}))};
+  assert.match(draw(git),/刷新远端分支[\s\S]*尚未查询/);
+  remote.snapshot={at:'today',branches:[{name:'main',id:'bb'},{name:'新增',id:'cc'}]};
+  const html=draw(git);
+  assert.match(html,/远端 2 · 上次成功 today[\s\S]*远端提交[\s\S]*仅本机跟踪[\s\S]*仅远端/);
+  assert.match(html,/data-hash="bb"/);
+  assert.doesNotMatch(html,/data-ref="[^"]*新增/);
+  remote.snapshot.failed=true;
+  assert.match(draw(git),/保留上次结果[\s\S]*新增/);
+  remote.snapshot={at:'tomorrow',branches:[]};
+  assert.match(draw(git),/远端 0 · 上次成功 tomorrow/);
+  assert.doesNotMatch(draw({remotes:[{name:'up'}]}),/刷新远端分支/);
+});
+
 test('Home excludes completed work from attention and counts only running jobs', () => {
   const project = require('node:vm').runInNewContext(
     js.slice(js.indexOf('const bucket'),js.indexOf('const pill'))+

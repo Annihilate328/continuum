@@ -471,11 +471,15 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
 #historyRef{max-width:100%}
 #git h3:not(.work h3){color:#606981;font-size:13px}
 .entry .inspect{display:block;text-align:left;flex:1;min-width:0;padding:6px;border:none}
-.entry .inspect:hover{color:var(--accent)}
+.entry button.inspect:hover{color:var(--accent)}
 .entry small{display:block;margin-top:4px}
 .entry em{display:inline-block;color:#963359;background:#fbecf2;font:500 12px/1.7 "Segoe UI",sans-serif;border-radius:6px;margin:2px 0 0 6px;padding:0 7px}
 .ref>span{font-size:13px;width:24%}
 .ref{padding:8px 0}
+#git .search{margin:0;max-width:100%}
+.refGroup h3 small{margin-left:8px;font-weight:400}
+.refGroup h3 em{color:var(--accent);font-style:normal}
+.ref>span .hash{margin-left:5px}
 #setup{min-height:0;overflow:auto;padding:4px;scrollbar-width:thin}
 #setup h3{margin:10px 0}
 #setup details{margin:8px 0;border:1px solid var(--edge);border-radius:10px;padding:4px 14px}

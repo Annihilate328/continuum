@@ -145,8 +145,15 @@ class Handler(BaseHTTPRequestHandler):
                 offset = int(args.pop('offset', '0'))
                 if not 0<=offset<=1000000 or any(not git_workspace.oid(args[k]) for k in ('commit','file') if k in args):
                     raise ValueError()
-                return self.reply(200, git_workspace.describe(self.server.db, pid, viewer=True,
-                                  details=bool(details), brief=bool(brief), offset=offset, **args))
+                result = git_workspace.describe(self.server.db, pid, viewer=True,
+                                  details=bool(details), brief=bool(brief), offset=offset, **args)
+                if details:
+                    for remote in result.get('remotes', []):
+                        if self.server.review_only or pid.startswith('LINK-'):
+                            remote['refreshable'] = False
+                        if remote.get('refreshable'):
+                            remote['snapshot'] = self.server.remote_heads.get((pid, remote['name'], remote['fetch']))
+                return self.reply(200, result)
             except (KeyError,ValueError,store.StoreError,sqlite3.Error,OSError):
                 return self.reply(400,{'error':'请选择已登记的本机项目。'})
         # A local compatibility snapshot for maintenance and recovery clients.
@@ -228,7 +235,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = self.post_body()
             if status:
                 return self.reply(status, {})
-            if self.path not in ('/api/agent-models', '/api/project-records', '/api/local'):
+            if self.path not in ('/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches'):
                 return self.reply(404, {})
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(415, {})
@@ -237,6 +244,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             if self.server.review_only and self.path != '/api/local':
                 return self.reply(403, {'error': '当前只允许查看记录。'})
+            if self.path == '/api/git/branches':
+                import git_targets
+                git_targets.refresh_branches(self.server, cmd)
+                return self.reply(200, {})
             if self.path == '/api/agent-models':
                 return self.reply(200, agent_models.update(self.server.db, cmd))
             if self.path == '/api/project-records':
@@ -327,6 +338,8 @@ def make_server(db, port=0):
     server.db = Path(db)
     server.review_only = False
     server.gate = threading.RLock()
+    server.remote_heads = {}
+    server.remote_lock = threading.Lock()
     server.life = local_service.Lifecycle()
     server.permits = set()
     server.standby = set()

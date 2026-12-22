@@ -62,22 +62,50 @@ async function request(path, body, options = {}) {
 const branchArt = `<svg viewBox="0 0 310 163" preserveAspectRatio="xMaxYMid slice" aria-hidden="true"><defs><linearGradient id="g"><stop stop-color="#f83866" stop-opacity="0"/><stop offset=".55" stop-color="#ff4778"/><stop offset="1" stop-color="#ed4267"/></linearGradient><pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="7" cy="7" r=".8" fill="#fff" opacity=".18"/></pattern></defs><rect width="100%" height="100%" fill="url(#dots)"/><g fill="none" stroke-width="2.6"><path d="M76 127H153C205 127 177 53 230 53H324" stroke="url(#g)"/><path d="M100 91H240Q268 91 268 120T310 149M117 91Q145 91 145 62T188 33H310" stroke="#b1abce" opacity=".23"/><path d="M144 127H244Q281 127 281 90T320 53" stroke="#fe6683" opacity=".36"/></g><g fill="#242b40" stroke-width="2.5" stroke="#f55278"><circle cx="154" cy="127" r="5"/><circle cx="193" cy="88" r="5"/><circle cx="251" cy="53" r="7" fill="#fff"/><circle cx="251" cy="53" r="14" opacity=".2" fill="none"/></g></svg>`;
 const hashButton = id => id ? `<button class="hash" data-hash="${esc(id)}" title="复制完整提交号 ${esc(id)}"><code>${esc(id.slice(0,7))}</code>${icon('file',14)}</button>` : '';
 const delta = lines => lines ? `<span class="delta"><b>+${lines[0]}</b> <b>−${lines[1]}</b></span>` : '';
-function branchRows(branches) {
-  const group = (title,rows) => `<div class="refGroup"><h3>${esc(title)} <small>${rows.length}</small></h3>` +
+let checkingRemote = false;
+const remoteTargets = git => Object.fromEntries((git.remotes || []).filter(r=>r.refreshable).map(r=>[r.name,r.fetch]));
+
+function branchRows(git) {
+  const {branches=[],remotes=[]} = git;
+  const targets = remoteTargets(git);
+  const canCheck = Object.keys(targets).length;
+  const group = (title,rows,info='') => `<div class="refGroup"><h3>${esc(title)} <small>${info || rows.length}</small></h3>` +
     rows.map(r=>{
       const track = r.track?.replace('ahead ','领先 ').replace('behind ','落后 ').replace('gone','跟踪记录缺失');
-      return `<div class="entry ref"><button class="inspect" data-ref="${esc(r.ref)}" data-current="${r.current}" title="查看此分支的提交">
-        <strong>${icon('code',16)} ${esc(r.name)} ${r.current?'<em>当前</em>':''}</strong>
-        <small>${r.at?date(r.at):''}　${esc(r.subject)}</small></button>
-        <span>${r.local ? esc(r.upstream ? r.upstream+' · '+(track || '一致'):'未设置上游') : '远程跟踪'}
-        <small>${r.current?'当前工作区':r.unique==null?'':r.unique?'有独有提交':'已包含在当前提交中'}</small></span>${hashButton(r.id)}</div>`;
+      const label = r.local ? (r.upstream ? r.upstream+' · '+(track || '一致'):'未设置上游') : r.status || '本机跟踪记录';
+      const name = `<strong>${icon('code',16)} ${esc(r.name)} ${r.current?'<em>当前</em>':''}</strong>`;
+      return `<div class="entry ref" data-branch="${esc(r.name)}">
+        ${r.ref ? `<button class="inspect" data-ref="${esc(r.ref)}" data-current="${r.current}" title="查看本机提交记录">
+          ${name}<small>${r.at?date(r.at):''}　${esc(r.subject)}</small></button>` :
+          `<div class="inspect">${name}<small>暂无本机跟踪记录</small></div>`}
+        <span>${esc(label)}${r.other ? hashButton(r.other) : ''}
+        <small>${r.current?'当前工作区':r.unique==null?'':r.unique?'有独有提交':'已包含在当前提交中'}</small></span>${r.other?'<small>本机</small>':''}${hashButton(r.id)}</div>`;
     }).join('')+'</div>';
   const local = branches.filter(b=>b.local), remote = branches.filter(b=>!b.local);
-  return `<div class="bar"><h2>分支</h2><label class="search">${icon('search',16)}<input id="branchSearch" type="search" placeholder="搜索分支" aria-label="搜索分支"></label></div>
-    <p class="muted">选择分支可查阅其提交。仅比较本机记录，其他分支的独有提交均相对当前工作区分支判断。</p>`+
-    group('本地分支',local) + [...new Set(remote.map(b=>b.name.split('/')[0]))].sort().map(key=>
-      group('远程跟踪 · '+key,remote.filter(b=>b.name.startsWith(key+'/')))).join('') +
-    `<p id="noRef" ${branches.length?'hidden':''}>${branches.length?'没有匹配的分支。':'尚无分支记录。'}</p>`;
+  const names = new Set([...remotes.map(r=>r.name).filter(Boolean), ...remote.map(b=>b.name.split('/')[0])]);
+  const groups = [...names].sort().map(key=>{
+    const config = remotes.find(r=>r.name===key), snap = config?.snapshot;
+    const rows = remote.filter(b=>b.name.startsWith(key+'/'));
+    const count = rows.length;
+    let info = config?.refreshable ? '尚未查询' : '仅本机记录';
+    if (snap?.at) {
+      const tips = new Map(snap.branches.map(b=>[key+'/'+b.name,b.id]));
+      info = `远端 ${tips.size} · 上次成功 ${date(snap.at)}`;
+      rows.forEach((b,i)=>{
+        const id = tips.get(b.name);
+        rows[i] = {...b,status:!id?'仅本机跟踪':id===b.id?'与远端一致':'远端提交',other:id!==b.id && id};
+        tips.delete(b.name);
+      });
+      for (const [name,id] of tips) rows.push({name,id,status:'仅远端'});
+    }
+    if (snap?.failed) info = `<em>查询失败，${snap.at?'保留上次结果':'请检查连接和访问权'}</em>${snap.at?' · '+info:''}`;
+    return group('远程跟踪 · '+key,rows,`本机 ${count} · ${info} ${esc(config?.fetch)}`);
+  }).join('');
+  return `<div class="bar"><h2>分支</h2><div class="row"><label class="search">${icon('search',16)}<input id="branchSearch" type="search" placeholder="搜索分支" aria-label="搜索分支"></label>
+    ${canCheck?`<button id="checkRemote" ${checkingRemote?'disabled':''}>${icon('restart',16)}${checkingRemote?'正在查询…':'刷新远端分支'}</button>`:''}</div></div>
+    <p class="muted">${canCheck?'手动刷新会用已有 Git 身份查询 GitHub HTTPS 远端，不拉取代码。':remotes.length?'当前只显示本机记录。':'未配置远端。'}点击分支查看本机历史。</p>`+
+    group('本地分支',local) + groups + (!branches.length && !groups ? empty('尚无分支记录') : '') +
+    '<p id="noRef" hidden>没有匹配的分支。</p>';
 }
 
 function commitRows(git,ref) {
@@ -117,7 +145,7 @@ function gitLine(git, full, tab='work', ref='') {
   if (!full) return summary;
   const tabs = `<div class="tabs">${[['history','提交记录'],['branches','分支 · '+(git.local ?? '—')],['work','工作区 · '+(changed ?? '—')]].map(([key,title])=>
     `<button data-tab="${key}" aria-pressed="${key===tab}">${title}</button>`).join('')}</div>`;
-  if (tab!=='work') return tabs+`<section class="panel pad">${tab==='branches'?branchRows(git.branches||[]):commitRows(git,ref)}</section>`;
+  if (tab!=='work') return tabs+`<section class="panel pad">${tab==='branches'?branchRows(git):commitRows(git,ref)}</section>`;
   const rows = git.files?.map(f => {
     const [x,y] = f.status;
     const type = x==='?' ? '未跟踪' : f.conflict ? '冲突' : x===' ' ? '未暂存' : y===' ' ? '已暂存' : '部分暂存';
@@ -400,19 +428,35 @@ $('git').oninput = e => {
   if (e.target.id!=='branchSearch') return;
   const key=e.target.value.trim().toLowerCase();
   let count=0;
-  for (const b of $('git').querySelectorAll('[data-ref]')) {
-    b.parentNode.hidden=!b.dataset.ref.toLowerCase().includes(key);
-    if (!b.parentNode.hidden) count++;
+  for (const b of $('git').querySelectorAll('[data-branch]')) {
+    b.hidden=!b.dataset.branch.toLowerCase().includes(key);
+    if (!b.hidden) count++;
   }
-  for (const group of $('git').querySelectorAll('.refGroup')) group.hidden=!group.querySelector('.ref:not([hidden])');
-  $('noRef').hidden=!!count;
+  for (const group of $('git').querySelectorAll('.refGroup')) group.hidden=!!key && !group.querySelector('.ref:not([hidden])');
+  $('noRef').hidden=!key || !!count;
 };
 $('git').onchange = e => {
   if (e.target.id==='historyRef') showVersion('history',e.target.value);
 };
+async function checkRemote(button) {
+  const {project,data} = gitRead;
+  if (!data || checkingRemote || project!==state.project) return;
+  checkingRemote = button.disabled = true;
+  button.textContent = '正在查询…';
+  try {
+    await request('git/branches',{project,remotes:remoteTargets(data)});
+  } catch (e) {
+    notify(e.message);
+  } finally {
+    checkingRemote = false;
+    if (gitRead?.project===project) gitRead.at = 0;
+    if (!stopped && section==='versions' && gitView.tab==='branches') refreshGit(state.project,true,true,gitView);
+  }
+}
 $('git').onclick = e => {
   const b=e.target.closest('button');
   if (!b || stopped) return;
+  if (b.id==='checkRemote') return checkRemote(b);
   const {tab,ref,commit,file,offset}=b.dataset;
   if (tab) return showVersion(tab);
   if (ref) return showVersion('history',b.dataset.current==='true'?'':ref);

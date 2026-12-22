@@ -201,6 +201,11 @@ class Repository:
         fetch = self.settings.get('remote.'+name+'.url', [])
         return fetch, self.settings.get('remote.'+name+'.pushurl', fetch)
 
+    def fetch_address(self, name):
+        urls, _ = self.urls(name)
+        if len(urls) == 1 and urls[0].startswith('https://') and '..' not in urls[0] and '.private' not in urls[0].lower():
+            return remote_display.public_remote(urls[0])
+
     def branches(self, result, details):
         fmt = '%(refname)%00%(objectname)%00%(symref)'
         if details:
@@ -400,6 +405,8 @@ def describe(db, project_id, *, viewer=False, details=False, brief=False,
         if viewer and not file:
             repo.branches(result, details)
             if details:
+                for remote in result['remotes']:
+                    remote['refreshable'] = bool(remote['name'] and repo.fetch_address(remote['name']))
                 repo.history(result, ref, offset, commit)
         if not commit:
             repo.summary(result, viewer=viewer, details=viewer and details, brief=brief)

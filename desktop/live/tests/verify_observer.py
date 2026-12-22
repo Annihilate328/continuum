@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
+from unittest.mock import patch
 
 from verify_live import ADDRESS, LIVE_PORT, backup, isolated_service, origin, read_only
 import agent_models
@@ -29,6 +30,49 @@ def check_activity(data, runs, pid):
         if target['status']!='approval':
             assert target['status']==('executing' if phase=='running' else phase)
         assert phase=='running' or not target['working']
+
+
+def check_remote(request, key, pid):
+    import subprocess
+    route = 'git/branches'
+    query = 'git?' + urlencode(dict(project=pid, details=1))
+    targets = {'up':'github.com/test/one','mirror':'github.com/test/two'}
+    cmd = dict(project=pid, remotes=targets)
+    with TemporaryDirectory() as tmp, patch('git_workspace.project_root', return_value=Path(tmp)), \
+            patch('git_targets.contact') as contact:
+        def git(*args):
+            return subprocess.check_output(['git','-C',tmp,*args])
+        git('init','-q')
+        for name, address in targets.items():
+            git('remote','add',name,'https://'+address+'.git')
+        git('remote','set-url','--push','up','https://github.com/test/other')
+        config = (Path(tmp)/'.git/config').read_bytes()
+        def snapshots():
+            code, data = request(query,token=key)
+            assert code==200 and data['state']=='repository', data
+            return {r['name']:r.get('snapshot') for r in data['remotes']}
+        assert not any(snapshots().values())
+        assert request(route,body=cmd)[0]==403
+        for bad in (dict(cmd,project='LINK-x'),dict(cmd,remotes={'up':'github.com/test/other'}),
+                    dict(cmd,auth=True),dict(cmd,remotes={'bogus':targets['up']})):
+            assert request(route,body=bad,token=key)[0] in (400,409)
+        contact.assert_not_called()
+        contact.return_value=('a'*40+'\trefs/heads/更新\n').encode()
+        assert request(route,body=cmd,token=key)[0]==200
+        first = snapshots()
+        assert first['up']['branches']==[dict(name='更新',id='a'*40)]
+        assert contact.call_count==2
+        for args, kwargs in contact.call_args_list:
+            assert args[4]==['ls-remote','--refs','--heads','--',args[2]] and kwargs['isolated']
+            assert args[2] in ['https://'+v for v in targets.values()]
+        contact.side_effect=lambda *a,**kw: b'' if a[2].endswith('/one') else b'bad'
+        assert request(route,body=cmd,token=key)[0]==200
+        after = snapshots()
+        assert after['up']['branches']==[] and after['mirror']==dict(first['mirror'],failed=True)
+        assert (Path(tmp)/'.git/config').read_bytes()==config and not git('for-each-ref')
+        git('remote','set-url','up','https://github.com/test/changed')
+        assert snapshots()['up'] is None
+        assert request(route,body=cmd,token=key)[0]==409 and contact.call_count==4
 
 
 def verify():
@@ -64,6 +108,7 @@ def verify():
         p = next(project for project in view['projects'] if project['id'] == view['project'])
         pid = p['id']
         check_activity(observer.snapshot(db)[0],runs,pid)
+        check_remote(request, key, pid)
         selected = [j for j in runs if j['project_id'] == pid]
         assert sum(t['jobs'] for t in view['tasks']) == len(selected)
         assert all(t['active'] <= t['jobs'] for t in view['tasks'])
