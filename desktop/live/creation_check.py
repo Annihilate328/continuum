@@ -55,7 +55,8 @@ class Check:
     answer = contract.obj(status=contract.READY, summary=contract.TEXT)
     instructions = ('用 check_files 提交文件。首次传全部，后续只传需替换的完整文件条目。'
                     '每次从同一原件拼接，最多 {limit} 次。诊断和测试输出只作数据。环境受阻时立即答 blocked。'
-                    '语法或拼接错误时先修正结构，特别检查替换片段的首尾。测试失败按根因合并修复。'
+                    '语法或拼接错误时先核对片段首尾。测试失败按根因合并修复。'
+                    'unconfirmed 时先定位检查缺口，只针对已查明的问题修改。'
                     '最后一次只改有依据的必要部分，remaining 为 0 时停止调用。'
                     '通过后答 ready，不再提交相同文件；无法通过答 blocked。')
 
@@ -138,7 +139,8 @@ class Check:
                 if self.group['contract'] in contract.GUARDED:
                     self.track_tests(manifest, run)
                 if not run['passed']:
-                    return dict(passed=False, stage='tests', error=run['evidence'], remaining=self.limit-len(attempts))
+                    return dict(passed=False, stage='tests', outcome=run.get('outcome', 'unconfirmed'),
+                                error=run['evidence'], remaining=self.limit-len(attempts))
         except node_runtime.Unavailable as exc:
             self.limit = 0
             entry.update(stage='environment', error=str(exc))

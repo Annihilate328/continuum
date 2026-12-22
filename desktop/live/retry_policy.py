@@ -2,6 +2,7 @@
 import json
 import time
 
+import creation_contract as contract
 import creation_versions as versions
 import oversight
 from oversight import require
@@ -64,14 +65,33 @@ def history(steps):
     point = steps['candidate'].get('checkpoint', {})
     run = steps.get('verification', {})
     audit = steps.get('audit')
+    rejected = failed(steps)
+    if group.get('contract') not in contract.EVIDENCE:
+        # Earlier ledgers hashed every unsuccessful run/checkpoint as a failure.
+        rejected = rejected or bool(point) or run.get('passed') is False
     return group.get('history', []) + [dict(uid=group['uid'], digest=steps['candidate']['digest'],
         summary=steps['candidate'].get('summary', '')[:180], issue=check.get('summary', point.get('evidence', ''))[:240],
-        failed=failed(steps), passed=run.get('passed'), audit=audit and audit['summary'][:180])]
+        failed=rejected, passed=run.get('passed'), audit=audit and audit['summary'][:180])]
+
+
+def check_outcome(steps):
+    candidate = steps['candidate']
+    point = candidate.get('checkpoint')
+    run = point or steps.get('verification')
+    if not run or (not point and run.get('passed') is True):
+        return None
+    if not point and run.get('digest') != candidate['digest']:
+        return 'unconfirmed'
+    # A trusted custom verifier returns a boolean, without a suite runner.
+    custom = not point and not steps['start'].get('run_tests') and not run.get('runner')
+    if run.get('passed') is False and (custom or run.get('outcome') == 'failed') and run.get('evidence', '').strip():
+        return 'failed'
+    return 'unconfirmed'
 
 
 def failed(steps):
-    return (bool(steps.get('candidate', {}).get('checkpoint')) or steps.get('verification', {}).get('passed') is False or
-            any(steps.get(k, {}).get('verdict') == 'revise' for k in ('test','review')))
+    return (check_outcome(steps) == 'failed' or
+            any(steps.get(k, {}).get('verdict') == 'revise' for k in ('test', 'review')))
 
 
 def repair_cost(steps):
@@ -87,7 +107,13 @@ def decision(steps, left):
     rejected = failed(steps)
     audits = sum(bool(a['audit']) for a in prior) + int('audit' in steps)
     failures = sum(a['failed'] for a in prior[1:]) + int(bool(prior) and rejected)
-    result = dict(revisions=len(prior), failures=failures, audits=audits, remaining=left,
+    streak = int(bool(prior) and rejected and 'audit' not in steps)
+    if streak:
+        for item in reversed(prior[1:]):
+            if item['audit'] or not item['failed']:
+                break
+            streak += 1
+    result = dict(revisions=len(prior), failures=failures, streak=streak, audits=audits, remaining=left,
                   pause=rule['pause'], after=rule['after'], max_audits=rule['audits'])
     if 'saving' in steps or 'saved' in steps or 'reviewed' in versions.checks(steps).values():
         return result
@@ -98,21 +124,31 @@ def decision(steps, left):
     checkpoint = bool(steps['candidate'].get('checkpoint'))
     if checkpoint and not group.get('fix'):
         return dict(result, manual='自检耗尽，保留修复底稿。本轮未授权返工。')
-    if not group.get('fix') or not rejected:
+    if check_outcome(steps) == 'unconfirmed':
+        result['unconfirmed'] = True
+    if not group.get('fix') or not (rejected or result.get('unconfirmed')):
         return result
+    cost = result['repair_cost'] = repair_cost(steps)
     if failures >= rule['pause'] or len(prior) >= rule['pause']:
         return dict(result, manual='返工已达人工审核阈值。')
     if 'audit' in steps and steps['audit']['verdict'] != 'revise':
         return dict(result, manual='独立评审未确认可继续的修复方向。')
-    streak = int(bool(prior))
-    for item in reversed(prior[1:]):
-        if item['audit'] or not item['failed']:
-            break
-        streak += 1
-    repeated = rule['early'] and any(a['digest'] == steps['candidate']['digest'] for a in prior)
-    due = ('audit' not in steps and audits < rule['audits'] and (checkpoint or streak >= rule['after'] or repeated))
+    repeated = rejected and rule['early'] and any(
+        a['failed'] and a['digest'] == steps['candidate']['digest'] for a in prior)
+    audit_left = 'audit' not in steps and audits < rule['audits']
+    due = rejected and audit_left and (checkpoint or streak >= rule['after'] or repeated)
+    if rejected and audit_left:
+        result['audit_repair_cost'] = cost + 1
+        # Compare another rejection at the same stage, never grant an early audit.
+        # A tester rejection happens before the final acceptance turn.
+        same_stage = 1 + int('test' in steps) + int('review' in steps)
+        if (not due and len(prior) + 1 < rule['pause'] and streak + 1 >= rule['after']
+                and left >= cost + 1 and left - same_stage < cost + 1):
+            result['audit_at_risk'] = True
     if repeated and not due and 'audit' not in steps:
         return dict(result, manual='重复提交未通过的版本，已暂停以避免空转。')
-    if left < repair_cost(steps) + int(due):
+    if left < cost + int(due):
+        if left >= 1 and versions.reviewable_previous(steps):
+            return dict(result, review_only=True)
         return dict(result, manual='剩余回合不足以完成修复、必要复测和验收。')
     return dict(result, needs_audit=due, repeated=repeated)

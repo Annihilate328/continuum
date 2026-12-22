@@ -1,5 +1,6 @@
 """Immutable inputs and exclusive version directories for reviewed file deliveries."""
 import os
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import creation_files as files
@@ -142,6 +143,21 @@ def check_state(steps, candidate):
     return 'reviewed'
 
 
+def reviewable_previous(steps):
+    # No fresh run on previous/. Its own run and this round's independent
+    # test must both match before spending the last turn on acceptance.
+    pair = candidates(steps)
+    if len(pair) != 2 or 'review' in steps or steps.get('test', {}).get('previous', {}).get('verdict') != 'pass':
+        return False
+    if steps['start'].get('run_tests'):
+        run = steps.get('verification', {})
+        if run.get('passed') is not True or run.get('digest') != pair[0]['digest']:
+            return False
+        if not steps['start']['feedback'].get('verification'):
+            return False
+    return check_state(steps, pair[1]) == 'checking'
+
+
 def checks(steps):
     choices = [selected(steps)] if 'saving' in steps else candidates(steps)
     return {c['digest']: check_state(steps, c) for c in choices}
@@ -235,6 +251,55 @@ def assemble(rows, contents, folder='original', *, joins=None):
             joins[row['name']] = anchors
         out.append(dict(name=row['name'], text=text))
     return out
+
+
+def revision_changes(previous, current, *, excerpts=False):
+    """Compare already verified rows. No filenames or offsets come from the maker's report."""
+    before = {r['name']: r['text'] for r in previous}
+    after = {r['name']: r['text'] for r in current}
+    result = {}
+    remaining = 48  # Bound the whole navigation map, including multi-file rewrites.
+    for name in dict.fromkeys([*after, *before]):
+        if name not in before:
+            result[name] = 'added'
+        elif name not in after:
+            result[name] = 'removed'
+        elif before[name] == after[name]:
+            result[name] = 'same'
+        else:
+            a = before[name].splitlines(keepends=True)
+            b = after[name].splitlines(keepends=True)
+            # Bound comparisons even for many repeated lines. Never present a partial map.
+            if not remaining or max(len(a), len(b)) > 10000 or len(a) * len(b) > 2_000_000:
+                result[name] = 'modified'
+                continue
+            matcher = SequenceMatcher(None, a, b, autojunk=False)
+            spans = [[i+1, j-i, k+1, l-k] for op, i, j, k, l in matcher.get_opcodes() if op != 'equal']
+            if len(spans) > remaining:
+                result[name] = 'modified'
+            else:
+                remaining -= len(spans)
+                result[name] = (spans, _hunks(matcher, a, b)) if excerpts else spans
+    return result
+
+
+def _hunks(matcher, a, b):
+    """Unified line ranges, including removals, exact line endings and both sides of a move."""
+    chunks = []
+    for group in matcher.get_grouped_opcodes(3):
+        _, i, _, k, _ = group[0]
+        _, _, j, _, l = group[-1]
+        chunks.append(f'@@ -{i+1 if j>i else i},{j-i} +{k+1 if l>k else k},{l-k} @@\n')
+        for op, i, j, k, l in group:
+            if op == 'equal':
+                chunks.extend(' ' + line for line in a[i:j])
+                continue
+            for prefix, lines in (('-', a[i:j]), ('+', b[k:l])):
+                for line in lines:
+                    chunks.append(prefix + line)
+                    if not line.endswith(('\r', '\n')):
+                        chunks.append('\n\\ No newline at end of file\n')
+    return ''.join(chunks)
 
 
 def changes(group, manifest):

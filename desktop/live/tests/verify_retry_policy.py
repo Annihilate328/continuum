@@ -54,13 +54,24 @@ def limits():
     assert '提前结束' in chat_host.closing_reason(end, proof)
     assert proof['early_end'] == dict(available=['can_revise'], remaining=6)
     assert chat_host.closing_reason(dict(end, can_revise=False, note='blocked'), {}) == 'blocked'
+    proof = {}
+    chat_host.closing_reason(dict(end, focus_required=True, can_test=True), proof)
+    assert proof['early_end']['available'] == ['can_test']
     start = dict(uid='test', repair=policy.DEFAULT, history=[], fix=True, run_tests=True)
     steps = dict(start=start, candidate=dict(digest='a'), test=dict(verdict='revise'))
     assert policy.decision(steps, 8)['failures'] == 0
+    # A lead's suggestion is not a prior rejection of the same bytes.
+    unchecked = dict(start=start, candidate=steps['candidate'])
+    original = dict(steps, start=dict(start, history=policy.history(unchecked)))
+    assert not policy.decision(original, 6)['needs_audit']
+    assert policy.repair_cost(unchecked | {'start': dict(start, run_tests=False)}) == 2
+    assert policy.repair_cost(steps | {'start': dict(start, run_tests=False)}) == 3
     start['history'] = policy.history(steps)
     assert policy.decision(steps, 6)['needs_audit']  # repeated bytes
     steps['candidate']['digest'] = 'b'
     assert not policy.decision(steps, 6)['needs_audit']
+    assert not policy.decision(steps, 6).get('audit_at_risk')
+    assert policy.decision(steps, 5)['audit_at_risk']
     start['history'] = policy.history(steps)
     steps['candidate']['digest'] = 'c'
     assert policy.decision(steps, 4)['needs_audit']
@@ -72,18 +83,65 @@ def limits():
     assert dialogue.work.eligible(fallback) == ['b'] and not dialogue.next_checks(fallback, 4, True)
     assert not policy.decision(fallback, 4).get('manual')
     assert policy.decision(steps, 3)['manual']
+    pending = dict(steps, start=dict(start, feedback=dict(candidate=dict(digest='b'),
+                   verification=dict(passed=True, digest='b'))), test=report,
+                   verification=dict(passed=True, digest='c'))
+    assert dialogue.next_checks(pending, 1, True) == {'review_files'}
+    for option in (dict(deadline=1), dict(repair=dict(policy.DEFAULT, pause=2, after=1)),
+                   dict(feedback=dict(candidate=dict(digest='b'), verification=dict(passed=True, digest='other')))):
+        assert not dialogue.next_checks(dict(pending, start=pending['start'] | option), 1, True)
+    assert not dialogue.next_checks(dict(pending, test=dict(report, verdict='blocked')), 1, True)
+    assert not dialogue.next_checks(dict(pending, verification=dict(passed=False, digest='c')), 1, True)
+    assert not dialogue.next_checks(pending, 0, True)
     steps['audit'] = dict(verdict='pass', summary='pass')
     assert policy.decision(steps, 3)['manual']
     steps['audit']['verdict'] = 'revise'
     assert not policy.decision(steps, 3).get('manual')
+    assert policy.decision(steps, 3)['streak'] == 0
     start['history'] = policy.history(steps)
     del steps['audit']
     assert policy.decision(steps, 8)['manual']
+    assert policy.decision(steps, 3)['streak'] == 1
     start['deadline'] = 1
     assert '时限' in policy.decision(steps, 8)['manual']
 
 
-def workflow(folder, work, outcome):
+def evidence():
+    start = dict(uid='u', owner='lead', repair=policy.DEFAULT, history=[], fix=True,
+                 contract=contract.CURRENT, run_tests=True)
+    point = dict(passed=False, evidence='incomplete', outcome='unconfirmed')
+    steps = dict(start=start, candidate=dict(digest='a', checkpoint=point))
+    decision = policy.decision(steps, 9)
+    assert decision['unconfirmed'] and not decision['needs_audit'] and not policy.history(steps)[0]['failed']
+    assert not dialogue.documented(steps) and dialogue.next_checks(steps, 9, True) == {'revise_files'}
+    blocked(dialogue.revision_reason, steps, {})
+    assert policy.history(dict(steps, start=dict(start, contract=10)))[0]['failed']
+    assert contract.schema_for('audit', 10) == contract.CHECK
+    assert contract.schema_for('audit', contract.CURRENT) == contract.AUDIT
+    run = dict(point, uid='u', digest='a', job='j', thread='t', turn='n', call='c', network=False,
+               sandbox='readOnly', tests=0, exit_code=124)
+    job = dict(request_id='j', thread_id='t', turn_id='n', receipts=dict(finished=dict(test_run=run)))
+    state = dict(start=start, candidate=dict(digest='a'), verification=run)
+    project_tests.verify(state, job)
+    for bad in ('failed', 'passed', None):
+        run['outcome'] = bad
+        blocked(project_tests.verify, state, job)
+    del run['outcome']
+    project_tests.verify(dict(state, start=dict(start, contract=10)), job)
+    assert not dialogue.documented(state)
+    state['test'] = dict(verdict='revise', evidence='independent finding')
+    assert dialogue.documented(state)
+    # A zero balance changes dispatch, not already verified save permission.
+    checked = dict(start=dict(start, run_tests=False), candidate=dict(digest='a'), review=dict(verdict='pass'))
+    session = object.__new__(dialogue.Session)
+    session.task, session.group, session.fix = 't', checked['start'], True
+    for session.save in (False, True):
+        view = session._view(checked, 0, None)
+        assert view['can_save'] == session.save and view['eligible_digests'] == ['a']
+        assert not any(view[k] for k in ('can_review', 'can_revise', 'can_test'))
+
+
+def workflow(folder, work, outcome, *, turns='policy', current=False):
     path, project = work/'control.db', folder/'project'
     project.mkdir()
     settings(path, project)
@@ -91,14 +149,20 @@ def workflow(folder, work, outcome):
     roles = []
     src = (ROOT/'README.md').read_text(encoding='utf8').splitlines()
     recovery = outcome in ('checkpoint', 'short', 'syntax', 'disabled', 'no_fix')
-    hosted = outcome in ('resume', 'dispute', 'pause', 'unfinished', 'review', 'environment')
+    hosted = outcome in ('fallback', 'both_rejected', 'timeout', 'blocked', 'review_path',
+                         'resume', 'dispute', 'pause', 'unfinished', 'review', 'environment')
     name = 'test_repair.py' if recovery or hosted else 'README.md'
 
     def suite(exe, folder, manifest, *, root=None):
         if outcome == 'environment' and roles[-1] == 'test':
             raise node_runtime.Unavailable('Node.js 检查受阻')
+        if outcome in ('timeout', 'blocked') and roles[-1] == 'test':
+            run = project_tests.outcome('unittest', dict(exitCode=124, stdout='', stderr=''))
+            return dict(run, duration_ms=30000, sandbox='readOnly', network=False, files=[name],
+                        runner='unittest', probe_sha256=manifest[0]['sha256'])
         passed = hosted or roles.count('build') > 1
-        return dict(passed=passed, tests=1, duration_ms=1, exit_code=int(not passed),
+        return dict(passed=passed, outcome='passed' if passed else 'failed',
+                    tests=1, duration_ms=1, exit_code=int(not passed),
                     evidence='verified-failure' if not passed else 'ok', sandbox='readOnly', network=False,
                     files=[name], runner='unittest', probe_sha256=manifest[0]['sha256'],
                     output_sha256=ws.digest(b'output'))
@@ -156,6 +220,8 @@ def workflow(folder, work, outcome):
                 assert (env.folder/'previous'/name).read_text(encoding='utf8') == '\n'.join(src[:3])
                 assert '已回退' in cmd['instruction'] and '对应本次 previous/' not in cmd['instruction']
         else:
+            if role in ('test', 'review') and 'audit' in roles:
+                assert 'offline-probe' in cmd['instruction'] and 'offline-audit' not in cmd['instruction']
             if kw.get('testing'):
                 finished['test_run'] = dict(kw['testing'](), thread=thread, turn=turn, call='suite')
                 if outcome == 'unfinished' and roles.count('build') == 2:
@@ -168,13 +234,17 @@ def workflow(folder, work, outcome):
             if role == 'audit' and outcome == 'dispute':
                 ok = True
             verdict = 'pass' if ok else 'revise'
+            if role == 'test' and outcome in ('timeout', 'blocked', 'review_path'):
+                verdict = 'blocked' if outcome == 'blocked' else 'pass'
             answer = dict(verdict=verdict, summary=role, evidence='offline-'+role)
             if role == 'audit':
+                assert schema == contract.AUDIT
+                answer['recheck'] = 'offline-probe'
                 assert 'offline-test' not in cmd['instruction'] and not (env.folder/'previous').exists()
                 if recovery:
                     assert 'verified-failure' in cmd['instruction'] and (env.folder/'candidate'/name).read_text() == 'pass'
             if schema == contract.COMPARE:
-                answer['previous'] = dict(answer, verdict='revise')
+                answer['previous'] = dict(answer, verdict='pass' if outcome == 'fallback' else 'revise')
         raw = contract.encode(answer)
         jobs.update(db, rid, status='completed', result=checker.result(raw) if checker else raw,
                     receipt=('finished',finished))
@@ -183,11 +253,11 @@ def workflow(folder, work, outcome):
             patch.object(bridge, 'execute', host), patch.object(dialogue.work, 'setup',
                 lambda server, enabled: vars(server).update(creating=set(), creation_tickets={},
                                                             creation_review=True, creation_enabled=True, creation_exe='offline')):
-        session = dialogue.Session(str(project), goal=src[0].strip(), turns=4 if outcome == 'short' else 'policy',
+        session = dialogue.Session(str(project), goal=src[0].strip(), turns=4 if outcome == 'short' else turns,
                                    save=True, run_tests=recovery or hosted, fix=outcome != 'no_fix',
                                    repair=dict(mode='auto' if recovery else 'blind', checks=3,
                                                audits=0 if outcome == 'disabled' else 1, minutes=5))
-        if hosted:
+        if hosted and not current:
             session.attach(owner, turn=str(uuid4()), host=dict(model=session.models['plan']))
         else:
             session.attach(owner)
@@ -210,6 +280,34 @@ def workflow(folder, work, outcome):
                 reply, value = chat_host.tool_output(session, name, {})
                 assert reply['success'], reply
                 return value
+            if outcome in ('timeout', 'blocked'):
+                view = tool('test_files')
+                assert view['remaining'] == 8 and not view['can_review'] and not view['can_save']
+                if outcome == 'blocked':
+                    assert view['stopped'] and not view['can_revise']
+                    blocked(session.call, 'revise_files', dict(focus=name))
+                else:
+                    for i in range(3):
+                        assert view['focus_required'] and view['repair']['unconfirmed']
+                        assert view['repair']['failures'] == view['repair']['audits'] == 0
+                        assert not view['can_review'] and not view['can_save']
+                        blocked(session.call, 'revise_files', {})
+                        assert roles == ['build', 'test'] * (i+1)
+                        if i < 2:
+                            session.call('revise_files', dict(focus=name))
+                            view = tool('test_files')
+                return
+            if outcome == 'review_path':
+                for i, left in enumerate((7, 4, 1)):
+                    assert tool('test_files')['can_review']
+                    view = tool('review_files')
+                    assert view['remaining'] == left and view['repair']['streak'] == i
+                    assert view['repair']['repair_cost'] == 3 and view['repair']['audit_repair_cost'] == 4
+                    assert bool(view['repair'].get('audit_at_risk')) == (i == 1)
+                    if i < 2:
+                        assert view['can_revise'] and tool('revise_files')['can_test']
+                assert view['stopped'] and roles == ['build', 'test', 'review'] * 3
+                return
             assert tool('test_files')['can_revise'] and roles == ['build','test']
             revision = tool('revise_files')
             assert revision['can_test']
@@ -239,6 +337,25 @@ def workflow(folder, work, outcome):
                 assert roles == ['build','test']*2 and not list(project.iterdir())
                 return
             second = tool('test_files')
+            if outcome in ('fallback', 'both_rejected'):
+                assert roles == ['build','test']*2 and second['remaining'] == turns - 4
+                assert not second['can_save']
+                if outcome == 'both_rejected':
+                    assert second['stopped'] and not second['can_review']
+                    blocked(session.call, 'review_files', {})
+                    return
+                assert second['can_review'] and second['can_revise'] == (turns >= 7)
+                if turns < 7:
+                    blocked(session.call, 'revise_files', {})
+                if current:
+                    session = dialogue.Session(str(project), task=session.task)
+                    session.attach(owner)
+                accepted = tool('review_files')
+                assert accepted['remaining'] == turns - 5 and accepted['eligible_digests'] == [first]
+                blocked(session.call, 'deliver_files', dict(digest=revision['candidate']['digest']))
+                assert session.call('deliver_files', dict(digest=first))['receipt']
+                assert (project/name).read_text().strip() == 'v = 1'
+                return
             assert roles == ['build','test']*2 and second['remaining'] == 6
             assert second['candidate']['digest'] == revision['candidate']['digest']
             assert 'project_tests' in revision and 'project_tests' not in second
@@ -337,7 +454,14 @@ def workflow(folder, work, outcome):
 
 if __name__ == '__main__':
     limits()
-    for outcome in ('environment', 'review', 'unfinished', 'resume', 'pause', 'dispute', 'rejected', 'accepted', 'expired', 'checkpoint', 'short', 'syntax', 'disabled', 'no_fix'):
+    evidence()
+    for turns, current, outcome in ((5, False, 'fallback'), (6, True, 'fallback'),
+                                    (7, False, 'fallback'), (5, True, 'both_rejected')):
+        with TemporaryDirectory() as tmp, TemporaryDirectory(dir=ROOT, prefix='check-repair-') as work:
+            workflow(Path(tmp).resolve(), Path(work), outcome, turns=turns, current=current)
+    for outcome in ('timeout', 'blocked', 'review_path', 'environment', 'review', 'unfinished', 'resume',
+                    'pause', 'dispute', 'rejected', 'accepted', 'expired', 'checkpoint', 'short',
+                    'syntax', 'disabled', 'no_fix'):
         with TemporaryDirectory() as tmp, TemporaryDirectory(dir=ROOT, prefix='check-repair-') as work:
             workflow(Path(tmp).resolve(), Path(work), outcome)
     print('Offline checks passed: inheritance, budgets, audit, reattachment, rollback, manual stop and delivery.')

@@ -459,13 +459,15 @@ def _build_reply(group, job, *, runtime=None, recovering=False):
     require(run['digest'] == contract.stamp(versions.source_files(manifest)), '自检底稿与实跑内容不一致。')
     point = dict(check=index, evidence=run['evidence'], passed=run['passed'],
                  last_error=attempts[-1].get('error', ''))
+    if group.get('contract') in contract.EVIDENCE:
+        point['outcome'] = run.get('outcome', 'unconfirmed')
     return dict(body, files=rows, checkpoint=point)
 
 
 def _assemble(group, body, runtime=None):
     if 'checkpoint' in body:
         return body['files'], None
-    joins = {} if group.get('contract') == contract.CURRENT else None
+    joins = {} if group.get('contract') in contract.JOINED else None
     rows = versions.rebuild(group, body['files'], runtime=runtime, joins=joins)
     return rows, joins or None
 
@@ -500,7 +502,7 @@ def _view_dir(group):
     return ws.base(group['uid']) / 'snapshots'
 
 
-def _workspace(group, role, goal, runs, stages, previous=()):
+def _workspace(group, role, goal, rows, stages, previous=()):
     rid = contract.role_id(group['uid'], role)
     folder = ws.directory(ws.base(group['uid']), create=True) / rid
     folder.mkdir()
@@ -514,7 +516,6 @@ def _workspace(group, role, goal, runs, stages, previous=()):
         prior = ws.directory(folder / 'previous', create=True)
         contents.update({prior / row['name']: row['text'].encode('utf8') for row in previous})
     if role in ('test', 'review', 'audit'):
-        rows = _output(runs, group, stages)
         target = ws.directory(folder / 'candidate', create=True)
         contents.update({target / v['name']: v['text'].encode('utf8') for v in rows})
         for prefix, item in [('', stages['candidate']), ('previous-', previous and group['feedback']['candidate'])]:
@@ -586,7 +587,11 @@ def _previous(data, runs, group, *, task=None, runtime=None, building=False):
     return _output(runs, source['start'], source, runtime=runtime) if building and source is not before else rows
 
 
-def _request(group, role, goal, stages):
+def _request(group, role, goal, stages, *, rows=(), previous=()):
+    # Transient navigation hints only. Do not attach derived text to persisted evidence.
+    if (group.get('contract') in contract.DELTA and role in ('test', 'review')
+            and rows and previous and group.get('feedback', {}).get('candidate')):
+        stages = dict(stages, line_changes=versions.revision_changes(previous, rows))
     return dict(request_id=contract.role_id(group['uid'], role), project_id=group['project_id'],
                 task_id=group['task_id'], expected_version=group['version'], model=contract.model(group, role),
                 instruction=contract.instruction(role, goal, group['requested'], stages))
@@ -619,8 +624,9 @@ def _turn(server, group, role):
         compare = role != 'audit' and bool(group.get('feedback', {}).get('candidate'))
         if group.get('owner') and group.get('feedback') and (role == 'build' or compare):
             previous = _previous(data, runs, group, building=role == 'build')
-    env, pictures, verify = _workspace(group, role, goal, runs, stages, previous)
-    cmd = _request(group, role, goal, stages)
+    rows = _output(runs, group, stages) if role in ('test', 'review', 'audit') else ()
+    env, pictures, verify = _workspace(group, role, goal, rows, stages, previous)
+    cmd = _request(group, role, goal, stages, rows=rows, previous=previous)
 
     def check(db, pending=False):
         current = dispatch_queue.data_in(db)
@@ -631,7 +637,8 @@ def _turn(server, group, role):
             if group.get('repair') and role != 'build':
                 decision = retry_policy.decision(now, group['limit'] - len(local))
                 require(not now['candidate'].get('checkpoint') or role == 'audit', '自检底稿只能用于诊断和返工。')
-                require(not decision.get('manual') and bool(decision.get('needs_audit')) == (role == 'audit'),
+                require(not decision.get('manual') and (not decision.get('review_only') or role == 'review')
+                        and bool(decision.get('needs_audit')) == (role == 'audit'),
                         '本轮已暂停或独立评审条件有变化。')
             require(not group.get('deadline') or time.time() < group['deadline'], '已达到本轮时限。')
             require(now == stages and len(local) < group['limit']
@@ -648,7 +655,8 @@ def _turn(server, group, role):
     with server.gate:
         _, fresh = jobs.reserve(server.db, cmd, admit=check)
         require(fresh, '此回合已登记，禁止重复派发。')
-    schema = contract.EDIT if role == 'build' and versions.editing(group) else contract.SCHEMAS[role]
+    schema = (contract.EDIT if role == 'build' and versions.editing(group)
+              else contract.schema_for(role, group.get('contract')))
     if compare and role in ('test', 'review'):
         schema = contract.COMPARE
     testing = role == 'test' and group.get('run_tests')
@@ -674,7 +682,8 @@ def _turn(server, group, role):
             run = job['receipts']['finished']['test_run']
             if run.get('blocked'):
                 require(False, run['evidence'])
-        body = _build_reply(group, job) if role == 'build' else contract.reply(job, role)
+        body = (_build_reply(group, job) if role == 'build'
+                else contract.reply(job, role, version=group.get('contract')))
         if role in ('test', 'review'):
             require(('previous' in body) == compare, '检查对象与本轮候选数量不符。')
     verify()
@@ -769,7 +778,7 @@ def _verified(data, runs, cmd, *, history=False, runtime=None):
                         and receipts['sandbox'].get('sha256') == group['goal_sha256'],
                         '请求或只读工作副本与本轮不一致。')
             if role != 'build':
-                reply = contract.reply(job, role)
+                reply = contract.reply(job, role, version=group.get('contract'))
                 require(dict(reply, job=job['request_id'], uid=group['uid']) == stages[role],
                         '验收依据与原始回执不符。')
             if role == 'test' and group.get('run_tests'):

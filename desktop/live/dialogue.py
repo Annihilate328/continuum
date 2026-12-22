@@ -66,13 +66,9 @@ def arguments(name, args):
 
 
 def documented(steps):
-    if steps['candidate'].get('checkpoint'):
-        return True
-    run = steps.get('verification', {})
-    return any(steps[k]['verdict'] == 'revise' and steps[k].get('evidence', '').strip()
-               for k in ('test', 'review') if k in steps) or (
-        run.get('passed') is False and run.get('digest') == steps['candidate']['digest']
-        and run.get('evidence', '').strip())
+    return retry_policy.check_outcome(steps) == 'failed' or any(
+        steps[k]['verdict'] == 'revise' and steps[k].get('evidence', '').strip()
+        for k in ('test', 'review') if k in steps)
 
 
 def revision_reason(steps, args):
@@ -91,9 +87,12 @@ def next_checks(steps, left, fix, *, decision=None):
         decision = retry_policy.decision(steps, left)
     if decision.get('manual') or decision.get('needs_audit') or (decision and work.eligible(steps)):
         return actions
+    if decision.get('review_only'):
+        return {'review_files'}
     test = steps.get('test', {})
     required = group.get('run_tests')
-    if (fix and left >= retry_policy.repair_cost(steps) and ('feedback' not in group or group.get('repair') and retry_policy.failed(steps))
+    if (fix and left >= retry_policy.repair_cost(steps)
+            and ('feedback' not in group or decision and (retry_policy.failed(steps) or decision.get('unconfirmed')))
             and all(steps[k]['verdict'] != 'blocked' for k in ('test', 'review') if k in steps)):
         actions.add('revise_files')
     if 'review' in steps or steps['candidate'].get('checkpoint'):
@@ -105,8 +104,7 @@ def next_checks(steps, left, fix, *, decision=None):
             return actions
     elif required and steps.get('verification', {}).get('passed') is not True:
         return actions
-    elif test.get('verdict') != 'pass' and not (
-            len(versions.candidates(steps)) > 1 and test.get('previous', {}).get('verdict') == 'pass'):
+    elif test.get('verdict') != 'pass' and not versions.reviewable_previous(steps):
         return actions
     actions.add('review_files')
     return actions
@@ -241,6 +239,8 @@ class Session:
         self.parent = None
         self.source_seen = False
         self.presented = None
+        self.presented_rows = None
+        self.shown_checks = None
         self.excerpts = {}
         self.frozen = False
         self.stopped = False
@@ -494,11 +494,68 @@ class Session:
                 if not (revised and self.host and self.presented == (self.owner, self.turn, digest)):
                     previous = work._output(work._task_jobs(db, self.group), self.group, steps, digest)
         result = self._view(steps, left, rows, previous)
+        feedback = self.group.get('feedback', {})
+        delta = revised and self.group.get('contract') in contract.DELTA
+        seen = (self.owner, self.turn, feedback.get('digest'))
+        if delta and self.host and self.turn and self.presented == seen and self.presented_rows:
+            self._revision_text(result, self.presented_rows, rows, feedback['digest'])
+        elif delta and previous:
+            # A fresh caller (including --current) still needs the original previews.
+            result['line_changes'] = versions.revision_changes(previous, rows)
         self._remember(result, reuse=generated)
         if len(candidates) > 1 and previous is None:
             result['previous'] = dict(candidate=candidates[1], unchanged=True)
         self.presented = (self.owner, self.turn, steps['candidate']['digest'])
+        self.presented_rows = rows if self.host and self.turn and self.group.get('contract') in contract.DELTA else None
         return result
+
+    @staticmethod
+    def _revision_text(view, before, after, digest):
+        changes = versions.revision_changes(before, after, excerpts=True)
+        for item in view['text']:
+            change = changes[item['name']]
+            if change == 'same':
+                item.pop('excerpt')
+                item['unchanged'] = True
+            elif isinstance(change, tuple):
+                spans, diff = change
+                if len(contract.encode(diff)) < len(contract.encode(item['excerpt'])):
+                    item.pop('excerpt')
+                    item.pop('truncated')
+                    item['diff'] = diff
+                else:
+                    item['line_changes'] = spans
+            else:
+                item['change'] = 'added' if change == 'added' else 'modified'
+        view['compared_to'] = digest
+        view['removed'] = [name for name, change in changes.items() if change == 'removed']
+        view['preview_scope'] = 'diff 为上稿至本稿的逐行变化。截断或仅标 modified 时请核实原件。inspect_files 可回读原预览和检查依据。'
+
+    def _reuse_checks(self, view, name):
+        """Only a successful test already seen by this live caller may be referenced."""
+        if not self.host or not self.turn or self.group.get('contract') not in contract.DELTA:
+            return
+        test, run = view.get('test', {}), view.get('verification', {})
+        digest = view.get('candidate', {}).get('digest')
+        if not (digest and run.get('digest') == digest and run.get('passed') is True
+                and run.get('runner') and test.get('verdict') == 'pass'):
+            return
+        stamp = contract.stamp([test, run])
+        key = (self.owner, self.turn, self.task, self.group['uid'], digest, stamp)
+        if name == 'test_files':
+            self.shown_checks = key
+        elif name == 'review_files' and key == self.shown_checks:
+            review = view.get('review', {})
+            if (review.get('verdict') != 'pass' or view.get('audit') or view.get('stopped')
+                    or review.get('previous', {}).get('verdict') != test.get('previous', {}).get('verdict')):
+                return
+            brief = contract.findings(dict(test=test), compact=True)['test']
+            brief.pop('evidence', None)
+            if len(contract.encode(test)) - len(contract.encode(brief)) > 160:
+                view['test'] = brief
+                view['verification'] = {k: run[k] for k in ('digest','runner','passed','tests','exit_code') if k in run}
+                view['same_checks'] = stamp
+                view['checks_note'] = '本稿测试依据与上次 test_files 一致。需要全文时调用 inspect_files。'
 
     def _remember(self, view, *, reuse=False):
         """Reuse only a prefix already shown in this host turn. Never infer file equality."""
@@ -506,6 +563,8 @@ class Session:
             return
         seen = {}
         for item in view['text']:
+            if 'excerpt' not in item:
+                continue
             key = (self.owner, self.turn, item['name'])
             text = seen[key] = item['excerpt']
             if reuse and len(text) > 128 and getattr(self, 'excerpts', {}).get(key, '').startswith(text):
@@ -540,13 +599,29 @@ class Session:
             result['repair'] = decision
             if result['can_revise'] and self.group['history']:
                 result['history'] = self.group['history']
-        if not actions and not allowed:
+        if result['can_revise'] and not documented(steps):
+            result['focus_required'] = True
+        if allowed:
+            result['next'] = ('已验收，可按合格摘要保存，不占子回合。' if self.save else
+                              '已验收，本次仅预览，未授权保存。')
+        elif not actions:
             result['note'] = decision.get('manual', '本轮无法继续检查或返工。') + '请说明未解决的问题并停止。'
-        elif result['can_revise'] and documented(steps):
+        elif result['can_review'] and versions.reviewable_previous(steps) and steps['test']['verdict'] == 'revise':
+            result['next'] = '新版退回，上一稿可用 1 个子回合独立验收。核对原退回问题，分别判断两稿。'
+        elif decision.get('unconfirmed') and result.get('focus_required'):
+            result['next'] = '检查未确认，不能据此认定实现失败。先核实原因，仅有具体问题才用 focus 返工。'
+        elif result['can_revise'] and not result.get('focus_required'):
             hint = '此稿自检未通过，仅供修复。' if candidate.get('checkpoint') else ''
-            result['next'] = hint + '核对依据后可用 revise_files({}) 返工。旧接口要求 focus 时填空字符串。'
+            cost = retry_policy.repair_cost(steps)
+            result['next'] = hint + f'余 {left} 个子回合，修复至验收至少需 {cost} 个。核对依据后可用 revise_files({{}}) 返工。'
+            if decision.get('audit_at_risk'):
+                result['next'] += '当前未到诊断条件。若同阶段再次退回，余额将不足以完成诊断及修复验收。'
         elif result['can_test'] and self.group.get('run_tests'):
             result['project_tests'] = '每份新候选先用 test_files 实跑。自动化测试和测试 Agent 均通过才可验收。'
+        elif result['can_review']:
+            result['next'] = '可独立验收，需 1 个子回合。'
+        elif result['can_test']:
+            result['next'] = '退回后须独立复测，连同验收至少需 2 个子回合。'
         # Checks consume the same immutable bytes. Only a new lead, explicit
         # inspection or changed candidate needs the text and rendered files.
         if rows is None:
@@ -705,8 +780,10 @@ class Session:
         except Exception as exc:
             self.stop(str(exc) if isinstance(exc, store.StoreError) else type(exc).__name__)
             raise
-        return self._result(checks_only=ROLES[name] != 'build', revised=name == 'revise_files',
+        view = self._result(checks_only=ROLES[name] != 'build', revised=name == 'revise_files',
                             generated=ROLES[name] == 'build')
+        self._reuse_checks(view, name)
+        return view
 
 
 def latest_source(root, owner):

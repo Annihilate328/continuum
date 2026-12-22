@@ -54,7 +54,15 @@ def self_check(rows):
     assert not detail['passed'] and detail['tests'] == 2 and len(detail['evidence']) < 1700
     assert all(t in detail['evidence'] for t in ('第一处','第二处'))
     oversized = 'x'*project_tests.LIMIT + '\n# tests 1\n# fail 0\n'
-    assert not project_tests.outcome('node:test', dict(exitCode=0, stderr='', stdout=oversized))['passed']
+    assert detail['outcome'] == 'failed' and failure['outcome'] == 'unconfirmed'
+    assert project_tests.outcome('node:test', dict(exitCode=0, stderr='', stdout=oversized))['outcome'] == 'unconfirmed'
+    assert project_tests.outcome('node:test', dict(exitCode=1, stderr='', stdout=output+oversized))['outcome'] == 'unconfirmed'
+    for code, count, end, expected in ((0, 0, 'OK', 'unconfirmed'), (0, 1, 'OK (skipped=1)', 'unconfirmed'),
+                                       (1, 1, 'FAILED (errors=1)', 'unconfirmed'), (0, 1, 'OK', 'passed'),
+                                       (1, 1, 'FAILED (failures=1)', 'failed'), (124, 1, 'OK', 'unconfirmed')):
+        run = project_tests.outcome('unittest', dict(exitCode=code, stdout='',
+                                    stderr=f'Ran {count} tests in 0.00s\n\n{end}\n'))
+        assert run['outcome'] == expected and run['passed'] == (expected == 'passed')
     with patch.object(versions, 'working_copy', return_value=contents), \
             patch.object(checker, 'test', side_effect=[failure, dict(passed=True, tests=1, duration_ms=1)]) as run:
         assert not checker.check('1', dict(files=broken))['passed'] and not run.called
@@ -161,8 +169,9 @@ def repair(first, second):
         blocked(revision_reason, steps, args)
         blocked(revision_reason, dict(steps, test=dict(report, verdict='pass')), args)
         blocked(revision_reason, dict(steps, verification=dict(run, passed=False)), args)
-        failed = dict(run, passed=False, digest=current['digest'])
-        assert not revision_reason(dict(steps, verification=failed), args)
+        failed = dict(run, passed=False, digest=current['digest'], exit_code=1)
+        blocked(revision_reason, dict(steps, verification=failed), args)
+        assert not revision_reason(dict(steps, verification=dict(failed, outcome='failed')), args)
         for role in ('test', 'review'):
             assert not revision_reason(dict(steps, **{role: report}), args)
     for args in ({'focus': None}, {'focus': '\0'}, {'focus': goal * 32769}, {'summary': goal}):
@@ -201,6 +210,19 @@ def views(first, second, rows, edited):
             assert json.loads(chat_host.content(view)[0]['text'])['verification'] == view['verification']
         steps['verification'] = dict(run, passed=False)
         assert session.inspect(checks_only=True)['verification'] == steps['verification']
+        session.group.update(contract=contract.CURRENT, feedback=dict(candidate=prior, digest=prior['digest']))
+        session.presented, session.presented_rows = seen, rows
+        delta = session.inspect(revised=True, generated=True)
+        assert delta['compared_to'] == prior['digest'] and delta['removed'] == [rows[-1]['name']]
+        assert 'text' not in delta['previous']
+        for key in ('owner', 'turn', 'host'):
+            original = getattr(session, key)
+            session.presented, session.presented_rows = seen, rows
+            setattr(session, key, False if key == 'host' else 'next')
+            full = session.inspect(revised=True, generated=True)
+            assert 'compared_to' not in full and full['previous']['text'] and full['line_changes']
+            setattr(session, key, original)
+        assert session.inspect()['previous']['text']
 
     session.group = dict(uid=current['uid'])
     issue = dict(test=dict(verdict='revise', evidence=run['evidence']), start=session.group, candidate=current)
@@ -217,6 +239,101 @@ def views(first, second, rows, edited):
         reply, value = chat_host.tool_output(session, 'revise_files', {})
         assert not reply['success'] and 'focus' in reply['contentItems'][0]['text']
         assert value is None and not session.frozen and not dispatch.called
+
+
+def materials():
+    """Whole files remain authoritative, including after moves and late changes."""
+    def row(text, name='a.py'):
+        return dict(name=name, text=text)
+    front = ''.join(f'v{i} = {i}\r\n' for i in range(900))
+    before = [row(front + 'a\nb\nc\nremoved'), row('other', 'b.py'), row('gone', 'c.py')]
+    after = [row(front.replace('v0 = 0', 'v0 = 9') + 'b\nc\na\nadded'), before[1], row('new', 'd.py')]
+    assert len(front) > 8192
+    index = versions.revision_changes(before, after)
+    assert index['b.py'] == 'same' and index['c.py'] == 'removed' and index['d.py'] == 'added'
+    assert len(index['a.py']) >= 2
+    # Reconstruct the entire new file from the ordered ranges to catch dropped edits.
+    old = before[0]['text'].splitlines(True)
+    new = after[0]['text'].splitlines(True)
+    for first, count, start, length in reversed(index['a.py']):
+        old[first-1:first-1+count] = new[start-1:start-1+length]
+    assert old == new
+    view = dict(text=[dict(name=r['name'], excerpt=r['text'][:8192], truncated=len(r['text'])>8192)
+                      for r in after])
+    dialogue.Session._revision_text(view, before, after, 'prior')
+    patch_text = view['text'][0]['diff']
+    assert '+v0 = 9\r\n' in patch_text and '-removed' in patch_text and '+added' in patch_text
+    assert view['removed'] == ['c.py'] and view['text'][1]['unchanged']
+    assert view['text'][2]['excerpt'] == 'new' and view['compared_to'] == 'prior'
+    a, b = [row('a\n'*3000)], [row('b\n'*3000)]
+    assert versions.revision_changes(a, b)['a.py'] == 'modified'
+    a, b = [row('a\nb\n'*80)], [row('c\nb\n'*80)]
+    assert versions.revision_changes(a, b)['a.py'] == 'modified'
+    # Diff guidance must never carry the maker's result or the old verdict to a fresh test.
+    goal = 'goal'
+    g = dict(contract=contract.CURRENT, feedback=dict(candidate=dict(manifest=[])),
+             uid='u', project_id='p', task_id='t', version=1, models=contract.DEFAULTS, requested=['a.py'])
+    steps = dict(start=g, candidate=dict(manifest=[], summary='maker-only'))
+    for role in ('test', 'review'):
+        request = creation._request(g, role, goal, steps, rows=after, previous=before)
+        assert contract.encode(index) in request['instruction'] and 'maker-only' not in request['instruction']
+        assert request['instruction'].endswith('\n'+goal)
+        legacy = dict(g, contract=11)
+        assert contract.encode(index) not in creation._request(
+            legacy, role, goal, dict(steps, start=legacy), rows=after, previous=before)['instruction']
+    assert 'line_changes' not in steps
+    passed = dict(digest='d', runner='unittest', files=['a.py'], passed=True, tests=8,
+                  exit_code=0, duration_ms=321, scope='scope')
+    report = dict(test=dict(verdict='revise', evidence='trigger'), digest='d', verification=passed)
+    for changes in (dict(restore='old'), dict(digest='different')):
+        assert 'duration_ms' in contract.correction('build', report | changes, contract.CURRENT)
+    assert 'duration_ms' in contract.correction('build', report, 11)
+    short = contract.correction('build', report, contract.CURRENT)
+    assert 'trigger' in short and 'duration_ms' not in short and '"tests":8' in short
+    failed = dict(passed, passed=False, evidence='failure')
+    assert 'failure' in contract.correction('build', dict(report, verification=failed), contract.CURRENT)
+
+
+def repeat_checks():
+    session = object.__new__(dialogue.Session)
+    session.host, session.owner, session.task, session.turn = True, 'owner', 'task', 'turn'
+    session.group = dict(uid='uid', contract=contract.CURRENT)
+    session.shown_checks = None
+    test = dict(verdict='pass', summary='test', evidence='source'*100,
+                previous=dict(verdict='revise', summary='earlier', evidence='previous'*50))
+    run = dict(digest='digest', passed=True, runner='unittest', tests=3, exit_code=0)
+    review = dict(verdict='pass', evidence='fresh', previous=dict(verdict='revise'))
+    first = dict(test=test, verification=run, candidate=dict(digest='digest'))
+    original = contract.stamp(first)
+    def check(reused=False, **changes):
+        value = dict(first, review=review) | changes
+        session._reuse_checks(value, 'review_files')
+        assert ('same_checks' in value) == reused
+        assert value['review'] == changes.get('review', review)
+        if reused:
+            assert value['test']['previous']['verdict'] == 'revise' and 'evidence' not in value['test']
+            assert value['verification']['digest'] == 'digest'
+        else:
+            assert value['test'] == changes.get('test', test)
+    check()
+    session._reuse_checks(first, 'test_files')
+    check(True)
+    check(test=dict(test, evidence='changed'))
+    check(review=dict(review, verdict='revise'))
+    check(review=dict(review, previous=dict(verdict='pass')))
+    check(candidate=dict(digest='other'))
+    check(verification=dict(run, tests=4))
+    check(verification=dict(run, passed=False))
+    check(audit=dict(verdict='revise'))
+    check(stopped=True)
+    for field in ('owner', 'task', 'turn', 'host'):
+        old = getattr(session, field)
+        setattr(session, field, False if field == 'host' else 'other')
+        check()
+        setattr(session, field, old)
+    session.group['uid'] = 'new'
+    check()
+    assert contract.stamp(first) == original
 
 
 def compare(first, second):
@@ -279,6 +396,8 @@ def compare(first, second):
 
 
 def check():
+    materials()
+    repeat_checks()
     inputs = [ROOT / 'README.md', LIVE / 'monitor.html', LIVE / 'monitor.js',
               LIVE / 'monitor.css', LIVE / 'creation_files.py', LIVE / 'LOCAL.md']
     rows, manifest = actual(inputs)

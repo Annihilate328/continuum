@@ -41,7 +41,11 @@ def instructions(session):
              f'Delegate 1–{contract.files.MAX_FILES} UTF-8 files up to {contract.files.MAX_BYTES // 1024} KiB total. '
              'Use relative paths with /, at most seven subdirectories, no hidden names or traversal. Each version '
              'must stand alone. Keep the brief concise. Inspect results and preview limits. Reserve a final '
-             'independent review. Follow can_test, can_revise and can_review on each candidate. '
+             'independent review. Before answering, reconcile the full request, retained requirements and '
+             'verified delivery with the latest remaining child turns and can_* actions. One failed revision '
+             'does not exhaust the budget. Continue useful authorized work, including saving an eligible '
+             'version at zero turns. If stopping short, distinguish user stop, external block, a required '
+             'decision or insufficient benefit from running out of turns. '
              'Never substitute unverified code or instructions for a delivery. ')
     if getattr(session, 'parent', None) and session.parent.get('draft'):
         rules += ('The explicitly selected original is an unfinished draft. Inspect it, retain the earlier product '
@@ -57,11 +61,14 @@ def instructions(session):
                   '*.test.cjs or *.test.mjs), standard library only. Call test_files when can_test is true. '
                   'A checkpoint is for repair only. Follow can_revise and never test or deliver it directly. '
                   'Report actual host results. A passing suite alone does not clear tester findings. ')
-    rules += ('Decide each repair from the findings and remaining budget. Use revise_files({}) for '
-              'documented defects and retest changes. If blocked, explain what needs human judgment. '
+    rules += ('Use revise_files({}) for documented defects. If focus_required, identify a concrete problem '
+              'first. An unconfirmed check alone proves no defect. Weigh repair_cost and audit_at_risk '
+              'against observed progress. Retest changes. If blocked, explain what needs human judgment. '
               'Choose the best eligible digest. ' if session.fix else 'No revision authorized. ')
     if getattr(session, 'repair', None):
-        rules += ('Compare progress, unresolved issues and regressions. Avoid repeating ineffective changes. '
+        rules += ('Compare original triggers, user-visible behavior, preserved successes and regressions. '
+                  'If progress stalls, test the pivotal assumption and change course on evidence. '
+                  'Check diagnostic suggestions independently. '
                   'To edit a better earlier version use its history digest in restore. '
                   'Independent diagnostic reviews run automatically within budget and cannot grant acceptance. '
                   'At stopped or repair.manual make no more tool calls. Report the goal, verified results, failed approaches, remaining risks, '
@@ -303,6 +310,8 @@ def _run(client, session, *, after=None, connected=False, relay=None):
 
 def closing_reason(view, proof):
     available = [k for k in ('can_revise', 'can_test', 'can_review', 'can_save') if view[k]]
+    if view.get('focus_required') and 'can_revise' in available:
+        available.remove('can_revise')
     if available:
         proof['early_end'] = dict(remaining=view['remaining'], available=available)
         return f"主控提前结束，剩余 {view['remaining']} 个子回合，仍可执行 " + '、'.join(available)
