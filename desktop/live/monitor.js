@@ -619,7 +619,7 @@ function displaySection(force) {
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
   $('pages').hidden = !p;
-  document.title = [pageNames[section],p?.name,'Continuum 1.2 预览版'].filter(Boolean).join(' · ');
+  document.title = [pageNames[section],p?.name,'Continuum 1.2'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));

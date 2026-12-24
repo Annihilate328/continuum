@@ -51,9 +51,9 @@ class GettingStartedTests(unittest.TestCase):
                     if line.strip().startswith("default_prompt:")]
         # UI strings in this descriptor are double-quoted scalar values.
         installed = json.loads(default)
-        self.assertEqual(installed.count("$continuum-next"), 1)
+        self.assertEqual(installed.count("$continuum"), 1)
         text = self.invoke()
-        self.assertEqual(text, installed.replace("$continuum-next", f"`{folder.as_posix()}/SKILL.md`"))
+        self.assertEqual(text, installed.replace("$continuum", f"`{folder.as_posix()}/SKILL.md`"))
         self.assertEqual(len(text.splitlines()), 1)
         self.assertNotIn(self.project.as_posix(), text)
         for grant in ("我授权", "我允许", "PostToolUse", "PermissionRequest", "--review-create"):
@@ -92,12 +92,26 @@ class GettingStartedTests(unittest.TestCase):
         folder, = entries
         self.assertFalse(folder.is_symlink())
         entry = (folder / "SKILL.md").read_text("utf-8")
-        self.assertIn("\nname: continuum-next\n", entry)
+        self.assertIn("\nname: continuum\n", entry)
         descriptor = (folder / "agents/openai.yaml").read_text("utf-8")
-        self.assertEqual(re.findall(r"\$([a-z-]+)", descriptor), ["continuum-next"])
+        self.assertEqual(re.findall(r"\$([a-z-]+)", descriptor), ["continuum"])
         links = set(re.findall(r"\]\(([^)]+)\)", entry))
         self.assertTrue({"references/experiments.md", "references/handoff.md",
                          "references/codex.md", "assets/TASK.md"} <= links)
+
+    def test_release_identity_matches_documentation_and_console(self):
+        def read(name):
+            return (ROOT / name).read_text(encoding="utf-8")
+        version, = re.findall(r"^# Continuum (\d+\.\d+)$", read("skills/continuum/SKILL.md"), re.M)
+        name = "Continuum " + version
+        self.assertTrue(read("README.md").splitlines()[0].endswith(" " + name))
+        self.assertEqual(read("desktop/live/LOCAL.md").splitlines()[0], "# " + name + " 本机使用手册")
+        self.assertIn('display_name: "' + name + '"', read("skills/continuum/agents/openai.yaml"))
+        self.assertIn(name + '</title>', read("desktop/live/monitor.html"))
+        self.assertIn('class="versionBadge">' + version + '<', read("desktop/live/monitor.html"))
+        self.assertIn("'" + name + "'", read("desktop/live/monitor.js"))
+        for path in ("README.md", "skills/continuum/SKILL.md"):
+            self.assertEqual(set(re.findall(r"\$(continuum[\w-]*)", read(path))), {"continuum"})
 
     def test_readme_links_use_portable_case_correct_paths(self):
         body = (ROOT / "README.md").read_text(encoding="utf-8")

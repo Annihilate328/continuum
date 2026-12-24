@@ -1,12 +1,12 @@
-# <img src="docs/images/continuum-mark.svg" width="48" height="48" align="middle" alt=""> Continuum 1.2 预览版
+# <img src="docs/images/continuum-mark.svg" width="48" height="48" align="middle" alt=""> Continuum 1.2
 
 Continuum 帮你在一条 Codex 对话里管理多位 Agent。你确定目标、权限和预算，主控安排分工、核对成果，遇到需要你判断的问题就带着证据回来。**交付、反馈和续改都从原对话开始。**
 
-**开发预览**　项目记忆可追溯改名和被替代的决定。复测保留原触发条件，独立诊断核对假设及测试变化。Windows 上，全局 Skill 指向可信仓库时，项目任务会先[核对配套程序](desktop/live/LOCAL.md#跨项目接入)。控制台按已约定的原生登记或受控回合显示进度，缺少用量回执时不估算。稳定版继续使用 `v1.1`，预览库与稳定库分开。
+**1.2 更新**　项目记忆可追溯改名和被替代的决定。复测保留原触发条件，独立诊断核对假设及测试变化。Windows 上，全局 Skill 指向可信仓库时，项目任务会先[核对配套程序](desktop/live/LOCAL.md#跨项目接入)。控制台按已约定的原生登记或受控回合显示进度，缺少用量回执时不估算。原生任务由原对话管理和结案。上下文偏好不会自动启动监测或转移原生任务的管理权。
 
 **1.1 更新**　主控在收尾前核对原目标、后续要求和未完成事项。Windows 文件协作会列出返工、诊断和验收所需的回合，帮助主控判断是否继续。局部返工优先展示改动和失败位置，保留原件供回读。修改测试时要核实原要求仍受保护，诊断不能替代独立验收。已验收的成果即使剩余回合为零，也可按授权保存。
 
-通用 Skill 和 Windows 配套程序可以分开使用。复现 1.1 时，请用同版的 `SHA256SUMS.txt` 核对发布包。通过 Git 复现时，先确认仓库中已有对应标签（1.1 对应 `v1.1`，1.0 对应 `v1.0`）。升级前请分别备份项目文件和本机管理库，具体步骤见[运行与备份](desktop/live/LOCAL.md#运行与备份)。
+通用 Skill 和 Windows 配套程序可以分开使用。通过 Git 复现 1.2 时使用标签 `v1.2`，旧版保留 `v1.1` 和 `v1.0`。升级前请分别备份项目文件和本机管理库，具体步骤见[运行与备份](desktop/live/LOCAL.md#运行与备份)。
 
 [开始使用](#开始使用) · [继续修改](#继续修改) · [控制台首页](#查看进度) · [Git 分支](#查看-git-分支和改动) · [选择模型](#给-agent-选模型) · [控制返工](#控制返工) · [项目级安装](#项目级安装)
 
@@ -14,11 +14,11 @@ Continuum 帮你在一条 Codex 对话里管理多位 Agent。你确定目标、
 
 | 你想做什么 | 从哪里开始 |
 | --- | --- |
-| 直接在 Codex 里工作 | 在目标项目里输入 `$continuum-next` 和要求试用 1.2。原有 `$continuum` 继续使用稳定版 1.1。尚未安装时，提供 [SKILL.md](skills/continuum/SKILL.md) 的本机路径，或按[项目级安装](#项目级安装)设置 |
+| 直接在 Codex 里工作 | 在目标项目里输入 `$continuum` 和需求。尚未安装时，提供 [SKILL.md](skills/continuum/SKILL.md) 的本机路径，或按[项目级安装](#项目级安装)设置 |
 | 用 Windows 配套程序管理文件版本、运行项目测试 | 保留完整仓库或解压 Windows 程序包，把程序目录和项目目录告诉主控。两者分开放置，详见[文件协作](desktop/live/LOCAL.md#使用本机文件协作) |
 | 查看任务、配置模型或调整返工上限 | 双击仓库或 Windows 程序包根目录的 [start.cmd](start.cmd)。仅安装 Skill 时没有控制台 |
 
-直接输入 `$continuum-next` 和需求，主控会按范围和风险安排原生子 Agent。简单工作由主控核验。复杂工作先找当前瓶颈，按依赖和实际回执调整顺序。反复失败时按原条件复测，保留已排除的路线和重开依据。详见[工作方法的比较](skills/continuum/references/experiments.md#工作方法的比较)。多来源研究由不同角色分项查证和复核结论，功能开发需要独立测试，涉及敏感数据或权限时另做安全复核。允许本机跟踪时在控制台登记实际分工。缺少必要角色、回传或预算时保留待验收状态。详见[分工规则](skills/continuum/references/dispatch.md)和[本机接入](desktop/live/LOCAL.md#跨项目接入)。
+直接输入 `$continuum` 和需求，主控会按范围和风险安排原生子 Agent。简单工作由主控核验。复杂工作先找当前瓶颈，按依赖和实际回执调整顺序。反复失败时按原条件复测，保留已排除的路线和重开依据。详见[工作方法的比较](skills/continuum/references/experiments.md#工作方法的比较)。多来源研究由不同角色分项查证和复核结论，功能开发需要独立测试，涉及敏感数据或权限时另做安全复核。允许本机跟踪时在控制台登记实际分工。缺少必要角色、回传或预算时保留待验收状态。详见[分工规则](skills/continuum/references/dispatch.md)和[本机接入](desktop/live/LOCAL.md#跨项目接入)。
 
 第一次讲清要拿到什么、用在哪里、哪些内容要保留。有指定文件夹、模型或资源上限时，一起告诉主控。日常协作可以一直关闭控制台。
 
@@ -168,9 +168,9 @@ Node.js 是选配组件。打开本机项目的 **协作设置**，底部显示�
 
 ### 项目级安装
 
-预览版使用独立名称 `continuum-next`。在 Windows 上保留单独的 `preview/1.2` 工作区，把用户目录下的 `.agents/skills/continuum-next` 联接到该工作区的 [skills/continuum](skills/continuum/SKILL.md)，即可跨项目使用同一份预览源码和配套程序。保持稳定版目录及其 `continuum` 入口不变。两个工作区各自保管本机记录。
+跨项目使用时，在 Windows 上将用户目录下的 `.agents/skills/continuum` 联接到可信安装目录的 [skills/continuum](skills/continuum/SKILL.md)。升级已有安装时，先确认要继续使用的管理库和配套程序在同一工作区，再将唯一入口指向这份源码。多个工作区的记录不会自动合并。
 
-仅在一个项目中使用时，在目标仓库的 `.agents/skills/continuum-next` 设置同样的联接即可。若只用 Skill 便携包，将解压出的 `continuum/` 目录以 `continuum-next` 名称放入目标仓库的 `.agents/skills/`。确认入口为 `.agents/skills/continuum-next/SKILL.md`，保留同目录下的 `agents/`、`assets/`、`references/` 和 `scripts/`。
+仅在一个项目中使用时，在目标仓库的 `.agents/skills/continuum` 设置同样的联接即可。只用 Skill 便携包时，将解压出的 `continuum/` 目录放入目标仓库的 `.agents/skills/`。确认入口为 `.agents/skills/continuum/SKILL.md`，保留同目录下的 `agents/`、`assets/`、`references/` 和 `scripts/`。
 
 安装不会打开监测、建聊或条件审批。需要跨会话继续时，先读[交接步骤](docs/skill-guide.md#跨会话交接)。需要自动换聊时，再看[配置与权限](docs/skill-guide.md#桌面自动换聊)。
 
