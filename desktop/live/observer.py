@@ -14,6 +14,7 @@ import oversight
 import project_links
 import retry_policy
 import store
+import work_profile
 
 
 def snapshot(path, *, links=False):
@@ -54,8 +55,12 @@ def compact(job, events, title):
     state = oversight.outcome(job, events)
     proof = job['receipts'].get('thread', {})
     finding = (state['finding'] or {}).get('evidence', {})
+    usage = next(oversight.host_usage((job,)), {})
+    partial = usage.get('partial')
     return dict(title=title, status=job['status'], stage=state['stage'], requested=job['model'],
-                actual=proof.get('model'), effort=proof.get('effort'), used=job['used'], cached=job['cached'],
+                actual=proof.get('model'), effort=proof.get('effort'),
+                used=usage.get('used'), cached=usage.get('cached'),
+                partial={k: partial[k] for k in ('used', 'cached')} if partial else None,
                 started=job['created_at'], updated=job['updated_at'],
                 duration=job['receipts'].get('finished', {}).get('duration_ms'),
                 progress=(job['progress'] or '')[:220], summary=str(finding.get('summary') or '')[:360])
@@ -345,6 +350,11 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
     if 'dialogue.native' in last:
         detail['native'] = last['dialogue.native']['evidence']['owner']
     detail.update(details[key])
+    queue = [q for q in data['queue'] if q['project_id'] == pid and parent(q['task_id']) == key]
+    if len(by_task[key]) > 1 or queue:
+        groups = (e['evidence'] for e in evidence[key] if e['kind'] == 'creation.start')
+        detail['profile'] = work_profile.host(by_task[key], queue, attempts=(
+            (g['uid'], bool(g.get('feedback'))) for g in groups))
     if detail.get('team'):
         team = detail['team']
         reports = {e['assignment_id']: e['evidence'] for e in evidence[key]

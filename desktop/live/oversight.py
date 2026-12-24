@@ -1,4 +1,5 @@
 """Local operational records. Never grant a host permission or manufacture a receipt."""
+from collections import Counter
 from datetime import datetime, timezone
 import store
 import resource_pool
@@ -351,21 +352,41 @@ def gate(data, runs, rows, limits, pid, tid, model, cfg, *, enqueue=False):
     return None
 
 
+def host_interval(job):
+    """A matched start and normal finish on both clocks, with an identifiable host turn."""
+    r = job['receipts']
+    if not (job['status'] == 'completed' and job['turn_id'] and job['thread_id']
+            and 'started' in r and 'finished' in r):
+        return None
+    start, end = r['started'], r['finished']
+    if (end.get('reconciled') or end.get('outcome') != 'completed'
+            or any(type(v) is not int for v in (start.get('host_start'), end.get('host_start'), end.get('host_end')))
+            or start['host_start'] != end['host_start'] or not 0 <= start['host_start'] <= end['host_end']):
+        return None
+    try:
+        a, b = (datetime.fromisoformat(row.get('at')) for row in (start, end))
+        if a.tzinfo and b.tzinfo and a <= b:
+            return a, b, start['host_start'], end['host_end'], job
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def host_intervals(runs):
+    """Exclude all sides of an ambiguous identity within the selected scope."""
+    runs = tuple(runs)
+    counts = {key: Counter(row.get(key) for row in runs) for key in ('request_id', 'turn_id')}
+    for job in runs:
+        if any(not job.get(k) or c[job[k]] != 1 for k, c in counts.items()):
+            continue
+        span = host_interval(job)
+        if span:
+            yield span
+
+
 def overlaps(runs):
     """Only intersect independently identified host turns, never job queue lifetimes."""
-    intervals=[]
-    for job in runs:
-        r=job['receipts']
-        if not (job['status']=='completed' and job['turn_id'] and job['thread_id']
-                and 'started' in r and 'finished' in r):
-            continue
-        start,end=r['started'],r['finished']
-        if (end.get('reconciled') or end['outcome']!='completed'
-                or type(start.get('host_start')) is not int or type(end.get('host_end')) is not int
-                or start['host_start']!=end.get('host_start')):
-            continue
-        intervals.append((datetime.fromisoformat(start['at']),datetime.fromisoformat(end['at']),
-                          start['host_start'],end['host_end'],job))
+    intervals = host_intervals(runs)
     pending=[]
     rows=[]
     for a,b,c,d,job in sorted(intervals,key=lambda v:v[0]):

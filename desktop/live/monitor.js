@@ -40,10 +40,12 @@ const modes = {off:'关闭', notice:'仅提醒', ask:'交接前确认', auto:'�
 const threadLink = (id, title) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
   ? `<a href="codex://threads/${id}" title="${id}">${title} ↗</a>` : '';
 const elapsed = job => {
-  const ms = job.duration ?? ((['starting','running'].includes(job.status) ? Date.now() : Date.parse(job.updated)) - Date.parse(job.started));
-  if (!Number.isFinite(ms) || ms < 0) return '';
+  const live = ['starting','running'].includes(job.status);
+  const ms = job.duration ?? ((live ? Date.now() : Date.parse(job.updated)) - Date.parse(job.started));
+  if (!Number.isFinite(ms) || ms < 0) return '时长未知';
+  const source = job.duration != null ? (job.partial ? '部分回执' : '宿主耗时') : live ? '登记至今' : '登记至更新';
   const s = Math.round(ms/1000);
-  return (s >= 60 ? Math.floor(s/60)+' 分 ' : '') + s%60+' 秒';
+  return source+' '+(s >= 60 ? Math.floor(s/60)+' 分 ' : '') + s%60+' 秒';
 };
 let offline = false, state, revision = 0, timer, gitRead, shown = '', busy = false, stopped = false;
 
@@ -242,19 +244,27 @@ function update(id, html) {
 
 function jobUsage(jobs, native) {
   if (!jobs.length && native) return '<p class="line usage">原生协作 · 分工按登记显示，缺少宿主回执，Token 用量不可用</p>';
+  const recorded = jobs.filter(j => !j.partial);
   const sum = key => {
-    const values = jobs.map(j => j[key]).filter(Number.isFinite);
+    const values = recorded.map(j => j[key]).filter(Number.isFinite);
     return values.length ? values.reduce((n,v) => n+v,0).toLocaleString('zh-CN') : '待核对';
   };
-  const missing = jobs.filter(j => j.used == null || j.cached == null).length;
-  return `<p class="line usage">已记录用量 · 非缓存 ${sum('used')} · 缓存 ${sum('cached')} tokens${missing ? ' · '+missing+' 个回合数据不全' : ''}</p>`;
+  const missing = recorded.filter(j => j.used == null || j.cached == null).length;
+  const partial = jobs.length - recorded.length;
+  const notes = [`已记录用量 · 非缓存 ${sum('used')} · 缓存 ${sum('cached')} tokens`];
+  if (missing) notes.push(missing+' 个回合数据不全');
+  if (partial) notes.push(partial+' 个回合用量未确认，部分读数未计入汇总');
+  if (recorded.some(j => j.status === 'running')) notes.push('进行中的回合用量仍会变化');
+  return `<p class="line usage">${notes.join(' · ')}</p>`;
 }
 
 function jobLine(job, open=false) {
   const actual = job.actual ? modelReport(job.actual, job.effort) : '暂无宿主回执';
-  const tokens = n => n == null ? '待核对' : n.toLocaleString('zh-CN');
+  const tokens = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '待核对';
+  const counts = job.partial || job;
+  const caption = job.partial ? '用量未确认 · 部分读数' : '用量';
   return `<div class="line">实报 ${actual} <span>·</span> 请求 ${label(job.requested)}
-    <details ${open ? 'open' : ''}><summary>用量</summary><small>非缓存 ${tokens(job.used)} · 缓存 ${tokens(job.cached)} tokens</small></details></div>`;
+    <details ${open ? 'open' : ''}><summary>${caption}</summary><small>非缓存 ${tokens(counts.used)} · 缓存 ${tokens(counts.cached)} tokens</small></details></div>`;
 }
 
 function testReport(check, prefix='') {
@@ -285,11 +295,29 @@ function nativeTeam(team, status) {
     <p>计划职责　${esc(team.planned.join('、') || '主控直接核验')}</p>
     ${team.restriction ? `<p class="gap">受限原因　${esc(team.restriction)}</p>` : ''}
     ${gaps && status !== 'cancelled' ? `<p class="gap">尚缺有效回执　${esc(gaps)}</p>` : ''}
+    ${team.profile?.hint && status !== 'cancelled' ? `<p>${esc(team.profile.hint)}</p>` : ''}
     ${team.rejections ? `<p>已退回 ${team.rejections} 次，按最新版本核对复验结果。</p>` : ''}
     ${team.basis ? `<p>最近检查版本　<code>${esc(team.basis)}</code></p>` : ''}
     ${agents ? `<h3>主控 · 已登记 ${team.agents.length} 项分工</h3><ul>${agents}</ul>` :
       team.planned.length ? '<p>尚无子 Agent 登记。计划不代表已派发。</p>' : ''}
   </section>`;
+}
+
+function timingProfile(profile) {
+  const row = profile.registered_us || profile.host_s;
+  const registered = !!profile.registered_us;
+  const scale = registered ? 1000000 : 1;
+  const seconds = n => n == null ? '未知' : (n/scale).toLocaleString('zh-CN',{maximumFractionDigits:6})+' 秒';
+  const title = registered ? '登记至回传' : '宿主回合（含未完成请求）';
+  const labels = {plan:'规划', build:'制作', test:'测试', audit:'诊断', review:'验收', repair:'返工', retest:'复测', other:'其他'};
+  const byStage = Object.entries(profile.stages_s || {}).map(([key,n]) => labels[key]+' '+seconds(n));
+  const q = profile.queue;
+  return `<details class="fold"><summary>${title} · 可核时间 ${row.measured}/${row.total}</summary>
+    <p>累计 ${seconds(row.cumulative)} · 区间并集 ${seconds(row.covered)}</p>
+    ${byStage.length ? '<p>分阶段累计 · '+byStage.join(' · ')+'</p>' : ''}
+    ${q ? `<p>放行等待 · 有效 ${q.measured}/${q.admitted} · 最长 ${q.max_us == null ? '未知' : q.max_us/1000000+' 秒'} · 等待中 ${q.waiting} · 撤回 ${q.withdrawn}</p>` : ''}
+    <small>${registered ? '仅按原生登记时点计算，无法核实实际运行。' : '仅计所选任务内可核实的宿主区间，精度为秒。'}用户等待时间未知。</small>
+  </details>`;
 }
 
 function detailMarkup(view) {
@@ -332,6 +360,8 @@ function detailMarkup(view) {
   if (d.owner) body.push(`<div class="line">${d.lead.model ? '主控 ' + modelReport(d.lead.model, d.lead.effort) : '当前对话主持'}
     ${d.pinned ? ' · 已指定模型' : ''} · 已用 ${d.jobs.length} / ${d.limit} 个子回合</div>`);
   if (d.jobs.length || d.native) body.push(jobUsage(d.jobs, d.native));
+  if (d.profile) body.push(timingProfile(d.profile));
+  if (d.team?.profile) body.push(timingProfile(d.team.profile));
   if (d.repair?.pause) {
     const r = d.repair;
     const passLabel = v => v == null ? '待核对' : v ? '通过' : '未通过';

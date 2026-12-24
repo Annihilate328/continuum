@@ -219,6 +219,16 @@ def assignment(role, goal, stages):
         if group['contract'] in RETEST and feedback:
             job += ('investigation 是待证假设与区分性检查，不能当作结论。'
                     '摘要优先写本次改变的变量、证据、已排除原因及原问题是否仍在。')
+            issue = feedback.get('investigation', {}).get('issue_id')
+            if issue:
+                # The first tagged investigation responds to the preceding candidate.
+                history = group.get('history', [])
+                for before, after in zip(history, history[1:]):
+                    if after.get('investigation', {}).get('issue_id') == issue:
+                        original = [v for v in before.get('observations', []) if v not in observations(feedback)]
+                        if original:
+                            job += '首次关联的退回条件，按原件核实与本轮的关系。' + encode(original)
+                        break
         if group['contract'] in DELTA and feedback:
             job += '核对残留及退化，反复失败先检验关键前提，按证据取舍诊断建议。'
         elif group['contract'] in EVIDENCE and feedback:

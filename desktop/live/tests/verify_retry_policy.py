@@ -106,6 +106,47 @@ def limits():
     assert '时限' in policy.decision(steps, 8)['manual']
 
 
+def issues():
+    pair = dict(issue_id='K-2', hypothesis='A', probe='isolate')
+    group = dict(uid='first', contract=contract.CURRENT)
+    blocked(policy.investigation, group, dict(pair, progress='same', finding='new'))
+    blocked(policy.investigation, group, dict(pair, issue_id=' '))
+    first = policy.investigation(group, pair)
+    group.update(uid='a', feedback=dict(investigation=first))
+    step = dict(start=group, candidate=dict(digest='a'), test=dict(verdict='revise', evidence='fail',
+                observation=dict(trigger='changed', expected='ok', observed='failure')))
+    assert policy.reassess(step)['links'] == [dict(uid='a', issue_id='K-2')]
+    assert policy.reassess(dict(start=group))['previous_check'] == first
+    blocked(policy.investigation, group, pair)
+    again = dict(pair, progress='same', finding='failed at original input')
+    blocked(policy.investigation, group, dict(again, exclusion='ruled out'))
+    blocked(policy.investigation, group, dict(again, progress='unknown', exclusion='ruled out'))
+    other = policy.investigation(group, dict(again, hypothesis='B', exclusion='negative control'))
+    assert other['compares'] == 'a'
+    group.update(uid='b', feedback=dict(investigation=other), history=policy.history(step))
+    step['test']['observation'] = dict(trigger='rephrased', expected='ok', observed='failure')
+    assessment = policy.reassess(step)
+    assert assessment['matched'] == [] and assessment['links'][-1]['compares'] == 'a'
+    assert 'negative control' not in str(contract.check_context(dict(step, candidate=dict(manifest=[]))))
+    assert policy.investigation(group, dict(again, hypothesis='B'))['compares'] == 'b'
+    blocked(policy.investigation, group, dict(again, restore='a'))
+    reopened = policy.investigation(group, dict(again, reopen='changed premise'))
+    assert reopened['compares'] == 'b'
+    group.update(uid='c', feedback=dict(investigation=reopened), history=policy.history(step))
+    assert policy.investigation(group, again)['compares'] == 'c'
+    group['history'].insert(0, dict(uid='before', summary='', observations=[
+        dict(trigger='unique-original', expected='ok', observed='failure')]))
+    group.update(requested=[], brief=dict(names=[], summary='', criteria=''))
+    step['plan'] = group['brief']
+    assert 'unique-original' in contract.assignment('build', 'goal', step)
+    assert 'unique-original' in str(contract.check_context(dict(step, candidate=dict(manifest=[]))))
+    third = dict(pair, issue_id='K-3')
+    assert policy.investigation(group, third) == third
+    assert policy.reassess(step)['same_hypothesis']
+    group.update(uid='d', feedback=dict(investigation=third), history=policy.history(step))
+    assert not policy.reassess(step)['same_hypothesis']
+
+
 def evidence():
     start = dict(uid='u', owner='lead', repair=policy.DEFAULT, history=[], fix=True,
                  contract=contract.CURRENT, run_tests=True)
@@ -450,6 +491,8 @@ def workflow(folder, work, outcome, *, turns='policy', current=False):
             assert view['can_revise'] and view['repair']['failures'] == i
             assert view['repair']['remaining'] == view['remaining'] and 'revise_files({})' in view['next']
             assert ('audit' in view) == (i == 2)
+            if i:
+                assert view['profile']['host_s']['total'] == len(roles)
             # Reattach to the same task; counters and permissions follow the ledger.
             session = dialogue.Session(str(project), task=session.task)
             session.attach(owner)
@@ -465,6 +508,11 @@ def workflow(folder, work, outcome, *, turns='policy', current=False):
                 assert 'decision_note' in view and view['reassessment']['matched'][0]['same_result']
                 assert view['reassessment']['same_hypothesis'] == (i == 2)
             args = dict(hypothesis='prior cause', probe='isolate input')
+            if outcome == 'accepted':
+                args['issue_id'] = 'K-2'
+                if i:
+                    assert len(view['reassessment']['links']) == i
+                    args.update(progress='same', finding='reproduced')
             session.call('revise_files', dict(args, restore=first) if i == 2 else args)
         assert roles == ['build','test']*3 + ['audit','build','test']
         if outcome == 'accepted':
@@ -491,6 +539,7 @@ def workflow(folder, work, outcome, *, turns='policy', current=False):
 
 if __name__ == '__main__':
     limits()
+    issues()
     evidence()
     for turns, current, outcome in ((5, False, 'fallback'), (6, True, 'fallback'),
                                     (7, False, 'fallback'), (5, True, 'both_rejected')):

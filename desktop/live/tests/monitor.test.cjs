@@ -171,6 +171,46 @@ test('Known usage is summed without turning absent receipts into zero', () => {
   assert.match(usage([{used:0,cached:null}]),/非缓存 0 · 缓存 待核对/);
 });
 
+test('Timeline labels distinguish host duration and registration age', () => {
+  const elapsed = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('const elapsed ='),js.indexOf('let offline =')) + '\nelapsed');
+  const job = {started:'2026-01-01T00:00:00Z',updated:'2026-01-01T00:00:16Z'};
+  assert.equal(elapsed(job), '登记至更新 16 秒');
+  assert.equal(elapsed({...job,duration:3000}), '宿主耗时 3 秒');
+  assert.equal(elapsed({...job,duration:3000,partial:{}}), '部分回执 3 秒');
+  assert.equal(elapsed({}), '时长未知');
+});
+
+test('Timing reports distinguish registrations, measured host seconds and waits', () => {
+  const render = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('function timingProfile('),js.indexOf('function detailMarkup(')) + '\ntimingProfile');
+  const known = {measured:2,total:3,cumulative:12,covered:8};
+  assert.match(render({registered_us:known}), /登记至回传.*2\/3[\s\S]*无法核实实际运行/);
+  const report = render({host_s:known,stages_s:{repair:7,retest:5},
+    queue:{measured:1,admitted:2,max_us:4000000,waiting:1,withdrawn:1}});
+  assert.match(report, /累计 12 秒 · 区间并集 8 秒[\s\S]*返工 7 秒 · 复测 5 秒[\s\S]*最长 4 秒/);
+  assert.match(render({host_s:{measured:0,total:1,cumulative:null,covered:null}}),/累计 未知/);
+});
+
+test('Partial host readings stay visible without entering the token total', () => {
+  const {jobUsage,jobLine} = require('node:vm').runInNewContext(
+    js.slice(js.indexOf('function jobUsage('), js.indexOf('function testReport(')) +
+    '\n({jobUsage,jobLine})', {label:String});
+  const incomplete = ['unknown','failed'].map(status =>
+    ({status, used:null, cached:null, partial:{used:20,cached:5}}));
+  const only = jobUsage(incomplete);
+  assert.match(only,/非缓存 待核对 · 缓存 待核对.*2 个回合用量未确认/);
+  assert.doesNotMatch(only,/非缓存 40|缓存 10/);
+  const mixed = jobUsage([...incomplete, {used:7,cached:0}, {}]);
+  assert.match(mixed,/非缓存 7 · 缓存 0 tokens · 1 个回合数据不全.*2 个回合用量未确认/);
+  for (const job of incomplete) {
+    assert.match(jobLine(job),/用量未确认.*部分读数.*非缓存 20 · 缓存 5 tokens/);
+  }
+  assert.match(jobLine({...incomplete[0],partial:{used:0,cached:null}}),/非缓存 0 · 缓存 待核对/);
+  assert.match(jobUsage([{status:'running',used:2,cached:1}]),/进行中/);
+  assert.doesNotMatch(jobUsage([{status:'completed',used:2,cached:1}]),/未确认|进行中/);
+});
+
 test('Version details are opt-in and distinguish missing data, untracked and partial changes', () => {
   const source = js.slice(js.indexOf('const branchArt'),js.indexOf('async function refreshGit('));
   const draw = require('node:vm').runInNewContext(source+'\ngitLine', {

@@ -67,6 +67,30 @@ class Team(unittest.TestCase):
         self.assertRaises(store.StoreError, self.close)
         self.assertEqual(self.close('v2')['status'], 'completed')
 
+    def test_no_premature_or_cancelled_advice(self):
+        receipt = self.create('research')
+        self.assertIn('回收并固定版本', receipt['next'])
+        self.tid = receipt['task']
+        early = self.finish(self.start('review'))
+        self.assertIn('缺失的上游', early['profile']['hint'])
+        stopped = self.emit('task.transition', status='cancelled', expected_version=2, evidence=self.owner)
+        self.assertEqual(stopped['team']['profile']['hint'], '')
+
+    def test_provisional_check(self):
+        self.tid = self.create('research')['task']
+        upstream = self.start('research')
+        early = self.start('review')
+        waiting = self.finish(early)
+        self.assertIn('先回收', waiting['profile']['hint'])
+        self.assertEqual(waiting['profile']['registered_us']['measured'], 1)
+        changed = self.finish(upstream)
+        self.assertEqual(changed['profile']['before_cutoff'], [early['assignment_id']])
+        self.assertIn('必要缺口', changed['profile']['hint'])
+        self.assertRaises(store.StoreError, self.close)
+        done = self.finish(self.start('review'))
+        self.assertEqual(done['profile']['hint'], '')
+        self.assertTrue(done['ready'])
+
     def test_research(self):
         self.tid = self.create('research')['task']
         early = self.start('review')

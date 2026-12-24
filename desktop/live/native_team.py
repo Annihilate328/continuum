@@ -4,6 +4,7 @@ import re
 from uuid import UUID
 
 import store
+import work_profile
 from oversight import require
 
 SOURCE = '原对话 · 原生分工'
@@ -41,7 +42,11 @@ def instruction(plan, *, resumed=None):
                 else '先回读分工与回执，核对暂停状态、现有额度和实际缺口。不得重复派发。')
         return dict(plan=plan, next=note)
     todo = plan['required']
-    return dict(plan=plan, next=('请用宿主的子 Agent 工具按依赖派发 ' + '、'.join(ROLES[k] for k in todo)
+    order = '、'.join(ROLES[k] for k in todo)
+    if set(todo) - CHECKS and set(todo) & CHECKS:
+        order = ('、'.join(ROLES[k] for k in todo if k not in CHECKS)
+                 + '，回收并固定版本后再派' + '、'.join(ROLES[k] for k in todo if k in CHECKS))
+    return dict(plan=plan, next=('请用宿主的子 Agent 工具按依赖派发 ' + order
                                  + '。按真实回执登记。受限时保留待验收状态并记录原因。'
                                  if todo else '主控直接核验。范围扩大时重新评估。'))
 
@@ -74,12 +79,15 @@ def state(history, assignments):
     plans = [native['evidence']['plan']] if 'plan' in native['evidence'] else []
     roles, starts, receipts, ended, rejected = {}, {}, {}, {}, {}
     cutoff, limit, retries = 0, '', 0
+    running = False
     for event in history:
         kind, aid, status = event['kind'], event['assignment_id'], event['status']
         note = event['evidence']
         if kind == 'dialogue.extend' and event['source'] == SOURCE:
             plans.append(note)
             cutoff = event['id']
+        if kind in ('task.transition','task.correct'):
+            running = status == 'running'
         if kind == 'task.correct':
             cutoff = event['id']
         if kind == 'task.transition':
@@ -129,7 +137,23 @@ def state(history, assignments):
     basis = max((v for k, v in valid.items() if k in CHECKS), default=(0, None))[1]
     missing = [k for k in required if k not in valid or k in CHECKS and valid[k][1] != basis]
     pending = any(a['status'] in ('issued','active','returned') for a in agents)
-    return dict(plans=plans, required=required, missing=missing, agents=agents, basis=basis,
+    extra = {}
+    if agents:
+        upstream = [a for a in agents if a['role'] not in CHECKS and a['status'] in ('issued','active','returned')]
+        stale = [a['id'] for a in agents if a['role'] in CHECKS and a['status'] in ('accepted','active','returned')
+                 and starts.get(a['id'], 0) <= cutoff]
+        hint = ''
+        if upstream and set(required) & CHECKS:
+            hint = '先回收上游并固定版本。可准备检查条件，暂缓最终验收。'
+        elif set(missing) - CHECKS:
+            hint = '先核实缺失的上游成果和退回依据，固定版本后再验收。'
+        elif stale and set(missing) & CHECKS:
+            hint = '有检查早于最近的变更或上游裁决。核实在途回执，只补当前版本的必要缺口。'
+        elif retries and missing:
+            hint = '先按原条件核实退回原因和修复证据，再补独立检查。'
+        extra['profile'] = dict(registered_us=work_profile.registrations(history, agents),
+                                before_cutoff=stale, hint=hint if running and not limit else '')
+    return dict(plans=plans, required=required, missing=missing, agents=agents, basis=basis, **extra,
                 pending=pending, restriction=limit, rejections=retries,
                 ready=not (missing or pending or limit))
 

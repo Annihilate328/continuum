@@ -1,5 +1,6 @@
 """One immutable repair budget per task. Preferences never dispatch work."""
 import json
+import re
 import time
 
 import creation_contract as contract
@@ -103,13 +104,65 @@ def repair_cost(steps):
     return 3 if steps['start'].get('run_tests') or steps.get('test', {}).get('verdict') == 'revise' else 2
 
 
+TRACKING = ('issue_id', 'progress', 'finding', 'exclusion', 'reopen')
+
+
+def attempts(group):
+    # The investigation sent with a build belongs to the resulting candidate.
+    for item in group.get('history', []):
+        check = item.get('investigation', {})
+        if check.get('issue_id'):
+            yield item['uid'], check
+    current = group.get('feedback', {}).get('investigation', {})
+    if current.get('issue_id'):
+        yield group['uid'], current
+
+
+def investigation(group, args):
+    """Require an explicit link. Never infer cause or progress from a renamed observation."""
+    check = {key: args.get(key, '').strip() for key in ('hypothesis', 'probe')}
+    require(group.get('contract') in contract.RETEST and all(0 < len(v) <= 600 for v in check.values()),
+            '请同时说明可证伪的假设与区分原因的检查，各不超过 600 字。')
+    if not any(k in args for k in TRACKING):
+        return check
+    extra = {k: args[k].strip() for k in TRACKING if k in args}
+    key = extra.get('issue_id', '')
+    require(re.fullmatch(r'[\w.-]{1,64}', key) and all(0 < len(v) <= 600 for v in extra.values()),
+            '请提供本任务内的固定问题编号，限 64 个字母、数字、点、横线或下划线。各说明最多 600 字。')
+    previous = [(uid, c) for uid, c in attempts(group) if c['issue_id'] == key]
+    if not previous:
+        require(set(extra) == {'issue_id'}, '本任务内尚无该编号的尝试，不能附加上轮判断。')
+    else:
+        uid = previous[-1][0]
+        require(extra.get('progress') in ('same', 'partial', 'regression', 'unknown') and extra.get('finding'),
+                '请用 progress 和 finding 说明上次尝试的实际变化与依据。')
+        require('exclusion' not in extra or extra['progress'] != 'unknown', '证据不足不能排除假设。')
+        extra['compares'] = uid
+        # An exclusion applies to the *previous* hypothesis, never the proposed replacement.
+        excluded = set()
+        prior = None
+        for _, item in previous:
+            if item.get('exclusion'):
+                excluded.add(prior)
+            if item.get('reopen'):
+                excluded.discard(item['hypothesis'])
+            prior = item['hypothesis']
+        if extra.get('exclusion'):
+            excluded.add(prior)
+        if check['hypothesis'] in excluded:
+            require(extra.get('reopen'), '该编号下此假设已明确排除。请换方向或用 reopen 给出新依据。')
+    return dict(check, **extra)
+
+
 def reassess(steps):
     """Compare reported facts only. Text overlap never authorizes a retry or a diagnosis."""
     group = steps['start']
     if group.get('contract') not in contract.RETEST:
         return {}
     current = contract.observations(steps)
-    if not current:
+    links = [dict(issue_id=c['issue_id'], uid=uid, **{k: c[k] for k in ('compares', 'progress') if k in c})
+             for uid, c in attempts(group)]
+    if not current and not links and not group.get('feedback', {}).get('investigation'):
         return {}
     prior = group.get('history', [])
     matches = []
@@ -118,11 +171,11 @@ def reassess(steps):
             for observation in current:
                 if all(earlier[k] == observation[k] for k in ('trigger', 'expected')):
                     matches.append(dict(uid=h['uid'], same_result=earlier['observed'] == observation['observed']))
-    hypothesis = group.get('feedback', {}).get('investigation', {}).get('hypothesis')
-    same = bool(hypothesis and any(
-        h.get('investigation', {}).get('hypothesis') == hypothesis for h in prior))
-    return dict(matched=matches, same_hypothesis=same,
-                previous_check=group.get('feedback', {}).get('investigation'))
+    last = group.get('feedback', {}).get('investigation')
+    same = bool(last and any(
+        c.get('hypothesis') == last.get('hypothesis') and c.get('issue_id') == last.get('issue_id')
+        for c in (h.get('investigation', {}) for h in prior)))
+    return dict(matched=matches, same_hypothesis=same, previous_check=last, links=links)
 
 
 def decision(steps, left):

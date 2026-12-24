@@ -34,6 +34,7 @@ import native_team
 import dispatch_queue
 from oversight import ACTIVE, global_hold, require, task_rows
 import store
+import work_profile
 import workspaces as ws
 
 DB = ws.ROOT / 'records/live/control.db'
@@ -50,13 +51,16 @@ TOOLS = {
                     'Omit focus for a documented defect unless adding priorities or constraints. '
                     'Otherwise specify the defect. Leave implementation to the maker. '
                     'For uncertain or recurring failures, pair hypothesis with a discriminating probe. '
+                    'Use issue_id to link an important recurring issue within this task. On reuse include progress '
+                    '(same, partial, regression, unknown) and finding for its previous attempt. Use exclusion only '
+                    'to explain evidence refuting that attempt’s hypothesis. Repeating it requires new evidence in reopen. '
                     'Uses one turn. Reserve required retest and fresh review.',
     'inspect_files': 'Inspect selected originals once before an edit. Other tools already return updated candidates and checks. '
                      'Costs no child turn.',
     'deliver_files': 'Choose a verified candidate by its eligible digest, including a better earlier attempt. Create new '
                      'files exclusively and read them back. Return the resulting links in the original chat.',
 }
-FIELDS = dict(make_files=('names', 'brief', 'criteria'), revise_files=('focus','restore','hypothesis','probe'), deliver_files=('digest',))
+FIELDS = dict(make_files=('names', 'brief', 'criteria'), revise_files=('focus','restore','hypothesis','probe', *retry_policy.TRACKING), deliver_files=('digest',))
 ROLES = dict(make_files='build', revise_files='build', test_files='test', review_files='review')
 
 
@@ -84,12 +88,8 @@ def revision_reason(steps, args):
     focus = args.get('focus', '').strip()
     require(focus or documented(steps), '没有明确的退回依据，请在 focus 中指出具体问题。')
     result = dict(focus=focus) if focus else {}
-    if 'hypothesis' in args or 'probe' in args:
-        investigation = {key: args.get(key, '').strip() for key in ('hypothesis', 'probe')}
-        require(steps['start'].get('contract') in contract.RETEST
-                and all(0 < len(text) <= 600 for text in investigation.values()),
-                '请同时说明可证伪的假设与区分原因的检查，各不超过 600 字。')
-        result['investigation'] = investigation
+    if any(k in args for k in ('hypothesis', 'probe', *retry_policy.TRACKING)):
+        result['investigation'] = retry_policy.investigation(steps['start'], args)
     return result
 
 
@@ -525,7 +525,7 @@ class Session:
         self.group, self.task = group, group['task_id']
         self.server.creating.add(uid)
 
-    def _state(self, db):
+    def _state(self, db, *, observed=None):
         require(self.group, '请先安排制作。')
         data, runs = dispatch_queue.data_in(db), jobs.read(db, project_id=self.pid, task_id=self.task)
         _, steps = work._live(self.server, data, self.group)
@@ -533,6 +533,8 @@ class Session:
         require(remaining >= 0 and all(j['status'] == 'completed' for j in runs),
                 '已有未确认或失败的分工，禁止重复派发。')
         rows = work._verified(data, runs, self.group)[-1] if 'candidate' in steps else None
+        if observed is not None:
+            observed.extend(runs)
         return steps, remaining, rows
 
     def usage(self):
@@ -607,16 +609,17 @@ class Session:
             self.source_seen = True
             return dict(source=parent, remaining=self.limit, can_save=False, **view)
         with jobs._transaction(DB) as db:
-            steps, left, rows = self._state(db)
+            observed = []
+            steps, left, rows = self._state(db, observed=observed)
             if checks_only:
-                return self._view(steps, left, None)
+                return self._view(steps, left, None, observed=observed)
             candidates = versions.candidates(steps)
             previous = None
             if len(candidates) > 1:
                 digest = candidates[1]['digest']
                 if not (revised and self.host and self.presented == (self.owner, self.turn, digest)):
-                    previous = work._output(work._task_jobs(db, self.group), self.group, steps, digest)
-        result = self._view(steps, left, rows, previous)
+                    previous = work._output(observed, self.group, steps, digest)
+        result = self._view(steps, left, rows, previous, observed=observed)
         feedback = self.group.get('feedback', {})
         delta = revised and self.group.get('contract') in contract.DELTA
         seen = (self.owner, self.turn, feedback.get('digest'))
@@ -709,7 +712,7 @@ class Session:
                           for v, meta in zip(rows, manifest)
                           if not self.group or not meta.get('picture') or meta.get('preview_note')])
 
-    def _view(self, steps, left, rows, previous=None):
+    def _view(self, steps, left, rows, previous=None, *, observed=()):
         candidate = steps['candidate']
         allowed = work.eligible(steps)
         decision = retry_policy.decision(steps, left)
@@ -722,6 +725,10 @@ class Session:
             result['repair'] = decision
             if result['can_revise'] and self.group['history']:
                 result['history'] = self.group['history']
+                if observed:
+                    attempts = [*self.group['history'], self.group]
+                    result['profile'] = work_profile.host(observed, attempts=(
+                        (group['uid'], index > 0) for index, group in enumerate(attempts)))
         if result['can_revise'] and not documented(steps):
             result['focus_required'] = True
         if allowed:
@@ -749,7 +756,7 @@ class Session:
             assessment = retry_policy.reassess(steps)
             if assessment:
                 result['reassessment'] = assessment
-                if assessment['matched'] or assessment['same_hypothesis'] or decision.get('audit_at_risk'):
+                if assessment['matched'] or assessment['previous_check'] or decision.get('audit_at_risk'):
                     result['decision_note'] = (
                         '对照触发条件、实际变化和已排除原因。措辞或摘要变化不能证明取得进展。'
                         '已有新证据就定向修复，前提存疑时比较恢复旧稿、换路线和停止的代价。'

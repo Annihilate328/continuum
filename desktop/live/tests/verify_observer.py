@@ -16,6 +16,22 @@ import orchestrator
 import store
 
 
+def check_usage():
+    job = dict(project_id='p', task_id='t', request_id='r', thread_id='child', turn_id='turn',
+               model='model', result=None, progress='', created_at='a', updated_at='b',
+               used=20, input_tokens=12, output_tokens=8, cached=5, receipts={})
+    for status, receipts in [('unknown', {}), ('failed', {'finished': {'reconciled': True}})]:
+        row = observer.compact(dict(job, status=status, receipts=receipts), [], 'test')
+        assert row['used'] is None and row['cached'] is None
+        assert row['partial'] == {'used': 20, 'cached': 5}
+        assert not {'result', 'receipts', 'thread_id', 'turn_id'}.intersection(row)
+    for status in ('completed', 'failed', 'running'):
+        row = observer.compact(dict(job, status=status), [], 'test')
+        assert row['used'] == 20 and row['cached'] == 5 and not row.get('partial')
+    absent = observer.compact(dict(job, status='failed', turn_id=None), [], 'test')
+    assert absent['used'] is None and absent['cached'] is None and not absent.get('partial')
+
+
 def check_activity(data, runs, pid):
     # Change only the isolated read model. Queued or uncertain jobs must never
     # contribute to the running count or label a role as working.
@@ -76,6 +92,7 @@ def check_remote(request, key, pid):
 
 
 def verify():
+    check_usage()
     with backup() as db, isolated_service(db) as port:
         assert port != LIVE_PORT
 
@@ -126,7 +143,13 @@ def verify():
                     report = nodes[name]['latest']
                     assert report['actual'] == job['receipts'].get('thread',{}).get('model')
                     assert report['requested'] == job['model']
-                    assert report['cached'] == job['cached'] and report['used'] == job['used']
+                    if job['status'] == 'unknown' or job['receipts'].get('finished', {}).get('reconciled'):
+                        assert report['used'] is None and report['cached'] is None
+                        assert report['partial'] == {k:job[k] for k in ('used','cached')}
+                    elif job['status'] == 'failed' and not job['turn_id']:
+                        assert report['used'] is None and report['cached'] is None
+                    else:
+                        assert report['cached'] == job['cached'] and report['used'] == job['used']
                     assert not {'result','receipts','thread_id','turn_id'}.intersection(report)
         assert request('observe?task=a&task=b')[0] != 200
         for path in ('run', 'command', 'creation', 'control', 'setup', 'plan', 'dispatch', 'goal', 'flow',

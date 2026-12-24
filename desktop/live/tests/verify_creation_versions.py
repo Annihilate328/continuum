@@ -197,7 +197,7 @@ def views(first, second, rows, edited):
     session.fix = session.save = True
     run = dict(digest=current['digest'], runner='unittest', passed=True, evidence=contract.encode(second))
     steps = dict(start=session.group, candidate=current, verification=run)
-    session._state = lambda db: (steps, 2, edited)
+    session._state = lambda db, *, observed=None: (steps, 2, edited)
     seen = (session.owner, session.turn, prior['digest'])
     with patch.object(dialogue.jobs, '_transaction', return_value=nullcontext()), \
             patch.object(creation, '_task_jobs', return_value=[]), patch.object(creation, '_output', return_value=rows):
@@ -229,7 +229,7 @@ def views(first, second, rows, edited):
     assert 'revise_files({})' in session._view(issue, 3, None)['next']
     session.frozen = False
     session.server = SimpleNamespace(db=None)
-    session._state = lambda db: (dict(start=session.group, candidate=current), 3, rows)
+    session._state = lambda db, *, observed=None: (dict(start=session.group, candidate=current), 3, rows)
     watch = dialogue_relay.Watch(session, {}, True, None)
     with patch.object(dialogue.jobs, '_transaction', return_value=nullcontext()), \
             patch.object(creation, '_turn') as dispatch:
