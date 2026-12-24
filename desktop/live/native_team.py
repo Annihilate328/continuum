@@ -1,0 +1,219 @@
+"""Plan native collaboration. A plan cannot launch workers or certify their output."""
+import os
+import re
+from uuid import UUID
+
+import store
+from oversight import require
+
+SOURCE = '原对话 · 原生分工'
+ROLES = dict(work='执行', research='分项研究', analysis='独立分析', test='独立测试',
+             security='安全复核', review='独立验收', diagnosis='独立诊断')
+PROFILES = {
+    'simple': ('简单', ()),
+    'research': ('多来源研究', ('research', 'review')),
+    'analysis': ('数据分析', ('analysis', 'review')),
+    'development': ('功能开发', ('test',)),
+    'sensitive': ('高风险开发', ('test', 'security')),
+    'decision': ('重大决策', ('analysis', 'review')),
+    'diagnosis': ('反复失败', ('diagnosis', 'review')),
+    'complex': ('综合任务', ('review',)),
+}
+
+
+def decide(request):
+    """The lead assesses the actual scope, not keywords in user-controlled goal text."""
+    if 'profile' in request or 'reason' in request:
+        key = store._text(request, 'profile')
+        reason = store._text(request, 'reason')
+        require(key in PROFILES and len(reason) <= 400, '请核对任务分类，并在 400 字内说明分工依据。')
+    else:
+        key, reason = 'complex', '未提供任务分类，先安排独立验收。'
+    label, required = PROFILES[key]
+    return dict(profile=key, label=label, reason=reason, required=list(required))
+
+
+def instruction(plan, *, resumed=None):
+    if not plan:
+        return {}
+    if resumed:
+        note = ('该任务已结束，不再派发。' if resumed in ('completed', 'cancelled')
+                else '先回读分工与回执，核对暂停状态、现有额度和实际缺口。不得重复派发。')
+        return dict(plan=plan, next=note)
+    todo = plan['required']
+    return dict(plan=plan, next=('请用宿主的子 Agent 工具按依赖派发 ' + '、'.join(ROLES[k] for k in todo)
+                                 + '。按真实回执登记。受限时保留待验收状态并记录原因。'
+                                 if todo else '主控直接核验。范围扩大时重新评估。'))
+
+
+CHECKS = {'review', 'security', 'test'}
+
+
+def identity(value):
+    value = value.strip().casefold()
+    try:
+        return str(UUID(value))
+    except ValueError:
+        return value
+
+
+def child_id(value, owner):
+    value = identity(value)
+    require(value not in (identity(owner), str(UUID(int=0))), '不能以主控身份登记子分工。')
+    require(re.fullmatch(r'/root(?:/[a-z0-9_]+)+|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', value),
+            '需要真实子线程 UUID 或宿主返回的子 Agent 路径。')
+    return value
+
+
+def state(history, assignments):
+    """Derive missing roles from the ledger. Old native tasks keep their original contract."""
+    native = next((e for e in history if e['kind'] == 'dialogue.native' and e['source'] == SOURCE), None)
+    if not native:
+        return None
+    owner = native['evidence']['owner']
+    plans = [native['evidence']['plan']] if 'plan' in native['evidence'] else []
+    roles, starts, receipts, ended, rejected = {}, {}, {}, {}, {}
+    cutoff, limit, retries = 0, '', 0
+    for event in history:
+        kind, aid, status = event['kind'], event['assignment_id'], event['status']
+        note = event['evidence']
+        if kind == 'dialogue.extend' and event['source'] == SOURCE:
+            plans.append(note)
+            cutoff = event['id']
+        if kind == 'task.correct':
+            cutoff = event['id']
+        if kind == 'task.transition':
+            limit = note if status == 'paused' and isinstance(note, str) else ''
+        if kind == 'assignment.create':
+            role = note.get('role') if isinstance(note, dict) and event['source'] == SOURCE else None
+            roles[aid] = role if isinstance(role, str) and role in ROLES else 'work'
+            starts[aid] = event['id']
+        if kind == 'assignment.transition':
+            if status == 'returned' and event['source'] == SOURCE and isinstance(note, dict):
+                receipts[aid] = note
+            if status == 'rejected':
+                retries += 1
+                rejected[roles.get(aid, "work")] = event["id"]
+            if status == 'accepted' and event['source'] == SOURCE and isinstance(note, str) and note.strip():
+                ended[aid] = event['id']
+            if status == 'rejected' or roles.get(aid, 'work') not in CHECKS and status in ('accepted', 'cancelled'):
+                cutoff = event['id']
+    if not plans:
+        return None
+    required = list(dict.fromkeys(k for plan in plans for k in plan['required']))
+    done, agents, identities = {}, [], {}
+    for a in assignments:
+        aid = a['id']
+        role = roles.get(aid, 'work')
+        thread = a['thread_id']
+        status = a['status']
+        receipt = receipts.get(aid, {})
+        basis = receipt.get('basis')
+        agents.append(dict(id=aid, role=role, label=ROLES[role], thread=thread, status=status,
+                           version=a['version'], basis=basis))
+        if not thread:
+            continue
+        key = identity(thread)
+        identities.setdefault(key, set()).add(role)
+        if ended.get(aid, 0) <= rejected.get(role, 0):
+            continue
+        if (status != 'accepted' or not ended.get(aid) or not isinstance(basis, str) or not basis.strip()
+                or not isinstance(receipt.get('report'), str) or not receipt['report'].strip()):
+            continue
+        if role in CHECKS and (a['write_paths'] or starts.get(aid, 0) <= cutoff):
+            continue
+        if key != identity(owner) and ended[aid] > done.get(role, (0,))[0]:
+            done[role] = (ended[aid], basis, key)
+    # A worker may retest the same role, but cannot sign for multiple roles.
+    valid = {k: v for k, v in done.items() if len(identities[v[2]]) == 1}
+    basis = max((v for k, v in valid.items() if k in CHECKS), default=(0, None))[1]
+    missing = [k for k in required if k not in valid or k in CHECKS and valid[k][1] != basis]
+    pending = any(a['status'] in ('issued','active','returned') for a in agents)
+    return dict(plans=plans, required=required, missing=missing, agents=agents, basis=basis,
+                pending=pending, restriction=limit, rejections=retries,
+                ready=not (missing or pending or limit))
+
+
+def read(db, pid, tid, events=None):
+    args = (pid, tid)
+    if events is None:
+        events = [store._event(r) for r in db.execute(
+            'SELECT * FROM events WHERE project_id=? AND task_id=? ORDER BY id', args)]
+    rows = [store._assignment(r) for r in db.execute(
+        'SELECT * FROM assignments WHERE project_id=? AND task_id=? ORDER BY rowid', args)]
+    return state(events, rows)
+
+
+def closure(db, command, events):
+    if not any(e['kind']=='dialogue.native' for e in events):
+        return
+    team = read(db, command['project_id'], command['task_id'], events)
+    if team is None:
+        return
+    owner = next(e['evidence']['owner'] for e in events
+                 if e['kind'] == 'dialogue.native' and e['source'] == SOURCE)
+    require(os.environ.get('CODEX_THREAD_ID') == owner, '计划内原生任务需由登记的原对话结案。')
+    require(team['ready'], '尚未完成独立验收，请核对分工、版本、退回和暂停原因。'
+            + '、'.join(ROLES[k] for k in team['missing']))
+    if team['required']:
+        evidence = command.get('evidence')
+        require(command['source'] == SOURCE and type(evidence) is dict and team['basis']
+                and evidence.get('basis') == team['basis'] and store._text(evidence, 'report'),
+                '请由原对话按独立检查通过的版本结案。')
+
+
+def change(db, scope, owner, request, paused):
+    """Two atomic receipts wrap the existing assignment lifecycle. No synthetic host usage."""
+    pid, tid = scope['project_id'], scope['task_id']
+    task = store._require(db, 'tasks', project_id=pid, id=tid)
+    team = read(db, pid, tid)
+    action = request['action']
+    if 'status' in request:
+        request = dict(request, status=store._text(request, 'status'))
+    if action == 'task.extend':
+        require(task['status'] == 'running' and type(request['expected_version']) is int and
+                task['version'] == request['expected_version'], '仅可为当前运行中的任务补充分工。')
+        plan = decide(request)
+        require(plan['required'] and (not team or set(plan['required']) - set(team['required'])),
+                '仅能增加尚未要求的角色。')
+        store.apply_in(db, dict(scope, action='event.record', kind='dialogue.extend', evidence=plan))
+        return task
+    if action == 'task.transition':
+        if request['status'] == 'paused' and team:
+            store._text(request, 'evidence')
+        if request['status'] == 'completed' and team and team['required']:
+            request = dict(request, evidence=dict(report=store._text(request, 'evidence'),
+                                                  basis=store._text(request, 'basis')))
+        request.pop('basis', None)
+        return store.apply_in(db, dict(scope, **request))['entity']
+    thread = store._text(request, 'thread_id')
+    require(identity(thread) != identity(owner), '请使用真实子分工的标识。')
+    if action in ('assignment.create','agent.start') or request.get('status') == 'active':
+        require(not paused, '已全局暂停，不开始新分工。')
+    if action in ('assignment.create','assignment.transition'):
+        # Older clients can report work but untyped entries cannot certify independent checks.
+        return store.apply_in(db, dict(scope, **request))['entity']
+    require(team, '旧任务请先按当前范围补充分工计划。')
+    thread = child_id(thread, owner)
+    common = dict(scope, assignment_id=store._text(request, 'assignment_id'), thread_id=thread)
+    if action == 'agent.start':
+        role = store._text(request, 'role')
+        require(role in ROLES and (role == 'work' or not request.get('write_paths')),
+                '仅执行角色可申请写入范围。')
+        require(not any(a['thread'] and identity(a['thread']) == thread and a['role'] != role
+                        for a in team['agents']), '同一执行者不能兼任不同角色。')
+        require(not any(a['id'] == common['assignment_id'] for a in team['agents']),
+                '分工编号已使用，请回读原分工。')
+        store.apply_in(db, dict(common, action='assignment.create', title=store._text(request, 'title'),
+                                model=request.get('model'), reasoning=request.get('reasoning'),
+                                write_paths=request.get('write_paths', []), evidence=dict(role=role)))
+        return store.apply_in(db, dict(common, action='assignment.transition', status='active',
+                                      expected_version=1, evidence='已核对原生分工标识。'))['entity']
+    require(request['status'] in ('accepted','rejected'), '请按主控裁决验收或退回。')
+    basis = store._text(request, 'basis')
+    require(len(basis) <= 200, '检查版本标识过长。')
+    returned = store.apply_in(db, dict(common, action='assignment.transition', status='returned',
+        expected_version=request['expected_version'], evidence=dict(
+            basis=basis, report=store._text(request, 'report'))))['entity']
+    return store.apply_in(db, dict(common, action='assignment.transition', status=request['status'],
+        expected_version=returned['version'], evidence=store._text(request, 'evidence')))['entity']

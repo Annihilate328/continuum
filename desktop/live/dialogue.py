@@ -14,6 +14,10 @@ from types import SimpleNamespace
 from urllib.parse import quote
 from uuid import UUID
 
+# In isolated CLI mode import only from this trusted application, never the target project.
+if __name__ == '__main__' and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import agent_models
 import bridge
 import creation as work
@@ -26,6 +30,7 @@ import project_links
 import retry_policy
 import jobs
 import local_folder
+import native_team
 import dispatch_queue
 from oversight import ACTIVE, global_hold, require, task_rows
 import store
@@ -240,6 +245,8 @@ def connection(path):
                                 item['task'] == row['id'] for item in tasks):
                             tasks.append(dict(task=row['id'], status=row['status'], version=row['version'],
                                               mode='native' if row['kind'] == 'dialogue.native' else 'current'))
+                            if tasks[-1]['mode'] == 'native':
+                                tasks[-1]['team'] = native_team.read(db, pid, row['id'])
                             if len(tasks) == 10:
                                 break
     pid = project['id'] if project else None
@@ -250,22 +257,40 @@ def connection(path):
                 context=agent_models.selection(events, pid, agent_models.CONTEXT)['context'])
 
 
+def native_record(db, pid, tid, owner):
+    ref = db.execute("SELECT evidence FROM events WHERE project_id=? AND task_id=? AND source=? "
+                     "AND kind='dialogue.native' ORDER BY id LIMIT 1", (pid, tid, native_team.SOURCE)).fetchone()
+    body = json.loads(ref[0]) if ref else {}
+    require(body.get('owner') == owner, '仅能更新本对话登记的工作。')
+    return body
+
+
 def record_native(root, tid, request, *, request_id=None):
     """Log an existing conversation's work, never launch, impersonate host proof or adopt old tasks."""
     owner = os.environ.get('CODEX_THREAD_ID')
     require(owner and str(UUID(owner)) == owner, '缺少原对话标识。')
     root = Path(local_folder.folder(root))
-    source = '原对话 · 原生分工'
+    source = native_team.SOURCE
     fields = {'task.create': {'goal'}, 'task.transition': {'status', 'expected_version', 'evidence'},
               'assignment.create': {'assignment_id', 'title', 'thread_id', 'model', 'reasoning', 'write_paths'},
               'assignment.transition': {'assignment_id', 'thread_id', 'status', 'expected_version', 'evidence'}}
+    fields.update({'agent.start': {'assignment_id','thread_id','role','title'},
+                   'agent.finish': {'assignment_id','thread_id','status','expected_version','basis','report','evidence'},
+                   'task.extend': {'profile','reason','expected_version'}})
     action = request.get('action')
-    require(action in fields and set(request) == fields[action] | {'action'}
+    if action == 'agent.start':
+        fields[action].update({'model','reasoning','write_paths'}.intersection(request))
+    if action == 'task.transition' and 'basis' in request:
+        fields[action].add('basis')
+    if action == 'task.create' and ('profile' in request or 'reason' in request):
+        fields[action].update(('profile', 'reason'))
+    require(isinstance(action, str) and action in fields and set(request) == fields[action] | {'action'}
             and (action == 'task.create') == (not tid), '请按原对话实际状态登记。')
     if not tid:
         goal = store._text(request, 'goal')
         require(len(goal) <= 1200, '请简明登记目标。')
         goal.encode('utf8')
+        plan = native_team.decide(request)
     else:
         require(ledger_exists(), '任务不存在。')
     ws.directory(DB.parent, create=True)
@@ -293,20 +318,24 @@ def record_native(root, tid, request, *, request_id=None):
                 store.apply_in(db, dict(create, request_id=key))
                 if prior:
                     row = store._require(db, 'tasks', project_id=pid, id=prior['task_id'])
+                    saved = native_record(db, pid, row['id'], owner).get('plan')
+                    require(saved == plan or saved is None and 'profile' not in request,
+                            '原登记的分工判断不同，请核对原任务。')
                     return dict(project=pid, task=row['id'], id=row['id'], version=row['version'],
-                                status=row['status'], reused=True)
+                                status=row['status'], reused=True, **native_team.instruction(saved, resumed=row['status']))
             else:
+                require(not global_hold(connection_events(db))['paused'], '全局已暂停，未登记新任务。')
                 store.apply_in(db, create)
-            store.apply_in(db, dict(scope, action='event.record', kind='dialogue.native', evidence=dict(owner=owner)))
+            store.apply_in(db, dict(scope, action='event.record', kind='dialogue.native', evidence=dict(owner=owner, plan=plan)))
             request = dict(action='task.transition', status='running', expected_version=1, evidence='原对话接手。')
+            result = store.apply_in(db, dict(scope, **request))['entity']
+            extra = native_team.instruction(plan)
         else:
-            ref = db.execute('SELECT evidence FROM events WHERE project_id=? AND task_id=? AND source=? '
-                             "AND kind='dialogue.native'", (pid, tid, source)).fetchone()
-            require(ref and json.loads(ref[0]) == dict(owner=owner), '仅能更新本对话登记的工作。')
-        if action.startswith('assignment.'):
-            require(store._text(request, 'thread_id') != owner, '请使用真实子分工的标识。')
-        result = store.apply_in(db, dict(scope, **request))['entity']
-        extra = dict(project=pid, reused=False) if request_id is not None else {}
+            native_record(db, pid, tid, owner)
+            result = native_team.change(db, scope, owner, request, global_hold(connection_events(db))['paused'])
+            extra = dict(team=native_team.read(db, pid, tid))
+        if request_id is not None:
+            extra.update(project=pid, reused=False)
         return dict(task=scope['task_id'], id=result['id'], version=result['version'], status=result['status'], **extra)
 
 
@@ -1045,7 +1074,8 @@ def main():
         raw = sys.stdin.buffer.read(65537)
         require(len(raw) <= 65536, '登记内容过长。')
         request = files.parse(raw.decode('utf-8-sig'))
-        require(type(request) is dict and set(request) == {'goal'}, '原生登记仅接受目标。')
+        require(type(request) is dict and set(request) in ({'goal'}, {'goal','profile','reason'}),
+                '请提供目标，分工分类和依据须同时提供。')
         return record_native(opt.project, None, dict(action='task.create', **request), request_id=opt.request_id)
     require(opt.repair is None or (opt.current or opt.new or opt.follow_up) and not opt.task,
             '只能在开始新任务时指定单次策略。')

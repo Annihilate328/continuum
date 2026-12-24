@@ -34,8 +34,7 @@ def verify(tmp):
     payload = dict(goal=goal)
 
     def call(args, data=None, *, who=owner, fail=False):
-        flags = ['-I'] if args[0] == tool else ['-E', '-S']
-        run = subprocess.run([sys.executable, *flags, '-B', '-X', 'utf8', *args], cwd=project,
+        run = subprocess.run([sys.executable, '-I', '-B', '-X', 'utf8', *args], cwd=project,
                              env=dict(os.environ, CODEX_THREAD_ID=who, PYTHONPATH=str(project)),
                              input=json.dumps(data, ensure_ascii=False).encode() if data else b'',
                              capture_output=True, timeout=25)
@@ -67,27 +66,30 @@ def verify(tmp):
     with ThreadPoolExecutor(2) as pool:
         responses = list(pool.map(lambda _: call(start, payload), range(2)))
     row, replay = sorted(responses, key=lambda r:r['reused'])
-    assert not row['reused'] and replay == dict(row, reused=True)
+    assert not row['reused'] and replay['next'] != row['next']
+    assert replay == dict(row, reused=True, next=replay['next'])
     assert row['status'] == 'running' and row['version'] == 2
     call(start, dict(goal=goal+'?'), fail=True)
     assert len(store.snapshot(db)['tasks']) == 1
     assert call(lookup)['tasks'][0]['task'] == row['task'] and not call(lookup, who=str(uuid4()))['tasks']
     record = [program, '--record', '--project', project, '--task', row['task']]
     part = dict(assignment_id=str(uuid4()), thread_id=str(uuid4()))
-    create = dict(part, action='assignment.create', title=goal, model=None, reasoning=None, write_paths=[])
+    create = dict(part, action='agent.start', role='review', title=goal)
     call(record, create, who=str(uuid4()), fail=True)
     assigned = call(record, create)
-    assert assigned['status'] == 'issued'
+    assert assigned['status'] == 'active'
     close = dict(action='task.transition', status='completed', expected_version=2, evidence=goal)
     call(record, close, fail=True)
-    for status in ('active', 'returned', 'accepted'):
-        assigned = call(record, dict(part, action='assignment.transition', status=status,
-                                      expected_version=assigned['version'], evidence=goal))
-    result = call(record, close)
+    assigned = call(record, dict(part, action='agent.finish', status='accepted', basis=rid,
+                                 expected_version=assigned['version'], report=goal, evidence=goal))
+    call(record, close, fail=True)
+    result = call(record, dict(close, basis=rid))
     assert result['version'] == 3 and result['status'] == 'completed'
-    assert call(start, payload) == dict(replay, version=3, status='completed')
+    final = call(start, payload)
+    assert final['next'] != replay['next'] and final == dict(replay, version=3, status='completed', next=final['next'])
     after = db.read_bytes()
-    assert call(lookup)['tasks'] == [dict(task=row['task'], mode='native', version=3, status='completed')]
+    assert result['team']['ready'] and result['team']['basis'] == rid
+    assert call(lookup)['tasks'] == [dict(task=row['task'], mode='native', version=3, status='completed', team=result['team'])]
     detail = observer.read(db, row['project'], row['task'])['detail']
     assert detail['native'] == owner and not detail['jobs'] and detail['assignments'][0]['status'] == 'accepted'
     assert db.read_bytes() == after

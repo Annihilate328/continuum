@@ -122,6 +122,8 @@ def validate_closure(db, command):
             'SELECT * FROM jobs WHERE project_id=? AND task_id=? ORDER BY rowid',(pid,tid))]
     require(not any(j['status'] in ACTIVE for j in runs),'仍有在途执行或未确认的宿主回执')
     if command['status']=='completed':
+        import native_team
+        native_team.closure(db,command,events)
         require(not any(not r['reply'] for r in requests(events)),'有尚未核对的审批记录')
         if runs:
             require(outcome(runs[-1],events)['stage']=='accepted',

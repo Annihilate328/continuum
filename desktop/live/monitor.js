@@ -267,6 +267,31 @@ function testReport(check, prefix='') {
     ${check.scope ? `<p>${esc(check.scope)}</p>` : ''}<pre>${esc(check.evidence)}</pre></details>`;
 }
 
+function nativeTeam(team, status) {
+  const gaps = team.gaps.join('、');
+  const stage = status === 'cancelled' ? '已取消' : team.restriction ? '验收受限' :
+    team.pending ? '待回收' : gaps ? '待独立验收' : !team.planned.length ? '主控核验' :
+    status === 'completed' ? '独立检查已登记' : '待主控结案';
+  const agents = team.agents.map(a =>
+    `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>${pill(a.status)}</div>
+      <p>${threadLink(a.thread,'子对话') || esc(a.thread)} · 登记模型 ${modelReport(a.model,a.reasoning)}</p>
+      ${a.basis ? `<p>检查版本 <code>${esc(a.basis)}</code></p>` : ''}
+      ${a.report || a.decision ? `<details><summary>查看依据与裁决</summary>
+        <p>子 Agent 回报　${esc(a.report || '未提供')}</p><p>主控裁决　${esc(a.decision || '待核对')}</p></details>` : ''}
+    </li>`).join('');
+  return `<section class="note nativeTeam"><div class="bar"><strong>原生分工 · 主控登记</strong>
+    <span>${stage}</span></div>
+    ${team.plans.map(p=>`<p><b>${esc(p.label)}</b>　${esc(p.reason)}</p>`).join('')}
+    <p>计划职责　${esc(team.planned.join('、') || '主控直接核验')}</p>
+    ${team.restriction ? `<p class="gap">受限原因　${esc(team.restriction)}</p>` : ''}
+    ${gaps && status !== 'cancelled' ? `<p class="gap">尚缺有效回执　${esc(gaps)}</p>` : ''}
+    ${team.rejections ? `<p>已退回 ${team.rejections} 次，按最新版本核对复验结果。</p>` : ''}
+    ${team.basis ? `<p>最近检查版本　<code>${esc(team.basis)}</code></p>` : ''}
+    ${agents ? `<h3>主控 · 已登记 ${team.agents.length} 项分工</h3><ul>${agents}</ul>` :
+      team.planned.length ? '<p>尚无子 Agent 登记。计划不代表已派发。</p>' : ''}
+  </section>`;
+}
+
 function detailMarkup(view) {
   const d = view.detail, folders = view.ledger && !view.readonly;
   if (!d) return empty('从原对话开始协作，进度和检查结果会回到这里。');
@@ -300,6 +325,8 @@ function detailMarkup(view) {
     body.push(`<details class="fold"><summary>版本变化 · ${changes.length} 项</summary>
       ${changes.map(item => `<p>${labels[item.change]} · ${esc(item.name)}</p>`).join('')}</details>`);
   }
+  if (d.team) body.push(nativeTeam(d.team, row.status));
+  else if (d.native) body.push('<p class="line">旧版原生任务未记录分工计划，独立验收状态未知。</p>');
   if (d.verification) body.push(testReport(d.verification));
   if (d.graph || d.owner && d.jobs.length) body.push(MonitorGraph.markup());
   if (d.owner) body.push(`<div class="line">${d.lead.model ? '主控 ' + modelReport(d.lead.model, d.lead.effort) : '当前对话主持'}
@@ -327,14 +354,14 @@ function detailMarkup(view) {
   if (d.attempts?.length) body.push(`<details class="fold"><summary>历史尝试 · ${d.attempts.length}</summary>${d.attempts.map(a =>
     `<p>${date(a.updated)} · ${a.jobs} 个回合 · 未交付</p><p>${esc(a.reason)}</p>
     <button data-task="${esc(a.id)}">查看检查记录</button>`).join('')}</details>`);
-  if (d.assignments.length) body.push('<h3>对话分工</h3>' + d.assignments.map(a =>
+  if (d.assignments.length && !d.team) body.push('<h3>对话分工</h3>' + d.assignments.map(a =>
     `<div class="note"><div class="bar"><strong>${esc(a.title)}</strong>${pill(a.status)}</div>
       <p>登记模型 ${label(a.model)} ${esc(a.reasoning)}</p></div>`).join(''));
   if (d.jobs.length) body.push(`<details class="fold" ${row.active && !d.graph ? 'open' : ''}><summary>全部执行记录 · ${d.jobs.length} 个回合</summary><ol class="timeline">` +
     d.jobs.map(j => `<li><div class="row"><strong>${esc(j.title)}</strong>
       ${pill(j.verdict || j.status)}<time>${date(j.updated)} · ${elapsed(j)}</time></div>${jobLine(j)}
       <p>${esc(j.summary || j.progress)}</p></li>`).join('') + '</ol></details>');
-  if (!d.jobs.length && !d.assignments.length && !d.graph) body.push(empty('这条任务尚无 Agent 执行记录。'));
+  if (!d.jobs.length && !d.assignments.length && !d.graph && !d.team) body.push(empty('这条任务尚无 Agent 执行记录。'));
   const goal = d.goal || row.title;
   if (goal !== (row.headline || row.title)) body.push(`<details class="fold"><summary>${d.goal ? '原始要求' : '完整任务名'}</summary>
     <p class="copy">${esc(goal)}</p></details>`);

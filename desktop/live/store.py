@@ -375,7 +375,7 @@ def _task_change(db, command, action, project_id, task_id, at):
         if status in {"completed", "cancelled"}:
             _evidence(command, required=True)
             from oversight import validate_closure
-            validate_closure(db,command)
+            validate_closure(db, dict(command, project_id=project_id, task_id=task_id, status=status))
             if db.execute(
                 """SELECT 1 FROM assignments WHERE project_id = ? AND task_id = ?
                 AND status IN ('issued', 'active', 'returned') LIMIT 1""",

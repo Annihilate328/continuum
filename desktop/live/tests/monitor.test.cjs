@@ -147,6 +147,22 @@ test('Overview scopes counts to primary tasks and separates actual running turns
   assert.deepEqual(rows.map(r=>r.id),['t0','t1','t2','t3','old']);
 });
 
+test('Native plans, receipts and blocked work stay distinct and escaped', () => {
+  const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
+  const render = require('node:vm').runInNewContext(
+    clip('const esc =','const date =') + clip('const threadLink =','const elapsed =') +
+    clip('function nativeTeam(', 'function detailMarkup(') + '\n' + 'nativeTeam', {Visual:{}});
+  const plan = {plans:[{label:'综合任务',reason:'<script>'}],planned:['独立验收'],gaps:['独立验收'],agents:[]};
+  assert.match(render(plan,'running'),/待独立验收[\s\S]*尚无子 Agent 登记/);
+  assert.match(render({...plan,restriction:'no budget'},'paused'),/验收受限[\s\S]*no budget/);
+  const agent = {label:'独立验收',status:'accepted',title:'<unsafe>',report:'<img>',thread:'/root/check',
+    decision:'ok',basis:'<v1>'};
+  const done = render({...plan,agents:[agent],gaps:[],basis:'<v1>',rejections:1},'completed');
+  assert.match(done,/已退回 1 次[\s\S]*已登记 1 项分工[\s\S]*主控裁决/);
+  assert.doesNotMatch(done,/<(script|unsafe|img|v1)>|尚缺|尚无子/);
+  assert.match(render({...plan,planned:[],gaps:[]},'running'),/主控直接核验/);
+});
+
 test('Known usage is summed without turning absent receipts into zero', () => {
   const usage = require('node:vm').runInNewContext(
     js.slice(js.indexOf('function jobUsage('),js.indexOf('function jobLine(')) + '\njobUsage');

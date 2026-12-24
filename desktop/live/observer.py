@@ -8,6 +8,7 @@ import agent_models
 import creation_contract as contract
 import creation_versions as versions
 import jobs
+import native_team
 import dispatch_queue
 import oversight
 import project_links
@@ -31,7 +32,7 @@ def headline(title, goal=None):
     """Display only. Keep original text, hashes and previously assigned IDs intact."""
     original = ' '.join(goal.split()) if isinstance(goal, str) else ''
     subject = original if original.startswith(title) else title
-    text = re.split(r'[。！？\n]|(?<=[.!?])\s+', subject.strip(), 1)[0]
+    text = re.split(r'[。！？\n]|(?<=[.!?])\s+', subject.strip(), maxsplit=1)[0]
     text = re.sub(r'^(?:保留|保持|沿用)[^，,]{2,30}[，,]\s*再?(?=增加|新增|添加|支持|允许|修改|修复|完善|实现|优化|改为)', '', text)
     # A conditional preamble alone rarely says what the task is about.
     issue = re.fullmatch(r'(修复|排查|修正|解决|避免|处理)\s*[^，,]{3,40}(?:时|下|后)[，,]\s*(.+)', text)
@@ -281,6 +282,11 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
         active = [j for j in rows if j['status'] in oversight.ACTIVE]
         running = [j for j in active if j['status']=='running']
         progress, details[key] = file_work(history)
+        team = native_team.state(history, t['assignments'])
+        if team:
+            team['planned'] = [native_team.ROLES[k] for k in team['required']]
+            team['gaps'] = [native_team.ROLES[k] for k in team['missing']]
+            details[key]['team'] = team
         status = t['status']
         if any(j['status'] == 'unknown' for j in active):
             status = 'unknown'
@@ -301,6 +307,12 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
         updated = max([t['updated_at']] + [j['updated_at'] for j in rows]
                       + [e['recorded_at'] for e in history])
         working = '、'.join(labels[j['request_id']].split(' ')[0] for j in running if j['request_id'] in labels)
+        if team and not working:
+            count = sum(a['status']=='active' for a in team['agents'])
+            working = (f'登记执行中 {count} 项' if count else '已取消' if status == 'cancelled' else
+                       '验收受限' if team['restriction'] else '待回收' if team['pending'] else
+                       '主控核验' if not team['required'] else '待独立验收' if team['missing'] else
+                       '独立检查已登记')
         response['tasks'].append(dict(id=key, title=t['title'], headline=headline(t['title'], goals.get(key)),
             status=status, updated=updated, working=working,
             edition=details[key].get('edition'), returned=details[key].get('returned'),
@@ -333,6 +345,22 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
     if 'dialogue.native' in last:
         detail['native'] = last['dialogue.native']['evidence']['owner']
     detail.update(details[key])
+    if detail.get('team'):
+        team = detail['team']
+        reports = {e['assignment_id']: e['evidence'] for e in evidence[key]
+                   if e['kind'] == 'assignment.transition' and e['status'] == 'returned'}
+        decisions = {e['assignment_id']: e['evidence'] for e in evidence[key]
+                     if e['kind'] == 'assignment.transition' and e['status'] in ('accepted','rejected')
+                     and isinstance(e['evidence'], str)}
+        by_id = {a['id']:a for a in assigned[key] if a['task_id'] == key}
+        for item in team['agents']:
+            aid = item['id']
+            item.update({k: by_id[aid][k] for k in ('title','model','reasoning')})
+            report = reports.get(aid)
+            if isinstance(report, dict):
+                report = report.get('report')
+            item.update(report=str(report or ''),
+                        decision=decisions.get(aid, ''))
     detail['history_of'] = selected.get('history_of')
     if detail.get('owner'):
         detail['roles'] = [dict(title=j['title'].split(' ')[0], status=j['verdict'] or j['status'])

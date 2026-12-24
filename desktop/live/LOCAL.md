@@ -6,7 +6,7 @@
 
 全局入口指向可信仓库的 `skills/continuum` 时，项目请求先由 Skill 运行 `workflow.py connect`，只读返回配套程序位置、项目状态、偏好、暂停标记和本对话的任务编号。单独安装 Skill 时可继续原生工作。分开安装的 Windows 包可以用其 `dialogue.py --connect --project` 加绝对路径查询。此入口不打开控制台、不监听对话。
 
-已约定跟踪原生工作时，加 `--request-id` 和本轮固定 UUID，标准输入只传 `goal` 字段。仅首次登记创建项目或任务。同项目同对话按原编号重试会回读当前版本，换目标会拒绝。暂停或只读关联不自动另开任务。后续按下文 `--record` 登记。原生分工依赖明确登记，用量缺少宿主回执时显示不可用。受控协作用 `--current` 已经登记，控制台按回执汇总子回合，不含原生主对话。
+明确调用预览版推进复杂项目且允许本机登记时，主控加 `--request-id` 和本轮固定 UUID。标准输入提供 `goal`、`profile` 与 `reason`。依据实际复杂度选择 simple、research、analysis、development、sensitive、decision、diagnosis 或 complex，说明理由，限 400 字。仅传目标的新任务默认要求独立验收。返回的 `plan.required` 是主控应通过宿主实际安排的角色，程序不后台派发。仅首次登记创建项目或任务。同项目同对话按原编号重试会回读当前版本，换目标会拒绝。暂停或只读关联不自动另开任务。后续按下文 `--record` 登记。原生分工依赖明确登记，用量缺少宿主回执时显示不可用。受控协作用 `--current` 已经登记，控制台按回执汇总子回合，不含原生主对话。
 
 ## 用户操作
 
@@ -22,6 +22,8 @@
 点项目卡片或左侧项目名，进入 **项目总览**。点击任务状态或最近任务，或从该项目下打开 **任务列表**。点左上角标志或 **首页** 返回所有项目。
 
 先选状态或搜索任务名、编号。数量随搜索更新。切换状态时优先保留仍匹配的任务，否则打开首条结果。在搜索框按 Enter 可打开第一条。点 **全部** 保留搜索词，点 **清除筛选** 恢复完整列表。窄屏点 **返回列表** 可定位到当前任务。**复制任务链接** 便于在同一台电脑上重新定位记录，使用时需运行对应的查看服务。
+
+原生任务详情分别列出分工理由、计划职责、已登记子 Agent、验收缺口、退回次数和检查版本。展开子 Agent 可查看登记的报告与裁决全文。计划不计入执行量。暂停时保留受限原因。旧版未登记计划的任务显示验收状态未知。程序更新后，已运行的查看服务需在空闲时停止并重新启动，刷新页面后再看新增字段。
 
 点击任务查看协作关系。并行分工按依赖画箭头，对话协作按实际回合显示顺序。没有分工记录时不会猜测。点击节点核对实际模型、用量、耗时和上下游。图内滚轮缩放，放大后可拖动。**适应** 恢复全图，右侧按钮可全屏查看。聚焦图后可按加减键缩放、方向键移动，按 `0` 复位。可拖动分隔线调宽，双击复位。
 
@@ -46,13 +48,16 @@
 
 ## 主控如何调用
 
-以下操作由主控在用户授权范围内执行。使用本机 Python 3.11+，在程序根目录运行 `python -B -X utf8 desktop/live/dialogue.py`，所有模式均需 `--project` 加目标目录的本机绝对路径。工具从标准输入接收一个 UTF-8 JSON 对象，标准输出给出结果，错误退出时核实原状态，避免重发。
+以下操作由主控在用户授权范围内执行。使用本机 Python 3.11+，在程序根目录运行 `python -I -B -X utf8 desktop/live/dialogue.py`，所有模式均需 `--project` 加目标目录的本机绝对路径。工具从标准输入接收一个 UTF-8 JSON 对象，标准输出给出结果，错误退出时核实原状态，避免重发。
 
 ### 优先使用已有对话
 
 - `--preferences` 只读返回项目偏好，无需标准输入。可选角色为 `plan` 主控、`build` 制作、`test` 测试、`review` 独立验收。默认主控和验收用 GPT-6.3 Astra High，制作和测试用 GPT-6.2 Sol High。已存在的对话不换模型。不能按授权调用时先报告。
 - 需要在管理库显示原生协作时，使用 `--record`。它只记录事实，不启动 Agent 或更改宿主权限。已有其他权威任务记录时不重复建单。首次输入 `action=task.create` 和 `goal`，保存返回的任务编号与版本。后续传 `--task` 加同一编号。只允许发起对话更新。
-- 原生分工登记使用 `assignment.create` 与实际的 `assignment_id, title, thread_id, model, reasoning, write_paths`。只读分工的路径列表为 `[]`。随后用 `assignment.transition` 传 `assignment_id, thread_id, status, expected_version, evidence`。核对真实状态后从 issued 进入 active、returned，再登记 accepted 或 rejected。任务本身用 `task.transition` 传 `status, expected_version, evidence`。登记值与宿主自动回执分开显示。
+- 新计划的登记使用 `agent.start` 和 `agent.finish`。按宿主真实返回的标识和证据登记，不能把计划当成已执行。开始时传 `assignment_id, thread_id, role, title`，可附 `model, reasoning, write_paths`。结束时传 `assignment_id, thread_id, expected_version, status, basis, report, evidence`。版本取开始回执，裁决为 accepted 或 rejected，分别写清材料版本、独立依据与主控裁决。这两步分别原子登记发出与开始、收件与验收。
+- 独立检查角色 test、review、security 只读，且不能由主控或同任务其他角色兼任。先收回 work、research、analysis 或 diagnosis，再开始独立检查。完成复杂任务时 `task.transition` 加 `basis` 对应独立检查通过的同一版本。退回、再次制作或增加职责后需重新检查。分工详情由主控据实登记，程序能检查标识、角色、顺序和版本，无法独自鉴别报告内容或检测未登记的文件变动。
+- `connect` 返回本对话最近十项任务的分工状态，`team.missing` 列出缺口。改动扩大时用 `task.extend` 传 `expected_version, profile, reason` 追加要求。资源或权限受限时将任务暂停并写明原因，恢复后回读原分工。旧任务未补计划前保留原规则。
+- 原有分步登记仍可用于记录执行过程，不单独计作新计划的独立检查。原生分工登记使用 `assignment.create` 与实际的 `assignment_id, title, thread_id, model, reasoning, write_paths`。只读分工的路径列表为 `[]`。随后用 `assignment.transition` 传 `assignment_id, thread_id, status, expected_version, evidence`。核对真实状态后从 issued 进入 active、returned，再登记 accepted 或 rejected。任务本身用 `task.transition` 传 `status, expected_version, evidence`。登记值与宿主自动回执分开显示。
 
 ### 使用本机文件协作
 
