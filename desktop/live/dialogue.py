@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
+import stat
 import sys
 import time
 import threading
@@ -20,6 +22,7 @@ import creation_files as files
 import creation_render as render
 import creation_versions as versions
 import project_tests
+import project_links
 import retry_policy
 import jobs
 import local_folder
@@ -41,13 +44,14 @@ TOOLS = {
                     'Optional restore selects a historical digest as the edit base, never as an accepted delivery. '
                     'Omit focus for a documented defect unless adding priorities or constraints. '
                     'Otherwise specify the defect. Leave implementation to the maker. '
+                    'For uncertain or recurring failures, pair hypothesis with a discriminating probe. '
                     'Uses one turn. Reserve required retest and fresh review.',
     'inspect_files': 'Inspect selected originals once before an edit. Other tools already return updated candidates and checks. '
                      'Costs no child turn.',
     'deliver_files': 'Choose a verified candidate by its eligible digest, including a better earlier attempt. Create new '
                      'files exclusively and read them back. Return the resulting links in the original chat.',
 }
-FIELDS = dict(make_files=('names', 'brief', 'criteria'), revise_files=('focus','restore'), deliver_files=('digest',))
+FIELDS = dict(make_files=('names', 'brief', 'criteria'), revise_files=('focus','restore','hypothesis','probe'), deliver_files=('digest',))
 ROLES = dict(make_files='build', revise_files='build', test_files='test', review_files='review')
 
 
@@ -74,7 +78,14 @@ def documented(steps):
 def revision_reason(steps, args):
     focus = args.get('focus', '').strip()
     require(focus or documented(steps), '没有明确的退回依据，请在 focus 中指出具体问题。')
-    return dict(focus=focus) if focus else {}
+    result = dict(focus=focus) if focus else {}
+    if 'hypothesis' in args or 'probe' in args:
+        investigation = {key: args.get(key, '').strip() for key in ('hypothesis', 'probe')}
+        require(steps['start'].get('contract') in contract.RETEST
+                and all(0 < len(text) <= 600 for text in investigation.values()),
+                '请同时说明可证伪的假设与区分原因的检查，各不超过 600 字。')
+        result['investigation'] = investigation
+    return result
 
 
 def next_checks(steps, left, fix, *, decision=None):
@@ -179,7 +190,67 @@ def continuation(root, *, draft=False):
     return last
 
 
-def record_native(root, tid, request):
+def local_project(db, root):
+    row = db.execute('SELECT id,status FROM projects WHERE root_key=?', (store._path_key(root),)).fetchone()
+    if not row:
+        require(not any(Path(p['root']) == root for p in project_links.entries(db)),
+                '该项目只有只读关联，请在原配套程序核对。')
+    return row
+
+
+def ledger_exists():
+    # A concurrent first registration can leave an empty SQLite file until COMMIT.
+    if not os.path.lexists(DB):
+        return False
+    ws.directory(DB.parent)
+    info = DB.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+            not getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT,
+            '登记库必须是独立的普通文件。')
+    return True
+
+
+def connection_events(db, pid=None):
+    events = store.Events(store._event(row) for row in db.execute(
+        "SELECT * FROM events WHERE kind='control.global' OR (project_id=? AND kind IN (?,?,?)) ORDER BY id",
+        (pid, agent_models.KIND, agent_models.CONTEXT, retry_policy.KIND)))
+    events.settings = store.console_settings(db)
+    return events
+
+
+def connection(path):
+    """One local snapshot. No host connection or enumeration of the target directory."""
+    root = Path(local_folder.folder(path))
+    project, tasks, events = None, [], store.Events()
+    if ledger_exists():
+        with closing(store._connect(DB, readonly=True)) as db:
+            db.execute('BEGIN')
+            if store._schema(db):
+                project = local_project(db, root)
+                require(not project or project['status'] != 'trashed', '项目在回收站，请先恢复。')
+                pid = project['id'] if project else None
+                events = connection_events(db, pid)
+                owner = os.environ.get('CODEX_THREAD_ID')
+                if pid and owner:
+                    for row in db.execute(
+                            "SELECT t.id,t.status,t.version,e.kind,e.evidence FROM tasks t JOIN events e "
+                            "ON t.id=e.task_id AND t.project_id=e.project_id WHERE t.project_id=? "
+                            "AND e.kind IN ('dialogue.native','creation.start') ORDER BY e.id DESC", (pid,)):
+                        if json.loads(row['evidence']).get('owner') == owner and not any(
+                                item['task'] == row['id'] for item in tasks):
+                            tasks.append(dict(task=row['id'], status=row['status'], version=row['version'],
+                                              mode='native' if row['kind'] == 'dialogue.native' else 'current'))
+                            if len(tasks) == 10:
+                                break
+    pid = project['id'] if project else None
+    return dict(project=pid, status=project['status'] if project else 'unregistered', tasks=tasks,
+                paused=global_hold(events)['paused'] or bool(project and project['status'] != 'active'),
+                models=agent_models.selection(events, pid)['models'],
+                repair=retry_policy.preferences(events, pid)['repair'],
+                context=agent_models.selection(events, pid, agent_models.CONTEXT)['context'])
+
+
+def record_native(root, tid, request, *, request_id=None):
     """Log an existing conversation's work, never launch, impersonate host proof or adopt old tasks."""
     owner = os.environ.get('CODEX_THREAD_ID')
     require(owner and str(UUID(owner)) == owner, '缺少原对话标识。')
@@ -191,11 +262,18 @@ def record_native(root, tid, request):
     action = request.get('action')
     require(action in fields and set(request) == fields[action] | {'action'}
             and (action == 'task.create') == (not tid), '请按原对话实际状态登记。')
+    if not tid:
+        goal = store._text(request, 'goal')
+        require(len(goal) <= 1200, '请简明登记目标。')
+        goal.encode('utf8')
+    else:
+        require(ledger_exists(), '任务不存在。')
     ws.directory(DB.parent, create=True)
+    ledger_exists()
     with closing(store._connect(DB)) as db, db:
         db.execute('BEGIN IMMEDIATE')
         store._schema(db, initialize=True)
-        p = db.execute('SELECT id FROM projects WHERE root_key=?', (store._path_key(root),)).fetchone()
+        p = local_project(db, root)
         if not p:
             require(not tid, '项目不存在。')
             p = store.apply_in(db, dict(action='project.create', project_id='P-' + secrets.token_hex(6),
@@ -203,9 +281,22 @@ def record_native(root, tid, request):
         pid = p['id']
         scope = dict(source=source, project_id=pid, task_id=tid or 'TASK-' + secrets.token_hex(5))
         if not tid:
-            goal = store._text(request, 'goal')
-            require(len(goal) <= 1200, '请简明登记目标。')
-            store.apply_in(db, dict(scope, action='task.create', title=' '.join(goal.split())[:54], evidence=goal))
+            create = dict(scope, action='task.create', title=' '.join(goal.split())[:54], evidence=goal)
+            if request_id is not None:
+                key = 'native-' + ws.digest(contract.encode([pid, owner, request_id]).encode())
+                prior = store._find(db, 'events', request_id=key)
+                if prior:
+                    create['task_id'] = prior['task_id']
+                else:
+                    require(not global_hold(connection_events(db))['paused'], '全局已暂停，未登记新任务。')
+                # The store compares the entire original command before accepting a replay.
+                store.apply_in(db, dict(create, request_id=key))
+                if prior:
+                    row = store._require(db, 'tasks', project_id=pid, id=prior['task_id'])
+                    return dict(project=pid, task=row['id'], id=row['id'], version=row['version'],
+                                status=row['status'], reused=True)
+            else:
+                store.apply_in(db, create)
             store.apply_in(db, dict(scope, action='event.record', kind='dialogue.native', evidence=dict(owner=owner)))
             request = dict(action='task.transition', status='running', expected_version=1, evidence='原对话接手。')
         else:
@@ -215,7 +306,8 @@ def record_native(root, tid, request):
         if action.startswith('assignment.'):
             require(store._text(request, 'thread_id') != owner, '请使用真实子分工的标识。')
         result = store.apply_in(db, dict(scope, **request))['entity']
-        return dict(task=scope['task_id'], id=result['id'], version=result['version'], status=result['status'])
+        extra = dict(project=pid, reused=False) if request_id is not None else {}
+        return dict(task=scope['task_id'], id=result['id'], version=result['version'], status=result['status'], **extra)
 
 
 class Session:
@@ -440,6 +532,8 @@ class Session:
             feedback = dict(reports, uid=group['uid'], digest=steps['candidate']['digest'],
                             **revision_reason(steps, args))
             base = steps['candidate']
+            if group.get('contract') in contract.RETEST:
+                feedback['rejected_files'] = versions.source_files(base['manifest'])
             if args.get('restore'):
                 require(group.get('repair'), '旧任务不支持指定历史底稿。')
                 base = work.restore_point(dispatch_queue.data_in(db), group, args['restore'])['candidate']
@@ -622,6 +716,15 @@ class Session:
             result['next'] = '可独立验收，需 1 个子回合。'
         elif result['can_test']:
             result['next'] = '退回后须独立复测，连同验收至少需 2 个子回合。'
+        if result['can_revise']:
+            assessment = retry_policy.reassess(steps)
+            if assessment:
+                result['reassessment'] = assessment
+                if assessment['matched'] or assessment['same_hypothesis'] or decision.get('audit_at_risk'):
+                    result['decision_note'] = (
+                        '对照触发条件、实际变化和已排除原因。措辞或摘要变化不能证明取得进展。'
+                        '已有新证据就定向修复，前提存疑时比较恢复旧稿、换路线和停止的代价。'
+                        '说明 hypothesis 和 probe。仅在原授权、余额和可用动作内选择。')
         # Checks consume the same immutable bytes. Only a new lead, explicit
         # inspection or changed candidate needs the text and rendered files.
         if rows is None:
@@ -912,6 +1015,8 @@ def main():
     mode.add_argument('--preferences', action='store_true', help='只读查询本项目的模型偏好')
     mode.add_argument('--archive-completed', action='append', type=int, metavar='RECEIPT',
                       help='仅在授权后可恢复归档指定交付的独立子回合，可重复指定交付编号')
+    mode.add_argument('--connect', action='store_true', help='只读核对项目与偏好，带请求编号时登记原生工作')
+    parser.add_argument('--request-id', help='原生任务的固定 UUID，仅与 --connect 同用')
     mode.add_argument('--record', action='store_true', help='只登记当前对话的原生任务和分工进度，不派发')
     mode.add_argument('--stop', action='store_true', help='由原对话停止未交付的后续分工，不取消已发出的回合')
     parser.add_argument('--task', help='原对话接续的任务编号')
@@ -930,6 +1035,18 @@ def main():
     parser.add_argument('--pin-defaults', action='store_true', help='按明确指定的默认分工锁定本轮模型')
     parser.add_argument('--model', action='append', default=[], help='按明确指定的角色=模型锁定本轮，例如 build=gpt-6.2-sol')
     opt = parser.parse_args()
+    require(opt.request_id is None or opt.connect, '原生任务请求标识仅用于接入。')
+    if opt.connect:
+        require(all(value == parser.get_default(name) for name, value in vars(opt).items()
+                    if name not in ('project', 'connect', 'request_id')), '接入不接受执行选项。')
+        if opt.request_id is None:
+            return connection(opt.project)
+        require(str(UUID(opt.request_id)) == opt.request_id, '请复用原生任务 UUID。')
+        raw = sys.stdin.buffer.read(65537)
+        require(len(raw) <= 65536, '登记内容过长。')
+        request = files.parse(raw.decode('utf-8-sig'))
+        require(type(request) is dict and set(request) == {'goal'}, '原生登记仅接受目标。')
+        return record_native(opt.project, None, dict(action='task.create', **request), request_id=opt.request_id)
     require(opt.repair is None or (opt.current or opt.new or opt.follow_up) and not opt.task,
             '只能在开始新任务时指定单次策略。')
     require(not opt.input or (opt.current or opt.new) and not opt.source and not opt.task,
@@ -1041,6 +1158,8 @@ if __name__ == '__main__':
         print(json.dumps(dict(status='occupied', thread=error.owner, sent=False, children=0,
                               link='codex://threads/' + error.owner, reason=str(error)), ensure_ascii=False))
         sys.exit(3)
+    except sqlite3.Error:
+        sys.exit('管理库不可用，请核对原请求回执后再决定是否重试。')
     except (OSError, ValueError, bridge.Blocked) as error:
         sys.exit(str(error) if isinstance(error, (store.StoreError, bridge.Blocked)) else '参数或路径有误，请核对。')
     print(json.dumps(value, ensure_ascii=False))

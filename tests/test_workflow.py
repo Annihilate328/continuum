@@ -60,6 +60,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(title, text)
         self.assertFalse((self.project / "PROJECT.md").exists())
 
+    def test_identity_history(self):
+        def record(key, *rows):
+            self.cli("task", self.project, key, key)
+            path = self.project / "records" / (key + ".md")
+            data = path.read_text("utf-8")
+            path.write_text(data.replace("## 实验比较", "\n".join(rows) + "\n## 实验比较"), "utf-8")
+            return path
+        a = record("a", "| 甲 | a | 新 | 早；旧 | v1 | b | 已替换 |")
+        b = record("b", "| 甲 | b | 后 | | v2 | | |", "| 乙 | a | 旧 | | v3 | | |")
+        for k, row in enumerate(("#注：历史修订", "| 甲 | b | 甲；乙 | | v | | |")):
+            self.cli("resolve", record("bad"+str(k), row), code=2)
+        before = a.read_bytes()
+        self.cli("resolve", a, code=2)
+        self.cli("resolve", a, b, "--name", "旧", code=2)
+        self.cli("resolve", a, b, "--name", "无", code=2)
+        for alias in ("新", "早", "旧", "A"):
+            found = json.loads(self.cli("resolve", b, a, "--scope", "甲", "--name", alias))
+            self.assertEqual([x["固定编号"] for x in found["records"]], ["a", "b"])
+            self.assertEqual(found["sources"][str(a)], hashlib.sha256(before).hexdigest())
+        self.assertEqual(a.read_bytes(), before)
+        for index, row in enumerate(("| 甲 | b | 旧 | | v2 | | |", "| 甲 | b | 后 | | v2 | a | |",
+                                     "| 甲 | A | 后 | | v2 | | |", "| 甲 | b | 后 | | | | |")):
+            self.cli("resolve", a, record(str(index), row), code=2)
+
     def test_delivery(self):
         self.cli("delivery", self.project, "v1.2_rc")
         self.assertIn("v1.2_rc", (self.project / "delivery/v1.2_rc.md").read_text("utf-8"))

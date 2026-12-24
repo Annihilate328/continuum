@@ -70,7 +70,9 @@ class Check:
                          description='Check assembled files and run the authorized isolated suite on changes.',
                          inputSchema=contract.obj(files=schema['properties']['files']))
         self.draft = {}
-        self.failed_files = {}
+        self.comparison_files = {}
+        self.first_failure = {}  # First fully assembled unsuccessful submission.
+        self.changed_tests = set()
         self.proof = dict(attempts=[])
         self.copies = {}
 
@@ -118,6 +120,7 @@ class Check:
         entry = dict(call=call)
         attempts.append(entry)
         stage = 'assembly'
+        rows = None
         try:
             require(type(args) is dict and set(args) == {'files'} and type(args['files']) is list
                     and all(type(r) is dict and 'name' in r for r in args['files']), '请提供文件清单。')
@@ -146,6 +149,13 @@ class Check:
             entry.update(stage='environment', error=str(exc))
             return dict(passed=False, stage='environment', error=str(exc), remaining=0)
         except (ValueError, RecursionError, OverflowError, subprocess.TimeoutExpired) as exc:
+            if (self.group['contract'] in contract.RETEST and rows and
+                    all(isinstance(r.get('text'), str) for r in rows)):
+                # A complete assembly can fail format or syntax before a suite exists.
+                py, js = project_tests.entries(planned)
+                snapshot = [dict(name=r['name'], sha256=ws.digest(r['text'].encode('utf8', 'surrogatepass')))
+                            for r in rows]
+                self.track_tests(snapshot, dict(files=py + js, passed=False))
             entry['stage'] = stage
             entry['error'] = str(exc)[:400]
             return dict(passed=False, stage=stage, error=entry['error'], remaining=self.limit-len(attempts))
@@ -157,12 +167,32 @@ class Check:
     def track_tests(self, manifest, run):
         """Flag test edits for independent review without rejecting legitimate corrections."""
         hashes = {f['name']: f['sha256'] for f in manifest}
-        edited = [n for n in hashes if self.failed_files.get(n, hashes[n]) != hashes[n]]
+        edited = [n for n in hashes if self.comparison_files.get(n, hashes[n]) != hashes[n]]
         tests = [n for n in edited if n in run.get('files', ())]
-        if tests:
+        if self.group.get('contract') in contract.RETEST:
+            self.changed_tests.update(tests)
+            previous = self.group.get('feedback', {}).get('rejected_files', [])
+            prior = {item['name']: item['sha256'] for item in previous}
+
+            def difference(base):
+                changes = [n for n in hashes if base.get(n, hashes[n]) != hashes[n]]
+                names = [n for n in changes if n in run.get('files', ())]
+                return dict(files=names, tests_only=bool(names) and names == changes)
+
+            final = difference(self.first_failure)
+            revision = difference(prior)
+            self.changed_tests.update(revision['files'])
+            if self.changed_tests:
+                self.proof['test_changes'] = dict(ever=sorted(self.changed_tests),
+                                                  since_failure=final, since_rejection=revision)
+            else:
+                self.proof.pop('test_changes', None)
+            if not run['passed'] and not self.first_failure:
+                self.first_failure = hashes
+        elif tests:
             self.proof['test_changes'] = dict(files=tests, tests_only=tests == edited)
-        if not run['passed']:
-            self.failed_files = hashes
+        if not run['passed'] or self.group.get('contract') in contract.RETEST:
+            self.comparison_files = hashes
 
     def result(self, answer):
         rows = [self.draft[n] for n in self.group['requested']] if 'sha256' in self.proof else []

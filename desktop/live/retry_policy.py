@@ -69,7 +69,12 @@ def history(steps):
     if group.get('contract') not in contract.EVIDENCE:
         # Earlier ledgers hashed every unsuccessful run/checkpoint as a failure.
         rejected = rejected or bool(point) or run.get('passed') is False
-    return group.get('history', []) + [dict(uid=group['uid'], digest=steps['candidate']['digest'],
+    extra = {}
+    if group.get('contract') in contract.RETEST:
+        extra['observations'] = contract.observations(steps)
+        if group.get('feedback', {}).get('investigation'):
+            extra['investigation'] = group['feedback']['investigation']
+    return group.get('history', []) + [dict(uid=group['uid'], digest=steps['candidate']['digest'], **extra,
         summary=steps['candidate'].get('summary', '')[:180], issue=check.get('summary', point.get('evidence', ''))[:240],
         failed=rejected, passed=run.get('passed'), audit=audit and audit['summary'][:180])]
 
@@ -96,6 +101,28 @@ def failed(steps):
 
 def repair_cost(steps):
     return 3 if steps['start'].get('run_tests') or steps.get('test', {}).get('verdict') == 'revise' else 2
+
+
+def reassess(steps):
+    """Compare reported facts only. Text overlap never authorizes a retry or a diagnosis."""
+    group = steps['start']
+    if group.get('contract') not in contract.RETEST:
+        return {}
+    current = contract.observations(steps)
+    if not current:
+        return {}
+    prior = group.get('history', [])
+    matches = []
+    for h in prior:
+        for earlier in h.get('observations', []):
+            for observation in current:
+                if all(earlier[k] == observation[k] for k in ('trigger', 'expected')):
+                    matches.append(dict(uid=h['uid'], same_result=earlier['observed'] == observation['observed']))
+    hypothesis = group.get('feedback', {}).get('investigation', {}).get('hypothesis')
+    same = bool(hypothesis and any(
+        h.get('investigation', {}).get('hypothesis') == hypothesis for h in prior))
+    return dict(matched=matches, same_hypothesis=same,
+                previous_check=group.get('feedback', {}).get('investigation'))
 
 
 def decision(steps, left):

@@ -150,6 +150,7 @@ test('Overview scopes counts to primary tasks and separates actual running turns
 test('Known usage is summed without turning absent receipts into zero', () => {
   const usage = require('node:vm').runInNewContext(
     js.slice(js.indexOf('function jobUsage('),js.indexOf('function jobLine(')) + '\njobUsage');
+  assert.match(usage([],true),/原生协作.*Token 用量不可用/);
   assert.match(usage([{used:5,cached:7},{used:4,cached:1},{}]),/非缓存 9 · 缓存 8 tokens · 1 个回合数据不全/);
   assert.match(usage([{used:0,cached:null}]),/非缓存 0 · 缓存 待核对/);
 });

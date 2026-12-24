@@ -240,7 +240,8 @@ function update(id, html) {
   if (task || filter) [...box.children].find(el => task ? el.dataset.task === task : el.dataset.filter === filter)?.focus({preventScroll:true});
 }
 
-function jobUsage(jobs) {
+function jobUsage(jobs, native) {
+  if (!jobs.length && native) return '<p class="line usage">原生协作 · 分工按登记显示，缺少宿主回执，Token 用量不可用</p>';
   const sum = key => {
     const values = jobs.map(j => j[key]).filter(Number.isFinite);
     return values.length ? values.reduce((n,v) => n+v,0).toLocaleString('zh-CN') : '待核对';
@@ -303,7 +304,7 @@ function detailMarkup(view) {
   if (d.graph || d.owner && d.jobs.length) body.push(MonitorGraph.markup());
   if (d.owner) body.push(`<div class="line">${d.lead.model ? '主控 ' + modelReport(d.lead.model, d.lead.effort) : '当前对话主持'}
     ${d.pinned ? ' · 已指定模型' : ''} · 已用 ${d.jobs.length} / ${d.limit} 个子回合</div>`);
-  if (d.jobs.length) body.push(jobUsage(d.jobs));
+  if (d.jobs.length || d.native) body.push(jobUsage(d.jobs, d.native));
   if (d.repair?.pause) {
     const r = d.repair;
     const passLabel = v => v == null ? '待核对' : v ? '通过' : '未通过';

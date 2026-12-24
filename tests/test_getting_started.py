@@ -51,9 +51,9 @@ class GettingStartedTests(unittest.TestCase):
                     if line.strip().startswith("default_prompt:")]
         # UI strings in this descriptor are double-quoted scalar values.
         installed = json.loads(default)
-        self.assertEqual(installed.count("$continuum"), 1)
+        self.assertEqual(installed.count("$continuum-next"), 1)
         text = self.invoke()
-        self.assertEqual(text, installed.replace("$continuum", f"`{folder.as_posix()}/SKILL.md`"))
+        self.assertEqual(text, installed.replace("$continuum-next", f"`{folder.as_posix()}/SKILL.md`"))
         self.assertEqual(len(text.splitlines()), 1)
         self.assertNotIn(self.project.as_posix(), text)
         for grant in ("我授权", "我允许", "PostToolUse", "PermissionRequest", "--review-create"):
@@ -92,9 +92,9 @@ class GettingStartedTests(unittest.TestCase):
         folder, = entries
         self.assertFalse(folder.is_symlink())
         entry = (folder / "SKILL.md").read_text("utf-8")
-        self.assertIn("\nname: continuum\n", entry)
+        self.assertIn("\nname: continuum-next\n", entry)
         descriptor = (folder / "agents/openai.yaml").read_text("utf-8")
-        self.assertEqual(re.findall(r"\$([a-z-]+)", descriptor), ["continuum"])
+        self.assertEqual(re.findall(r"\$([a-z-]+)", descriptor), ["continuum-next"])
         links = set(re.findall(r"\]\(([^)]+)\)", entry))
         self.assertTrue({"references/experiments.md", "references/handoff.md",
                          "references/codex.md", "assets/TASK.md"} <= links)

@@ -154,7 +154,7 @@ def repair(first, second):
     name = first[0]['name']
     changed.track_tests([dict(first[0], sha256='changed'), *first[1:]], dict(passed=True, files=[name]))
     alert = changed.proof['test_changes']
-    assert alert == dict(files=[name], tests_only=True)
+    assert alert['since_failure'] == dict(files=[name], tests_only=True) and alert['ever'] == [name]
     check = dict(steps, candidate=dict(current, test_changes=alert))
     assert contract.encode(alert) in contract.assignment('test', goal, check)
     previous = dict(report, evidence='older detail')
@@ -395,7 +395,55 @@ def compare(first, second):
     assert versions.checks(steps)[new] == 'checking'
 
 
+def revision_evidence():
+    # Use the suite's own source paths and fresh hashes, with no file writes.
+    names = ['creation.py', 'test_creation.py', 'test_versions.py']
+    def manifest(values):
+        return [dict(name=name, sha256=contract.stamp(v)) for name, v in zip(names, values)]
+    start = dict(contract=contract.CURRENT, run_tests=True, requested=names)
+    run = dict(files=names[1:], passed=False)
+    def track(values, previous=None):
+        group = dict(start, feedback=dict(rejected_files=manifest(previous)) if previous else {})
+        checker = creation_check.Check(group, contract.EDIT, None)
+        for i, value in enumerate(values):
+            checker.track_tests(manifest(value), dict(run, passed=i == len(values)-1))
+        return checker.proof.get('test_changes')
+    alert = track(['000', '010', '111'])
+    assert alert['ever'] == names[1:] and alert['since_failure'] == dict(files=names[1:], tests_only=False)
+    assert not track(['000', '010', '110'])['since_failure']['tests_only']
+    restored = track(['000', '010', '100'])
+    assert restored['ever'] == names[1:2] and not restored['since_failure']['files']
+    assert track(['010'], '000')['since_rejection'] == dict(files=names[1:2], tests_only=True)
+    assert track(['010','000'], '000')['ever'] == names[1:2]
+    assert track(['000','100']) is None
+    checker = creation_check.Check(start, contract.SCHEMAS['build'], None)
+    with patch.object(checker, 'test', return_value=dict(run, passed=True, tests=1, duration_ms=1)):
+        rows = [dict(name=n, text='pass') for n in names]
+        rows[1]['text'] = 'def'
+        assert checker.check('a', dict(files=rows))['stage'] == 'syntax'
+        assert checker.check('b', dict(files=[dict(name=names[1], text='pass')]))['passed']
+        assert checker.proof['test_changes']['since_failure']['files'] == names[1:2]
+        assert checker.check('c', dict(files=[dict(name=names[2], text='pass\n')]))['passed']
+        assert checker.proof['test_changes']['ever'] == names[1:]
+    obs = dict(trigger='first', expected='second', observed='third')
+    contract.validate_observation(obs)
+    for invalid in ({}, dict(obs, trigger=' '), dict(obs, expected='x'*601), dict(obs, fix='x')):
+        blocked(contract.validate_observation, invalid)
+    report = dict(verdict='revise', observation=obs, evidence='do-not-forward', summary='discard')
+    feedback = dict(test=report, verification=dict(passed=False))
+    group = dict(start, feedback=feedback, history=[dict(observations=[obs])])
+    stages = dict(start=group, candidate=dict(manifest=manifest('000')))
+    for role in ('test', 'review'):
+        prompt = contract.assignment(role, names[0], stages)
+        assert prompt.count(contract.encode(obs)) == 1 and 'do-not-forward' not in prompt
+        assert contract.schema_for(role, 12) is contract.CHECK
+        assert contract.schema_for(role, 12, compare=True) is contract.COMPARE
+        assert contract.encode(obs) not in contract.assignment(role, names[0], dict(stages, start=dict(group, contract=12)))
+    assert contract.regression(dict(start, feedback=dict(review=report))) == [obs]
+
+
 def check():
+    revision_evidence()
     materials()
     repeat_checks()
     inputs = [ROOT / 'README.md', LIVE / 'monitor.html', LIVE / 'monitor.js',

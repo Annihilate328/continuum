@@ -256,6 +256,11 @@ def _draft(data, runs, project, ref, identity, *, event=None):
     draft = dict(event=end['id'], task_id=task['id'], uid=group['uid'], digest=candidate['digest'],
                  files=versions.source_files(candidate['manifest']), goal=goal, role=role,
                  issue=report['summary'], evidence=report['evidence'], run_tests=group.get('run_tests', False))
+    if group.get('contract') in contract.RETEST:
+        draft['observations'] = contract.regression(group)
+        for item in contract.observations(steps):
+            if item not in draft['observations']:
+                draft['observations'].append(item)
     if 'verdict' not in report:
         draft['unreviewed'] = True
     versions.materials(dict(draft=draft))
@@ -574,6 +579,9 @@ def _previous(data, runs, group, *, task=None, runtime=None, building=False):
             '返工前后的任务、原件或授权不一致。')
     _, _, _, before, rows = _verified(data, runs, cmd, history=True, runtime=runtime)
     source = restore_point(data, old, ref['restore']) if ref.get('restore') else before
+    if group.get('contract') in contract.RETEST:
+        require(ref.get('rejected_files') == versions.source_files(before['candidate']['manifest']),
+                '退回文件的版本依据已变化。')
     if 'base' in ref:
         require(ref['base'] == versions.source_files(source['candidate']['manifest']),
                 '返工来源与上一份候选不一致。')
@@ -658,7 +666,7 @@ def _turn(server, group, role):
     schema = (contract.EDIT if role == 'build' and versions.editing(group)
               else contract.schema_for(role, group.get('contract')))
     if compare and role in ('test', 'review'):
-        schema = contract.COMPARE
+        schema = contract.schema_for(role, group.get('contract'), compare=True)
     testing = role == 'test' and group.get('run_tests')
     checker = None
     if contract.self_check(group, role):

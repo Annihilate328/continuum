@@ -7,8 +7,9 @@ from oversight import require
 from workspaces import digest
 
 DEFAULTS = dict(plan=PLANNER, build=WORKER, test=WORKER, review=PLANNER)
-CURRENT = 12
-DELTA = (CURRENT,)
+CURRENT = 13
+RETEST = (CURRENT,)
+DELTA = (12, *RETEST)
 EVIDENCE = (11, *DELTA)
 JOINED = (10, *EVIDENCE)
 GUARDED = (9, *JOINED)
@@ -25,6 +26,9 @@ NOTES = dict(summary=('摘要', 8192), criteria=('验收标准', 32768), evidenc
 READY = enum('ready', 'blocked')
 CHECK = obj(verdict=enum('pass', 'revise', 'blocked'), summary=TEXT, evidence=TEXT)
 COMPARE = obj(**CHECK['properties'], previous=CHECK)
+OBSERVATION = obj(trigger=TEXT, expected=TEXT, observed=TEXT)
+RETEST_CHECK = obj(**CHECK['properties'], observation=OBSERVATION)
+RETEST_COMPARE = obj(**RETEST_CHECK['properties'], previous=CHECK)
 AUDIT = obj(**CHECK['properties'], recheck=TEXT)
 PART = obj(source=TEXT, first=dict(type='integer'), last=dict(type='integer'), text=TEXT)
 EDIT = obj(status=READY, summary=TEXT, files=dict(type='array', items=obj(
@@ -87,6 +91,8 @@ def correction(role, feedback, version=None):
         issues = findings(feedback, compact=version in GUARDED and not feedback.get('restore'))
         if feedback.get('focus'):
             issues['focus'] = feedback['focus']
+        if version in RETEST and feedback.get('investigation'):
+            issues['investigation'] = feedback['investigation']
         base = ('本次 previous/ 已回退到指定历史稿，报告行号指向退回前的版本，核对内容后再定位。'
                 if feedback.get('restore') else '下列报告中的 candidate/ 对应本次 previous/，行号以该版为准。')
         if version in DELTA:
@@ -155,6 +161,18 @@ def assignment(role, goal, stages):
         evidence = {'candidate/': stages['candidate']['manifest']}
         if draft:
             evidence['原始目标'] = draft['goal']
+        if group['contract'] in RETEST:
+            facts = regression(group) + observations(stages)
+            if facts:
+                evidence['observations'] = [v for i, v in enumerate(facts) if v not in facts[:i]]
+            scope += ('先质疑原方案、基线及测试方法。用能排除替代解释的对照区分实现、前提和环境，'
+                      '写明什么结果会推翻你的推断。')
+            if rule['mode'] == 'auto':
+                informed = False
+                if 'verification' in stages:
+                    evidence.update(findings(dict(verification=stages['verification'])))
+                if stages['candidate'].get('checkpoint'):
+                    evidence['自检受阻，仅用于修复'] = stages['candidate']['checkpoint']
         if informed:
             evidence.update(findings(stages, compact=concise))
             if stages['candidate'].get('checkpoint'):
@@ -169,7 +187,11 @@ def assignment(role, goal, stages):
                 '区分实现缺陷、测试偏差、证据不足和需求冲突。列出验证依据，给出与既有做法不同的可行方向。'
                 '有明确可修复问题填 revise，需人裁决填 blocked，未发现阻断问题填 pass。'
                 + encode(evidence) + '\n用户原文如下，原样保留。\n' + goal)
-    if draft:
+    if draft and group['contract'] in RETEST and role in ('test', 'review'):
+        scope += 'original/ 是未交付的草稿。独立核对原目标，以新需求为准。' + encode(dict(goal=draft['goal']))
+        if draft.get('unreviewed'):
+            scope += '上次测试回合失败，无独立结论。本版从头检查。'
+    elif draft:
         scope += 'original/ 是未交付的草稿。新需求优先，保留原目标，解决仍存在的实际问题。'
         if draft.get('unreviewed'):
             scope += '上次测试回合失败，无独立结论。旧实跑仅供参考，本版从头检查。'
@@ -194,6 +216,9 @@ def assignment(role, goal, stages):
             job += ('每个文件的 parts 数组按序拼接，不补换行。同名原件完全不变时用空数组。'
                     '复用原件片段时 source 填其相对路径，first 和 last 为从 1 起的首尾行号，含换行，text 为空。'
                     '新增或替换用空 source、first 和 last 均为 0、text 填完整内容，可以整份替换。')
+        if group['contract'] in RETEST and feedback:
+            job += ('investigation 是待证假设与区分性检查，不能当作结论。'
+                    '摘要优先写本次改变的变量、证据、已排除原因及原问题是否仍在。')
         if group['contract'] in DELTA and feedback:
             job += '核对残留及退化，反复失败先检验关键前提，按证据取舍诊断建议。'
         elif group['contract'] in EVIDENCE and feedback:
@@ -240,6 +265,12 @@ def assignment(role, goal, stages):
             job += ('另按相同标准独立核对 previous/ 和后附预览，填入 previous，不混用结论。'
                     + encode(previous['manifest']))
         checks = check_context(stages)
+        if group['contract'] in RETEST:
+            job += ('当前稿退回时在 observation 中填写实际触发条件 trigger、预期 expected、'
+                    '观察到的异常 observed，各不超过 600 字。多项按对应顺序列出。'
+                    '只写可复核事实，根因猜测与修法留在报告中。通过或受阻时三个字段留空。'
+                    '先按用户原话独立判断，再逐项核对 regression 中历次触发条件和保留行为，'
+                    '在 evidence 区分实跑、静态判断及未验证项。缺必要依据则 blocked。')
         if 'recheck' in checks:
             job += '先独立判断，再核对 recheck 的触发条件、实际行为和回归。可用反证驳回假设。'
         job += encode(checks)
@@ -253,7 +284,12 @@ def assignment(role, goal, stages):
             job += ('区分宿主实跑、模拟、推断与未验证风险。核对改动前后断言是否等效、是否绕过原失败。'
                     '有评审建议时复核其预期效果和新增回归。')
             if stages['candidate'].get('test_changes'):
-                job += '自检失败后改过测试，独立复核对应行为和修改理由。' + encode(stages['candidate']['test_changes'])
+                if group['contract'] in RETEST:
+                    job += ('测试改动分别列出曾改文件、相对首次自检失败稿的最终变化和相对退回稿的变化。'
+                            '核对保留的断言、原触发条件和改动理由。')
+                else:
+                    job += '自检失败后改过测试，独立复核对应行为和修改理由。'
+                job += encode(stages['candidate']['test_changes'])
         else:
             job += '自检失败后若改动测试，说明原断言为何有误、替代断言如何覆盖原风险。'
     if 'repair' in group:
@@ -263,8 +299,11 @@ def assignment(role, goal, stages):
             if group.get('history'):
                 history = group['history']
                 if concise:
-                    history = [{k: h[k] for k in ('summary','issue','audit') if h.get(k)}
+                    fields = ('summary','issue','audit','investigation') if group['contract'] in RETEST else ('summary','issue','audit')
+                    history = [{k: h[k] for k in fields if h.get(k)}
                                for h in history[:-1]] + [dict(summary=history[-1]['summary'])]
+                    if group['contract'] in RETEST and group['history'][-1].get('investigation'):
+                        history[-1]['investigation'] = group['history'][-1]['investigation']
                 job += '已尝试的修改和结果，避免重复无效方案。' + encode(history)
         else:
             job += ('按数据损失等严重风险、明确需求缺陷、待证风险、可选优化分级。'
@@ -349,6 +388,28 @@ def instruction(role, goal, asked, stages):
     return notes + common + '\n' + job + '\n用户原文如下，原样保留。\n' + goal
 
 
+def observations(steps):
+    # Carry reproducible conditions separately from a prior reviewer's interpretation.
+    result = []
+    for role in ('test', 'review'):
+        report = steps.get(role, {})
+        if report.get('verdict') == 'revise' and report.get('observation'):
+            result.append(report['observation'])
+    return result
+
+
+def regression(group):
+    result = list(group.get('draft', {}).get('observations', []))
+    for entry in group.get('history', []):
+        for probe in entry.get('observations', []):
+            if probe not in result:
+                result.append(probe)
+    for probe in observations(group.get('feedback', {})):
+        if probe not in result:
+            result.append(probe)
+    return result
+
+
 def check_context(stages):
     # A lead's solution is not the acceptance specification.
     group = stages.get('start', {})
@@ -362,6 +423,12 @@ def check_context(stages):
                 probe = group.get('feedback', {}).get('audit', {}).get('recheck')
                 if probe:
                     checks['recheck'] = probe
+            if group['contract'] in RETEST:
+                # Test conclusions can anchor the reviewer. Retain independently observed run facts.
+                checks.pop('test', None)
+                probes = regression(group) + observations(stages)
+                if probes:
+                    checks['regression'] = [v for i, v in enumerate(probes) if v not in probes[:i]]
             checks['candidate/'] = manifest
             previous = group.get('feedback', {}).get('candidate')
             if previous:
@@ -436,7 +503,11 @@ def verify_terminal(job, status):
     return receipts
 
 
-def schema_for(role, version):
+def schema_for(role, version, *, compare=False):
+    if role in ('test', 'review'):
+        if version in RETEST:
+            return RETEST_COMPARE if compare else RETEST_CHECK
+        return COMPARE if compare else CHECK
     return AUDIT if role == 'audit' and version in EVIDENCE else SCHEMAS[role]
 
 
@@ -465,9 +536,11 @@ def reply(job, role, *, allow_checkpoint=False, version=None):
                 '本次文件未通过自检或自检后发生变化。')
         body['files'] = submission['files']
     compare = role in ('test', 'review') and type(body) is dict and 'previous' in body
-    schema = COMPARE if compare else schema_for(role, version)
+    schema = schema_for(role, version, compare=compare)
     require(type(body) is dict and set(body) == set(schema['required']),
             '回执字段与本回合要求不一致，请核对原始记录。')
+    if version in RETEST and role in ('test', 'review'):
+        validate_observation(body['observation'], body['verdict'] == 'revise')
     if schema is AUDIT:
         require(isinstance(body['recheck'], str) and body['recheck'].strip() and len(body['recheck']) <= 1200,
                 '缺少有效的独立复验条件。')
@@ -477,6 +550,13 @@ def reply(job, role, *, allow_checkpoint=False, version=None):
         _validate(other, role)
     _validate(body, role)
     return body
+
+
+def validate_observation(observation, required=True):
+    require(type(observation) is dict and set(observation) == set(OBSERVATION['required'])
+            and all(isinstance(v, str) and len(v) <= 600 and '\0' not in v
+                    and bool(v.strip()) == required for v in observation.values()),
+            '退回须给出完整触发条件、预期与实际结果，其他结论留空。')
 
 
 def _validate_notes(body):

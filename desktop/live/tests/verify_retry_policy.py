@@ -131,6 +131,35 @@ def evidence():
     assert not dialogue.documented(state)
     state['test'] = dict(verdict='revise', evidence='independent finding')
     assert dialogue.documented(state)
+    obs = dict(trigger='invoke', expected='ok', observed='error')
+    state['test']['observation'] = obs
+    pair = dict(hypothesis='prior cause', probe='isolate input')
+    blocked(dialogue.revision_reason, state, dict(probe='alone'))
+    blocked(dialogue.revision_reason, state, dict(pair, hypothesis='x'*601))
+    legacy = dict(state, start=dict(start, contract=12))
+    blocked(dialogue.revision_reason, legacy, pair)
+    assert policy.reassess(legacy) == {}
+    start['feedback'] = dialogue.revision_reason(state, pair)
+    start['history'] = policy.history(state)
+    state['candidate'] = dict(digest='different', manifest=[])
+    assert policy.reassess(state)['same_hypothesis']
+    for change, expected in (({}, [True]), (dict(observed='new'), [False]), (dict(expected='new'), [])):
+        state['test']['observation'] = dict(obs, **change)
+        assert [m['same_result'] for m in policy.reassess(state)['matched']] == expected
+    assert 'test' not in contract.check_context(state)
+    for mode in ('auto', 'blind', 'agent'):
+        start['repair'] = dict(policy.DEFAULT, mode=mode)
+        instruction = contract.assignment('audit', 'goal', state)
+        assert 'invoke' in instruction and 'prior cause' not in instruction
+        assert ('independent finding' in instruction) == (mode == 'agent')
+    start['repair'] = dict(policy.DEFAULT)
+    draft = dict(goal='initial goal', files=[], issue='old idea', evidence='suggestion', observations=[obs])
+    resumed = dict(state, start=dict(start, draft=draft, history=[]), candidate=dict(digest='a', manifest=[]))
+    for role in ('test', 'review'):
+        prompt = contract.assignment(role, 'goal', dict(resumed, start=dict(resumed['start'], requested=[])))
+        assert 'initial goal' in prompt and 'invoke' in prompt and 'old idea' not in prompt and 'suggestion' not in prompt
+    resumed['candidate']['checkpoint'] = dict(evidence='just failed')
+    assert 'just failed' in contract.assignment('audit', 'goal', resumed)
     # A zero balance changes dispatch, not already verified save permission.
     checked = dict(start=dict(start, run_tests=False), candidate=dict(digest='a'), review=dict(verdict='pass'))
     session = object.__new__(dialogue.Session)
@@ -243,8 +272,12 @@ def workflow(folder, work, outcome, *, turns='policy', current=False):
                 assert 'offline-test' not in cmd['instruction'] and not (env.folder/'previous').exists()
                 if recovery:
                     assert 'verified-failure' in cmd['instruction'] and (env.folder/'candidate'/name).read_text() == 'pass'
-            if schema == contract.COMPARE:
+            if schema in (contract.COMPARE, contract.RETEST_COMPARE):
                 answer['previous'] = dict(answer, verdict='pass' if outcome == 'fallback' else 'revise')
+            if schema in (contract.RETEST_COMPARE, contract.RETEST_CHECK):
+                answer['observation'] = dict(trigger='invoke', expected='ok', observed='error') if verdict == 'revise' else dict(trigger='', expected='', observed='')
+                if roles.count('build') > 1 and hosted and outcome not in ('timeout', 'blocked'):
+                    assert 'regression' in cmd['instruction']
         raw = contract.encode(answer)
         jobs.update(db, rid, status='completed', result=checker.result(raw) if checker else raw,
                     receipt=('finished',finished))
@@ -428,7 +461,11 @@ def workflow(folder, work, outcome, *, turns='policy', current=False):
                 assert roles == ['build', 'test']
                 return
             blocked(session.call, 'revise_files', dict(restore='unrelated'))
-            session.call('revise_files', dict(restore=first) if i == 2 else {})
+            if i:
+                assert 'decision_note' in view and view['reassessment']['matched'][0]['same_result']
+                assert view['reassessment']['same_hypothesis'] == (i == 2)
+            args = dict(hypothesis='prior cause', probe='isolate input')
+            session.call('revise_files', dict(args, restore=first) if i == 2 else args)
         assert roles == ['build','test']*3 + ['audit','build','test']
         if outcome == 'accepted':
             assert view['can_review'] and not view['can_save']

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import re
 import stat
+import subprocess
 import sys
 
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -61,6 +62,86 @@ def create_document(args):
     write_new(file, content)
 
 
+INDEX = "## 对象与决定索引"
+COLUMNS = ("范围", "固定编号", "当前名称", "旧称", "实际对象与版本依据", "后继编号", "失效或重开条件")
+
+
+def index_rows(text):
+    lines = text.splitlines()
+    headings = [i for i, line in enumerate(lines) if line.strip() == INDEX]
+    if len(headings) != 1:
+        raise ValueError("需要唯一的对象与决定索引")
+    rows = []
+    for line in lines[headings[0]+1:]:
+        line = line.strip()
+        if re.match(r"^#{1,2}(?:\s|$)", line):
+            break
+        if not line:
+            continue
+        if not line.startswith("|") or not line.endswith("|"):
+            raise ValueError("请核对索引表格边界")
+        fields = tuple(s.strip() for s in line[1:-1].split("|"))
+        if len(fields) != len(COLUMNS):
+            raise ValueError("请核对索引列数")
+        rows.append(fields)
+    if (len(rows) < 2 or rows[0] != COLUMNS or
+            not all(re.fullmatch(r":?-{3,}:?", cell) for cell in rows[1])):
+        raise ValueError("请核对索引表头")
+    for row in rows[2:]:
+        if any(row):
+            if not all(row[i] for i in (0, 1, 2, 4)):
+                raise ValueError("缺少范围、编号、名称或版本依据")
+            if "；" in row[2]:
+                raise ValueError("中文分号仅用于分隔旧称")
+            yield dict(zip(COLUMNS, row))
+
+
+def resolve(paths, scope, name):
+    records, names, sources = {}, {}, {}
+    for path in paths:
+        raw = path.read_bytes()
+        sources[str(path)] = hashlib.sha256(raw).hexdigest()
+        for row in index_rows(raw.decode("utf-8-sig")):
+            area = row["范围"].casefold()
+            code = identifier(row["固定编号"]).casefold()
+            key = area, code
+            if key in records:
+                raise ValueError("固定编号重复，核对权威记录")
+            records[key] = dict(row, source=str(path))
+            for title in [code, row["当前名称"], *row["旧称"].split("；")]:
+                term = title.strip().casefold()
+                if term and names.setdefault((area, term), key) != key:
+                    raise ValueError("同范围内名称或旧称冲突")
+    links = {}
+    for key, row in records.items():
+        target = row["后继编号"]
+        if target:
+            dest = key[0], identifier(target).casefold()
+            if dest not in records:
+                raise ValueError("后继编号缺少同范围记录")
+            links[key] = dest
+    checked = set()
+    for key in records:
+        seen = set()
+        while key in links and key not in checked:
+            if key in seen:
+                raise ValueError("替代关系存在循环")
+            seen.add(key)
+            key = links[key]
+        checked.update(seen)
+    selected = [key for key in records if scope is None or key[0] == label(scope).casefold()]
+    if name is not None:
+        term = label(name).casefold()
+        selected = [key for key in selected if names.get((key[0], term)) == key]
+        if len(selected) != 1:
+            raise ValueError("未找到唯一对象，请核对范围、编号或名称")
+        while selected[-1] in links:
+            selected.append(links[selected[-1]])
+    if scope is not None and not selected:
+        raise ValueError("未找到该范围")
+    return dict(sources=sources, records=[records[k] for k in selected])
+
+
 def fingerprint(path):
     if not path.is_file():
         raise ValueError(f"找不到普通文件 {path}")
@@ -92,6 +173,33 @@ def check_receipt(path):
     return data
 
 
+def connect(project, request_id):
+    """Only the trusted installation can supply the companion, never the project or PATH."""
+    skill = Path(__file__).resolve().parents[1]
+    root = skill.parent.parent
+    runtime = root / "desktop" / "live"
+    program = runtime / "dialogue.py"
+    guide = runtime / "LOCAL.md"
+    if not guide.is_file() and (root / "CONTINUUM-MANIFEST.json").is_file():
+        guide = root / "README.md"
+    if (os.name != "nt" or skill != root / "skills" / "continuum"
+            or not all(p.is_file() and p.resolve() == p for p in (program, guide, runtime / "store.py"))):
+        if request_id is not None:
+            raise ValueError("缺少同一安装目录的配套程序，未登记")
+        return dict(available=False)
+    command = [sys.executable, "-E", "-S", "-B", "-X", "utf8", str(program), "--connect", "--project", str(project)]
+    payload = b""
+    if request_id is not None:
+        command += ["--request-id", request_id]
+        payload = sys.stdin.buffer.read(65537)
+        if len(payload) > 65536:
+            raise ValueError("登记内容过长")
+    call = subprocess.run(command, cwd=runtime, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if call.returncode:
+        raise ValueError(call.stderr.decode("utf8", errors="replace").strip() or "请核对配套程序回执")
+    return dict(json.loads(call.stdout), available=True, program=str(program), guide=str(guide))
+
+
 def main():
     # A redirected Windows console may not encode every character in a path.
     for stream in (sys.stdout, sys.stderr):
@@ -113,7 +221,20 @@ def main():
         cmd = cmds.add_parser(name, help=description)
         cmd.add_argument("file", type=Path, help="要核验的文件")
         cmd.add_argument("receipt", type=Path, help="校验单 JSON 文件")
+    lookup = cmds.add_parser("resolve", help="核验任务单中的对象与决定，按编号或名称追溯后继")
+    lookup.add_argument("paths", nargs="+", type=Path)
+    lookup.add_argument("--scope")
+    lookup.add_argument("--name")
+    link = cmds.add_parser("connect", help="只读核对同源配套程序与项目，指定请求编号时登记原生任务")
+    link.add_argument("project", type=Path, help="项目绝对路径")
+    link.add_argument("--request-id", help="同一原生任务重试时复用，目标从标准输入读取")
     args = parser.parse_args()
+    if args.command == "connect":
+        print(json.dumps(connect(args.project, args.request_id), ensure_ascii=True))
+        return 0
+    if args.command == "resolve":
+        print(json.dumps(resolve(args.paths, args.scope, args.name), ensure_ascii=True))
+        return 0
     if args.command in ("init", "task", "delivery"):
         create_document(args)
     elif args.command == "seal":

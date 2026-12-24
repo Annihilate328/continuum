@@ -1,4 +1,4 @@
 interface:
-  display_name: "Continuum"
-  short_description: "说出你想要的结果，Agent 会结合项目进度自主推进并核验交付物"
-  default_prompt: "请用 $continuum 结合项目现状推进我的任务，核验后交付。"
+  display_name: "Continuum Next · 1.2 预览版"
+  short_description: "试用 1.2 的项目记忆、独立复测、纠错和跨项目协作"
+  default_prompt: "请用 $continuum-next 结合项目现状推进我的任务，核验后交付。"
