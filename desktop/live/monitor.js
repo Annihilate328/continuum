@@ -15,8 +15,8 @@ const statusText = {
   cancelled:'已取消', stopped:'已停止', completed:'已完成', reported:'已回传', accepted:'已验收',
   active:'进行中', issued:'已分工', returned:'已交回', rejected:'已退回', planned:'已规划', paused:'已暂停'
 };
-const bucket = status => ['cancelled','stopped','accepted','completed','pass'].includes(status) ? 'done'
-  : ['blocked','approval','unknown','failed','pending','rejected','reviewed','revise','saved'].includes(status) ? 'issue' : 'live';
+const bucket = (status, attention) => ['cancelled','stopped','accepted','completed','pass'].includes(status) ? 'done'
+  : attention || ['blocked','approval','unknown','failed','pending','rejected','reviewed','revise','saved'].includes(status) ? 'issue' : 'live';
 const pill = status => `<span class="pill ${status === 'cancelled' ? '' : bucket(status)}">${esc(statusText[status] || status)}</span>`;
 const date = iso => new Date(iso).toLocaleString('zh-CN', {month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
 const empty = text => `<p class="empty">${esc(text)}</p>`;
@@ -204,12 +204,16 @@ function filterResult(rows, selected, key, group) {
   const tasks = rows.filter(t => {
     if (t.history_of && !key && t.id !== selected) return false;
     if (key && !(t.title + ' ' + t.id + ' ' + (t.headline || '')).toLowerCase().includes(key)) return false;
-    const kind = bucket(t.status);
+    const kind = bucket(t.status,t.attention);
     counts.all++;
     counts[kind]++;
     return group === 'all' || group === kind;
   });
   return {tasks, counts};
+}
+
+function taskLabel(t) {
+  return t.attention && bucket(t.status)!=='done' ? `<span class="pill issue">${esc(t.attention)}</span>` : pill(t.status);
 }
 
 function list() {
@@ -225,7 +229,7 @@ function list() {
       t.working ? esc(t.working) : t.running ? t.running+' 个回合执行中' : t.jobs ? t.jobs+' 个回合' :
       t.assignments ? t.assignments+' 项分工' : '';
     return `<button class="task" data-task="${esc(t.id)}" aria-current="${state.detail?.id === t.id}">
-      <span class="bar">${pill(t.status)}<time>${date(t.updated)}</time></span>
+      <span class="bar">${taskLabel(t)}<time>${date(t.updated)}</time></span>
       <strong title="${esc(t.title)}">${esc(t.headline || t.title)}</strong>
       <span class="bar"><code>${esc(t.id)}</code><span>${activity}</span></span></button>`;
   }).join('');
@@ -243,6 +247,7 @@ function update(id, html) {
 }
 
 function jobUsage(jobs, native) {
+  if (!jobs.length && !native) return '';
   if (!jobs.length && native) return '<p class="line usage">原生协作 · 分工按登记显示，缺少宿主回执，Token 用量不可用</p>';
   const recorded = jobs.filter(j => !j.partial);
   const sum = key => {
@@ -253,6 +258,7 @@ function jobUsage(jobs, native) {
   const partial = jobs.length - recorded.length;
   const notes = [`已记录用量 · 非缓存 ${sum('used')} · 缓存 ${sum('cached')} tokens`];
   if (missing) notes.push(missing+' 个回合数据不全');
+  notes.push('两项齐全 '+(recorded.length-missing)+'/'+jobs.length+' 个回合');
   if (partial) notes.push(partial+' 个回合用量未确认，部分读数未计入汇总');
   if (recorded.some(j => j.status === 'running')) notes.push('进行中的回合用量仍会变化');
   return `<p class="line usage">${notes.join(' · ')}</p>`;
@@ -282,42 +288,87 @@ function nativeTeam(team, status) {
   const stage = status === 'cancelled' ? '已取消' : team.restriction ? '验收受限' :
     team.pending ? '待回收' : gaps ? '待独立验收' : !team.planned.length ? '主控核验' :
     status === 'completed' ? '独立检查已登记' : '待主控结案';
+  const early = new Set(team.profile?.before_cutoff || []);
+  const historical = a => early.has(a.id) || (a.status==='accepted' && a.basis && team.basis &&
+    ['test','review','security'].includes(a.role) && a.basis!==team.basis);
   const agents = team.agents.map(a =>
-    `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>${pill(a.status)}</div>
+    `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>
+      ${historical(a) && a.status==='accepted' ? '<span class="pill">历史验收</span>' : pill(a.status)}</div>
+      ${historical(a) ? `<p class="gap">${early.has(a.id)?'早于最近变更或上游裁决':'检查版本与当前依据不一致'}，不能作为当前版本的验收依据。</p>` : ''}
       <p>${threadLink(a.thread,'子对话') || esc(a.thread)} · 登记模型 ${modelReport(a.model,a.reasoning)}</p>
       ${a.basis ? `<p>检查版本 <code>${esc(a.basis)}</code></p>` : ''}
-      ${a.report || a.decision ? `<details><summary>查看依据与裁决</summary>
+      ${a.report || a.decision ? `<details data-fold="agent-${esc(a.id)}"><summary>查看依据与裁决</summary>
         <p>子 Agent 回报　${esc(a.report || '未提供')}</p><p>主控裁决　${esc(a.decision || '待核对')}</p></details>` : ''}
     </li>`).join('');
   return `<section class="note nativeTeam"><div class="bar"><strong>原生分工 · 主控登记</strong>
-    <span>${stage}</span></div>
+    <span class="pill ${status==='cancelled'?'':team.restriction||gaps?'issue':team.pending?'live':'done'}">${stage}</span></div>
     ${team.plans.map(p=>`<p><b>${esc(p.label)}</b>　${esc(p.reason)}</p>`).join('')}
-    <p>计划职责　${esc(team.planned.join('、') || '主控直接核验')}</p>
+    ${status==='cancelled' ? '' : team.planned.length ? `<div class="roleChecks">${team.planned.map(label=>
+      `<span class="${team.gaps.includes(label)?'needed':'recorded'}">${esc(label)} · ${team.gaps.includes(label)?'待核实':'已登记'}</span>`).join('')}</div>` : '<p>主控直接核验</p>'}
     ${team.restriction ? `<p class="gap">受限原因　${esc(team.restriction)}</p>` : ''}
     ${gaps && status !== 'cancelled' ? `<p class="gap">尚缺有效回执　${esc(gaps)}</p>` : ''}
-    ${team.profile?.hint && status !== 'cancelled' ? `<p>${esc(team.profile.hint)}</p>` : ''}
-    ${team.rejections ? `<p>已退回 ${team.rejections} 次，按最新版本核对复验结果。</p>` : ''}
+    ${team.profile?.hint && !['cancelled','completed','paused'].includes(status) ? `<p>${esc(team.profile.hint)}</p>` : ''}
+    ${team.rejections && status!=='cancelled' ? `<p>已退回 ${team.rejections} 次，按最新版本核对复验结果。</p>` : ''}
     ${team.basis ? `<p>最近检查版本　<code>${esc(team.basis)}</code></p>` : ''}
-    ${agents ? `<h3>主控 · 已登记 ${team.agents.length} 项分工</h3><ul>${agents}</ul>` :
+    ${agents ? `<details class="agentDetails" data-fold="agents" ${team.agents.length<=3?'open':''}><summary>主控 · 已登记 ${team.agents.length} 项分工</summary><ul>${agents}</ul></details>` :
       team.planned.length ? '<p>尚无子 Agent 登记。计划不代表已派发。</p>' : ''}
   </section>`;
 }
 
 function timingProfile(profile) {
-  const row = profile.registered_us || profile.host_s;
   const registered = !!profile.registered_us;
-  const scale = registered ? 1000000 : 1;
-  const seconds = n => n == null ? '未知' : (n/scale).toLocaleString('zh-CN',{maximumFractionDigits:6})+' 秒';
-  const title = registered ? '登记至回传' : '宿主回合（含未完成请求）';
+  const row = profile.registered_us || profile.host_s;
+  if (!row) return '';
+  const seconds = n => n == null ? '未知' : (n/(registered ? 1000000 : 1)).toLocaleString('zh-CN',{maximumFractionDigits:6})+' 秒';
+  const title = registered ? '登记至回传' : '宿主执行';
   const labels = {plan:'规划', build:'制作', test:'测试', audit:'诊断', review:'验收', repair:'返工', retest:'复测', other:'其他'};
-  const byStage = Object.entries(profile.stages_s || {}).map(([key,n]) => labels[key]+' '+seconds(n));
+  const stages = Object.entries(profile.stages_s || {}).filter(([key,n]) => Object.hasOwn(labels,key) && Number.isFinite(n)).sort((a,b) => b[1]-a[1]);
   const q = profile.queue;
-  return `<details class="fold"><summary>${title} · 可核时间 ${row.measured}/${row.total}</summary>
-    <p>累计 ${seconds(row.cumulative)} · 区间并集 ${seconds(row.covered)}</p>
-    ${byStage.length ? '<p>分阶段累计 · '+byStage.join(' · ')+'</p>' : ''}
+  return `<section class="timing"><div class="bar"><strong>${title}</strong><small>可核时间 ${row.measured}/${row.total} ${registered?'项分工':'个请求'}</small></div>
+    <div class="timingTotals">累计 ${seconds(row.cumulative)} · 区间并集 ${seconds(row.covered)}</div>
+    ${stages.length ? `<div class="stageBars" aria-label="按阶段累计的宿主秒数">${stages.map(([key,n]) =>
+      `<div class="stage ${key}"><span>${labels[key]} ${seconds(n)}</span>
+        <meter aria-label="${labels[key]}占已测累计时长" min="0" max="${row.cumulative || 1}" value="${n}"></meter></div>`).join('')}</div>` : ''}
     ${q ? `<p>放行等待 · 有效 ${q.measured}/${q.admitted} · 最长 ${q.max_us == null ? '未知' : q.max_us/1000000+' 秒'} · 等待中 ${q.waiting} · 撤回 ${q.withdrawn}</p>` : ''}
-    <small>${registered ? '仅按原生登记时点计算，无法核实实际运行。' : '仅计所选任务内可核实的宿主区间，精度为秒。'}用户等待时间未知。</small>
-  </details>`;
+    <small>${registered ? '仅按原生登记时点计算，无法核实实际运行。' : '仅计已核实的正常完成回合，精度为秒。'}重叠时段在并集中只计一次。用户等待时间未知。</small>
+  </section>`;
+}
+
+function repairSignal(d, status) {
+  const r = d.repair;
+  if (!r || d.stop || d.files || ['cancelled','completed','paused','approval','unknown','handoff'].includes(status)) return '';
+  const signal = r.manual ? ['等待人工审核',r.manual] :
+    r.review_only ? ['仅余验收机会','修复回合不足。只可独立验收仍符合条件的旧稿。'] :
+    r.unconfirmed ? ['检查结果待核实','先核实原检查与环境。未确认的结果不能单独认定为缺陷。'] :
+    r.needs_audit ? ['需独立诊断','先核实根因和原始失败条件，再判断是否返工。'] :
+    r.audit_at_risk ? ['诊断额度风险','若同阶段再次退回，余额可能不足以完成诊断、修复和验收。'] : null;
+  return signal ? `<div class="signal"><strong>${esc(signal[0])}</strong><p>${esc(signal[1])}</p></div>` : '';
+}
+
+function investigationTrail(items) {
+  if (!items?.length) return '';
+  const progress = {same:'原问题仍在',partial:'部分改善',regression:'独立回归',unknown:'证据不足'};
+  const groups = new Map();
+  for (const item of items) {
+    if (!groups.has(item.issue_id)) groups.set(item.issue_id,[]);
+    groups.get(item.issue_id).push(item);
+  }
+  const value = (title,text) => text ? `<div><dt>${title}</dt><dd>${esc(text)}</dd></div>` : '';
+  const draft = item => `第 ${esc(item.draft)} 稿${item.materialized?'':'（尚无候选）'}`;
+  return `<section class="investigations"><div class="bar"><h3>问题追溯</h3><small>按本任务编号关联 · 主控记录</small></div>
+    ${[...groups.entries()].sort((a,b)=>b[1].at(-1).draft-a[1].at(-1).draft).map(([id,attempts])=>{
+      const latest = attempts.at(-1);
+      const state = item => Object.hasOwn(progress,item.progress) ? progress[item.progress] : '待核实';
+      return `<details class="issueChain" data-fold="issue-${esc(id)}"><summary>
+        <strong>${esc(id)}</strong> · ${attempts.length} 次尝试
+        <small>${latest.compares ? '第 '+esc(latest.compares)+' 稿 '+state(latest)+' · 本轮 ' : ''}${draft(latest)}</small></summary>
+        <ol>${attempts.slice().reverse().map(item=>`<li>
+          ${item.compares ? `<div class="previousFinding"><b>第 ${esc(item.compares)} 稿 · ${state(item)}</b>
+            <dl>${value('复验依据',item.finding)}${value('排除依据',item.exclusion)}</dl></div>` : ''}
+          <strong>${draft(item)} · 本轮调查</strong>
+          <dl>${value('重开依据',item.reopen)}${value('假设',item.hypothesis)}${value('检查',item.probe)}</dl>
+        </li>`).join('')}</ol></details>`;
+    }).join('')}</section>`;
 }
 
 function detailMarkup(view) {
@@ -336,9 +387,11 @@ function detailMarkup(view) {
   const body = [`<div class="bar detail-meta"><div class="row">${pill(row.status)}<code>${esc(d.id)}</code><time>更新于 ${date(row.updated)}</time></div>
     <div class="row">${link(d.owner || d.native,'任务原对话')}
       <button data-copy>复制任务链接</button><button data-back>返回列表</button></div></div><h2>${esc(row.headline || row.title)}</h2>`];
-  if (d.stop || d.manual || row.status==='approval') body.push(`<section class="hold">${icon('warning',18)}
-    <div><strong>${d.manual ? '等待人工审核' : row.status==='approval' ? '等待确认' : '任务已停止'}</strong>
-    <p>${esc(d.stop)}</p>${d.manual || row.status==='approval' ? '<p>请在原对话核对依据并说明调整意见。更改策略不会重启任务。</p>' : ''}
+  const closed = bucket(row.status)==='done';
+  const needsReview = !closed && (d.manual || row.status==='approval');
+  if (d.stop || needsReview) body.push(`<section class="hold">${icon('warning',18)}
+    <div><strong>${closed ? '历史停止原因' : d.manual ? '等待人工审核' : row.status==='approval' ? '等待确认' : '任务已停止'}</strong>
+    <p>${esc(d.stop)}</p>${needsReview ? '<p>请在原对话核对依据并说明调整意见。更改策略不会重启任务。</p>' : ''}
       ${!d.owner && !d.native && !view.owner ? '<button data-reason>复制任务编号和原因</button>' : ''}</div></section>`);
   if (d.files) body.push(`<div class="delivery"><div class="bar"><strong>${icon('checked',17)} ${d.returned ? '原对话已交付' : '文件已保存'} · ${d.edition ? '版本 '+esc(d.edition) : '#'+esc(d.receipt)}</strong>
     ${folders ? `<button data-open>${icon('folder',16)}打开成果目录</button>` : ''}</div>
@@ -353,23 +406,29 @@ function detailMarkup(view) {
     body.push(`<details class="fold"><summary>版本变化 · ${changes.length} 项</summary>
       ${changes.map(item => `<p>${labels[item.change]} · ${esc(item.name)}</p>`).join('')}</details>`);
   }
+  body.push(repairSignal(d, row.status));
+  if (d.profile || d.team?.profile || d.jobs.length || d.native) {
+    body.push(`<section class="execution">${d.profile ? timingProfile(d.profile) : ''}
+      ${d.team?.profile ? timingProfile(d.team.profile) : ''}${jobUsage(d.jobs,d.native)}</section>`);
+  }
   if (d.team) body.push(nativeTeam(d.team, row.status));
   else if (d.native) body.push('<p class="line">旧版原生任务未记录分工计划，独立验收状态未知。</p>');
   if (d.verification) body.push(testReport(d.verification));
   if (d.graph || d.owner && d.jobs.length) body.push(MonitorGraph.markup());
   if (d.owner) body.push(`<div class="line">${d.lead.model ? '主控 ' + modelReport(d.lead.model, d.lead.effort) : '当前对话主持'}
     ${d.pinned ? ' · 已指定模型' : ''} · 已用 ${d.jobs.length} / ${d.limit} 个子回合</div>`);
-  if (d.jobs.length || d.native) body.push(jobUsage(d.jobs, d.native));
-  if (d.profile) body.push(timingProfile(d.profile));
-  if (d.team?.profile) body.push(timingProfile(d.team.profile));
+
   if (d.repair?.pause) {
     const r = d.repair;
-    const passLabel = v => v == null ? '待核对' : v ? '通过' : '未通过';
     body.push(`<dl class="metrics">
       <div><dt>已返工</dt><dd>${esc(r.revisions)} <small>次</small></dd></div>
       <div><dt>返工失败</dt><dd>${esc(r.failures)} <small>/ ${esc(r.pause)} 次暂停</small></dd></div>
       <div><dt>独立评审</dt><dd>${r.max_audits ? esc(r.audits)+' <small>/ '+esc(r.max_audits)+' 次</small>' : '关闭'}</dd></div>
       <div><dt>未用子回合</dt><dd>${Math.max(0,d.limit-d.jobs.length)}</dd></div></dl>`);
+  }
+  if (d.repair) {
+    const passLabel = v => v == null ? '待核对' : v ? '通过' : '未通过';
+    body.push(investigationTrail(d.issues));
     if (d.audit) body.push(`<p>独立评审 · ${esc(d.audit)}</p>`);
     if (d.history?.length) body.push(`<details class="fold"><summary>历次修改与未解决问题</summary>${d.history.map((h,i) =>
       `<p><strong>第 ${i+1} 稿</strong> · ${esc(h.summary)}</p><p>${esc(h.issue)}</p>${h.audit ? `<p>评审 · ${esc(h.audit)}</p><p>下一稿项目测试 · ${passLabel(i+1 < d.history.length ? d.history[i+1].passed : d.verification?.passed)}</p>` : ''}`).join('')}</details>`);
@@ -402,34 +461,36 @@ const cards = new Map();
 let homeFilter = 'all';
 function homeData(project) {
   const rows = project.activity || [];
-  const issues = rows.filter(t=>bucket(t.status)==='issue');
-  const live = rows.filter(t=>bucket(t.status)==='live').length;
-  const running = rows.reduce((n,t)=>n+t.running,0);
-  return {project,issues,live,running,updated:project.latest || project.created_at,all:project.total ?? rows.length};
+  const issues = rows.filter(t=>bucket(t.status,t.attention)==='issue');
+  const live = rows.filter(t=>bucket(t.status,t.attention)==='live').length;
+  const running = rows.reduce((n,t)=>n+(t.running || 0),0);
+  const native = rows.reduce((n,t)=>n+(t.native_active || 0),0);
+  return {project,issues,live,running,native,updated:project.latest || project.created_at,all:project.total ?? rows.length};
 }
 
 function homeView(force=false) {
   const list = state.projects.map(homeData).sort((a,b)=>b.updated.localeCompare(a.updated));
   const stats = [['all','管理项目','folder',list.length],['live','活跃项目','pulse',list.filter(p=>p.live).length],
-    ['run','正在执行','timer',list.reduce((n,p)=>n+p.running,0)],['issue','待处理','warning',list.reduce((n,p)=>n+p.issues.length,0)]];
+    ['run','宿主执行中','timer',list.reduce((n,p)=>n+p.running,0)],['issue','待处理','warning',list.reduce((n,p)=>n+p.issues.length,0)]];
   $('partial').hidden = !list.some(p=>p.project.unavailable);
+  const registered = list.reduce((n,p)=>n+p.native,0);
   update('summaryStats', stats.map(([k,title,glyph,n])=>`<button data-scope="${k}" aria-pressed="${k===homeFilter}">
-    <i class="tag ${k==='run'?'done':k}">${icon(glyph,21)}</i><span><small>${title}</small><b>${n}</b></span></button>`).join(''));
+    <i class="tag ${k==='run'?'done':k}">${icon(glyph,21)}</i><span><small>${title}</small><b>${n}</b>${k==='run' && registered ? '<small>另有原生登记 '+registered+' 项</small>' : ''}</span></button>`).join(''));
   const key = $('projectSearch').value.toLowerCase().trim();
-  const filtered = list.filter(({project:p,live,running,issues}) =>
-    (p.name+' '+p.root).toLowerCase().includes(key) && ({all:true,live,run:running,issue:issues.length})[homeFilter]);
-  $('shelfTitle').textContent = ({all:'我的项目',live:'活跃项目',run:'正在执行的项目',issue:'有待处理事项的项目'})[homeFilter]+' · '+filtered.length;
-  update('cards',filtered.map(({project:p,issues,live,running,all,updated})=>`<button class="panel card" data-card="${esc(p.id)}">
+  const filtered = list.filter(({project:p,live,running,native,issues}) =>
+    (p.name+' '+p.root).toLowerCase().includes(key) && ({all:true,live,run:running || native,issue:issues.length})[homeFilter]);
+  $('shelfTitle').textContent = ({all:'我的项目',live:'活跃项目',run:'宿主执行或原生登记中的项目',issue:'有待处理事项的项目'})[homeFilter]+' · '+filtered.length;
+  update('cards',filtered.map(({project:p,issues,live,running,native,all,updated})=>`<button class="panel card" data-card="${esc(p.id)}">
     <span class="bar"><strong>${icon(p.linked?'database':'folder',20)} ${esc(p.name)}</strong>
       ${p.unavailable ? pill('unknown') : p.status==='paused' ? pill('paused') :
-      `<span class="pill ${running?'done':live?'live':''}">${running?'执行中':live?'活跃':'空闲'}</span>`}</span>
+      `<span class="pill ${running?'done':native||live?'live':issues.length?'issue':''}">${running?'宿主执行中':native?'原生登记中':live?'活跃':issues.length?'待处理':'空闲'}</span>`}</span>
     <small>${p.linked?'只读关联 · ':''}${esc(p.root)}</small>
     <span class="repo"></span>
-    <span class="bar"><span>${p.unavailable?'记录暂不可用':`${all} 个任务　${live} 进行中${issues.length?'　'+issues.length+' 待处理':''}`}</span>
+    <span class="bar"><span>${p.unavailable?'记录暂不可用':`${all} 个任务　${live} 进行中${native?'　原生登记 '+native+' 项':''}${issues.length?'　'+issues.length+' 待处理':''}`}</span>
     <small>${all?'最近活动':'添加于'} ${date(updated)}</small></span></button>`).join('') ||
     empty(list.length?'没有匹配的项目。':state.readonly?'暂无项目。':'点击「添加项目」，选择一个已有文件夹或空目录。'));
   const alerts = filtered.flatMap(({project:p,issues})=>issues.map(t=>`<button class="taskRow" data-jump="${esc(p.id)}" data-task="${esc(t.id)}">
-    <span>${esc(t.headline)}</span><span>${esc(p.name)}</span><span>${pill(t.status)}</span><span>查看任务 ${icon('right',14)}</span></button>`));
+    <span>${esc(t.headline)}<small class="mobileProject">${esc(p.name)}</small></span><span>${esc(p.name)}</span><span>${taskLabel(t)}</span><span>查看任务 ${icon('right',14)}</span></button>`));
   update('attention',alerts.length ? `<section class="panel recent"><div class="bar"><h2>需要关注</h2><small>${alerts.length} 项</small></div>${alerts.join('')}</section>` : '');
   for (const id of cards.keys()) if (!list.some(p=>p.project.id===id)) cards.delete(id);
   for (const b of $('cards').querySelectorAll('[data-card]')) {
@@ -469,7 +530,7 @@ $('landing').onclick = e => {
   const {scope,card,jump,task}=b.dataset;
   if (scope) { homeFilter=scope; homeView(); }
   if (card) refresh(card,null,false,'overview',true);
-  if (jump) openTask(jump,task,false,{group:'issue'});
+  if (jump) openTask(jump,task,false,{group:'all'});
 };
 
 const pageNames = {home:'首页',overview:'项目总览',task:'任务列表',versions:'Git 版本',settings:'协作设置'};
@@ -535,14 +596,18 @@ $('git').onclick = e => {
 let lastTask, section = 'home', missing = '', lastSync = '';
 function overview(rows) {
   const {counts,tasks:current} = filterResult(rows, null, '', 'all');
-  const active = rows.reduce((n,t) => n + (t.running ?? t.active ?? 0), 0);
+  const active = current.reduce((n,t) => n + (t.running || 0), 0);
+  const registered = current.reduce((n,t) => n + (t.native_active || 0), 0);
+  const needs = current.filter(t=>t.attention);
   const latest = current.sort((a,b) => b.updated.localeCompare(a.updated)).slice(0,5);
-  return `<section class="panel status"><div class="bar"><h2>任务概况</h2><small>当前执行回合 ${active}</small></div>
+  return `<section class="panel status"><div class="bar"><h2>任务概况</h2><small>当前执行回合 ${active}${registered ? ' · 原生登记中 '+registered+' 项' : ''}</small></div>
     <div class="stats">${[['all','全部任务','list'],['live','进行中','timer'],['issue','待处理','warning'],['done','已结束','checked']].map(([k,name,glyph]) =>
       `<button data-group="${k}"><i class="tag ${k}">${icon(glyph,21)}</i><span><small>${name}</small><b>${counts[k]}</b></span></button>`).join('')}</div></section>
+    ${needs.length ? `<section class="panel attentionList"><div class="bar"><h2>需要关注 · ${needs.length}</h2><button data-group="issue">查看待处理</button></div>
+      ${needs.slice(0,3).map(t=>`<button class="attentionItem" data-task="${esc(t.id)}">${taskLabel(t)}<span>${esc(t.headline || t.title)}</span>${icon('right',15)}</button>`).join('')}</section>` : ''}
     <section class="panel recent"><div class="bar"><h2>最近任务</h2><small>按任务记录时间显示</small></div>
     ${latest.length ? `<div class="taskRow"><span>任务名称</span><span>编号</span><span>状态</span><span>记录时间</span></div>` : empty('从原对话开始协作，进度会显示在这里。')}
-    ${latest.map(t => `<button class="taskRow" data-task="${esc(t.id)}" title="${esc(t.title)}"><span>${esc(t.headline || t.title)}</span><code>${esc(t.id)}</code><span>${pill(t.status)}</span><time>${date(t.updated)}</time></button>`).join('')}</section>`;
+    ${latest.map(t => `<button class="taskRow" data-task="${esc(t.id)}" title="${esc(t.title)}"><span>${esc(t.headline || t.title)}</span><code>${esc(t.id)}</code><span>${taskLabel(t)}</span><time>${date(t.updated)}</time></button>`).join('')}</section>`;
 }
 
 function displaySection(force) {
@@ -554,7 +619,7 @@ function displaySection(force) {
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
   $('pages').hidden = !p;
-  document.title = [pageNames[section],p?.name,'Continuum'].filter(Boolean).join(' · ');
+  document.title = [pageNames[section],p?.name,'Continuum 1.2 预览版'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));
@@ -632,6 +697,7 @@ function showDetail(tasks) {
   const keys = () => {
     const seen = new Map();
     return [...pane.querySelectorAll('details')].map(el => {
+      if (el.dataset.fold) return ['key:'+el.dataset.fold,el];
       const title = el.querySelector('summary').textContent.trim().split(' · ')[0];
       const n = seen.get(title) || 0;
       seen.set(title,n+1);

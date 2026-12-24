@@ -188,8 +188,90 @@ test('Timing reports distinguish registrations, measured host seconds and waits'
   assert.match(render({registered_us:known}), /登记至回传.*2\/3[\s\S]*无法核实实际运行/);
   const report = render({host_s:known,stages_s:{repair:7,retest:5},
     queue:{measured:1,admitted:2,max_us:4000000,waiting:1,withdrawn:1}});
-  assert.match(report, /累计 12 秒 · 区间并集 8 秒[\s\S]*返工 7 秒 · 复测 5 秒[\s\S]*最长 4 秒/);
+  assert.match(report, /累计 12 秒 · 区间并集 8 秒[\s\S]*返工 7 秒[\s\S]*max="12" value="7"[\s\S]*复测 5 秒[\s\S]*max="12" value="5"[\s\S]*最长 4 秒/);
   assert.match(render({host_s:{measured:0,total:1,cumulative:null,covered:null}}),/累计 未知/);
+});
+
+test('A native task needing a new check is actionable in home, project and task filters', () => {
+  const load = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
+  const {homeData,overview,filterResult} = require('node:vm').runInNewContext(
+    load('const esc =','const date =') + load('function filterResult(', 'function list()') +
+    load('function homeData(', 'function homeView(') + load('function overview(', 'function displaySection(') +
+    '\n({homeData,overview,filterResult})', {Visual:{icon:()=>''},date:String});
+  const alert={status:'running',id:'a',headline:'<alert>',updated:'1',attention:'需按新版本复测',running:0};
+  const rows=[alert,{status:'running',id:'b',updated:'2',native_active:2,running:0}];
+  const home=homeData({activity:rows});
+  assert.deepEqual([home.running,home.native,home.live,home.issues.length],[0,2,1,1]);
+  assert.equal(filterResult(rows,null,'','issue').tasks[0].id,'a');
+  const html=overview(rows);
+  assert.match(html,/当前执行回合 0 · 原生登记中 2 项/);
+  assert.match(html,/attentionItem" data-task="a".*需按新版本复测.*&lt;alert&gt;/);
+  assert.doesNotMatch(html,/<alert>/);
+});
+
+test('Issue timeline separates prior findings, current hypothesis, unavailable drafts and restart evidence', () => {
+  const load=(a,b)=>js.slice(js.indexOf(a),js.indexOf(b));
+  const {investigationTrail,repairSignal} = require('node:vm').runInNewContext(
+    load('const esc =','const {icon}') + load('function repairSignal(', 'function detailMarkup(')+
+    '\n({investigationTrail,repairSignal})');
+  const items=[{issue_id:'<one>',draft:2,hypothesis:'A',probe:'P',materialized:true},
+    {issue_id:'two',draft:3,hypothesis:'B',probe:'Q',materialized:true},
+    {issue_id:'<one>',draft:4,materialized:false,compares:2,progress:'partial',finding:'<evidence>',
+     exclusion:'<prior>',reopen:'<reason>',hypothesis:'<C>',probe:'<R>'}];
+  const html=investigationTrail(items);
+  assert.match(html,/&lt;one&gt;[\s\S]*第 2 稿 · 部分改善[\s\S]*&lt;prior&gt;[\s\S]*第 4 稿（尚无候选）[\s\S]*&lt;reason&gt;[\s\S]*&lt;C&gt;[\s\S]*&lt;R&gt;/);
+  assert.doesNotMatch(html,/<(one|evidence|prior|reason|C|R)>/);
+  assert.equal(html.match(/class="issueChain"/g).length,2);
+  assert.equal(investigationTrail(undefined),'');
+  const d={repair:{audit_at_risk:true}};
+  assert.match(repairSignal(d,'checking'),/诊断额度风险/);
+  assert.equal(repairSignal(d,'cancelled'),'');
+  assert.equal(repairSignal({...d,stop:'hold'},'blocked'),'');
+  assert.match(repairSignal({repair:{unconfirmed:true}},'checking'),/待核实/);
+});
+
+test('Historic approvals before cutoff never look like a current pass', () => {
+  const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
+  const render = require('node:vm').runInNewContext(
+    clip('const esc =','const date =') + clip('const threadLink =','const elapsed =') +
+    clip('function nativeTeam(', 'function detailMarkup(') + '\nnativeTeam', {Visual:{}});
+  const team={planned:['独立验收'],plans:[],gaps:['独立验收'],profile:{before_cutoff:['old'],hint:'<hint>'},
+    agents:[{id:'old',title:'review',label:'独立验收',status:'accepted',basis:'v1'}]};
+  const html=render(team,'running');
+  assert.match(html,/&lt;hint&gt;[\s\S]*历史验收[\s\S]*不能作为当前版本/);
+  assert.doesNotMatch(html,/已验收|<hint>/);
+  assert.doesNotMatch(render(team,'cancelled'),/待核实|&lt;hint&gt;/);
+  team.agents[0].role='test';
+  const mixed=render({...team,profile:{},basis:'v2'},'running');
+  assert.match(mixed,/历史验收[\s\S]*检查版本与当前依据不一致/);
+  assert.doesNotMatch(mixed,/已验收/);
+});
+
+function detailRenderer() {
+  const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
+  const render = require('node:vm').runInNewContext(
+    clip('const esc =','let group =') + clip('const threadLink =','const elapsed =') +
+    clip('function jobUsage(', 'const cards =') + '\ndetailMarkup', {Visual:{icon:()=>''}});
+  return render;
+}
+
+test('Stopped manual review is historical on a cancelled task', () => {
+  const render=detailRenderer();
+  const detail={id:'x',jobs:[],assignments:[],manual:true,stop:'hold'};
+  const draw=status=>render({detail,tasks:[{id:'x',title:'task',status}]});
+  assert.match(draw('blocked'),/等待人工审核[\s\S]*请在原对话/);
+  assert.match(draw('cancelled'),/已取消[\s\S]*历史停止原因[\s\S]*hold/);
+  assert.doesNotMatch(draw('cancelled'),/等待人工审核|请在原对话/);
+});
+
+test('The current issue and its prior draft remain visible while a candidate is pending', () => {
+  const render=detailRenderer();
+  const pending={id:'x',jobs:[],assignments:[],repair:{},issues:[{
+    issue_id:'R-02',draft:3,compares:2,hypothesis:'<next>',probe:'check again',
+    materialized:false,progress:'same',finding:'still present'}],history:[{summary:'<earlier>'}]};
+  const html=render({detail:pending,tasks:[{id:'x',title:'task',status:'running'}]});
+  assert.match(html,/问题追溯[\s\S]*第 3 稿（尚无候选）[\s\S]*still present[\s\S]*&lt;next&gt;[\s\S]*&lt;earlier&gt;/);
+  assert.doesNotMatch(html,/NaN|未用子回合|<next>|<earlier>/);
 });
 
 test('Partial host readings stay visible without entering the token total', () => {

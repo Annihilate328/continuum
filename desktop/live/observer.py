@@ -97,7 +97,6 @@ def file_work(history):
             detail['repair'] = retry_policy.decision(state, group['limit'] - used)
             if state.get('audit'):
                 detail['audit'] = state['audit']['summary'][:400]
-            detail['history'] = group['history']
         detail['handoffs'] = [dict(stage=e['kind'].split('.')[1], at=e['recorded_at'],
                                     **{k: e['evidence'][k] for k in ('owner','target','remaining','threshold','used','window')
                                        if k in e['evidence']})
@@ -140,6 +139,59 @@ def file_work(history):
     stages = {k: e['evidence'] for k, e in steps.items()}
     states = versions.checks(stages).values()
     return next(s for s in ('reviewed', 'checking', 'blocked') if s in states), detail
+
+
+def issue_view(group, candidate):
+    """Number the task's drafts, including untagged ones. A finding judges the linked earlier attempt."""
+    drafts = {item['uid']: i for i, item in enumerate(group['history'], 1)}
+    drafts[group['uid']] = len(group['history']) + 1
+    previous, rows = {}, []
+    for uid, check in retry_policy.attempts(group):
+        issue = check['issue_id']
+        row = dict(issue_id=issue, draft=drafts[uid], materialized=uid != group['uid'] or uid == candidate,
+                   hypothesis=check['hypothesis'], probe=check['probe'])
+        # Never attach a disconnected judgment to an adjacent draft or another issue.
+        if issue in previous and check.get('compares') == previous[issue]:
+            row['compares'] = drafts[previous[issue]]
+            row.update({k: check[k] for k in ('progress', 'finding', 'exclusion', 'reopen') if k in check})
+        previous[issue] = uid
+        rows.append(row)
+    return rows
+
+
+def attention(detail, assignments):
+    """Surface actionable evidence only. A missing role alone is normal in a new plan."""
+    team = detail.get('team')
+    if team and team['restriction']:
+        return '验收受限'
+    if any(a['status'] == 'returned' for a in assignments):
+        return '主控待裁决'
+    if team:
+        missing = set(team['missing'])
+        early = set(team.get('profile', {}).get('before_cutoff', ()))
+        if missing and missing <= native_team.CHECKS:
+            stale = {a['role'] for a in team['agents'] if a['id'] in early}
+            pending = {a['role'] for a in team['agents'] if a['id'] not in early
+                       and a['status'] in ('issued', 'active')}
+            if pending <= native_team.CHECKS:
+                unfilled = missing - pending
+                if unfilled & stale:
+                    return '需按新版本复测'
+                if team['basis'] and any(a['role'] in unfilled and a['status'] == 'accepted'
+                                         and a['basis'] and a['basis'] != team['basis'] for a in team['agents']):
+                    return '检查版本不一致'
+        if team['rejections'] and not team['pending'] and missing:
+            upstream = missing - native_team.CHECKS
+            if upstream:
+                if any(a['role'] in upstream and a['status'] == 'rejected' for a in team['agents']):
+                    return '上游退回待核实'
+                return '上游成果待核实'
+            return '退回后待复验'
+    repair = detail.get('repair', {})
+    if detail.get('manual') or repair.get('manual'):
+        return '等待人工审核'
+    if repair.get('audit_at_risk') and 'stop' not in detail:
+        return '诊断额度风险'
 
 
 def attempts(rows, details, history, prior):
@@ -192,7 +244,8 @@ def read(path, pid=None, tid=None, *, home=False):
                 rows = [t for t in view['tasks'] if not t.get('history_of')]
                 project['total'] = len(rows)
                 project['latest'] = max((t['updated'] for t in rows), default=project['created_at'])
-                project['activity'] = [{k:t[k] for k in ('id','headline','status','running')} for t in rows
+                fields = ('id','headline','status','running','native_active','attention')
+                project['activity'] = [{k:t[k] for k in fields if k in t} for t in rows
                                        if t['running'] or t['status'] not in ('completed','cancelled')]
         return response
     if not projects:
@@ -235,12 +288,14 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
         graphs[root] = dict(phase=flow['phase'], nodes=nodes, reason=flow.get('reason', '')[:320])
     parent = lambda k: parents.get(k, k)
     by_task, evidence, assigned = defaultdict(list), defaultdict(list), defaultdict(list)
-    prior, owners = {}, set()
+    prior, owners, native_tasks = {}, set(), set()
     for event in events:
         if event['project_id'] == pid:
             evidence[parent(event['task_id'])].append(event)
             if event['kind'] in ('task.create','task.amend') and isinstance(event['evidence'], str):
                 goals[event['task_id']] = event['evidence']
+            elif event['kind'] == 'dialogue.native' and event['source'] == native_team.SOURCE:
+                native_tasks.add(event['task_id'])
             elif event['kind'] == 'dialogue.accepted' or (
                     event['kind'] == 'dialogue.opened' and not event['evidence'].get('predecessor')):
                 owners.add(event['evidence']['owner'])
@@ -312,16 +367,20 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
         updated = max([t['updated_at']] + [j['updated_at'] for j in rows]
                       + [e['recorded_at'] for e in history])
         working = '、'.join(labels[j['request_id']].split(' ')[0] for j in running if j['request_id'] in labels)
+        native = t['assignments'] if key in native_tasks else ()
+        count = sum(a['status'] == 'active' for a in native)
         if team and not working:
-            count = sum(a['status']=='active' for a in team['agents'])
             working = (f'登记执行中 {count} 项' if count else '已取消' if status == 'cancelled' else
                        '验收受限' if team['restriction'] else '待回收' if team['pending'] else
                        '主控核验' if not team['required'] else '待独立验收' if team['missing'] else
                        '独立检查已登记')
-        response['tasks'].append(dict(id=key, title=t['title'], headline=headline(t['title'], goals.get(key)),
+        row = dict(id=key, title=t['title'], headline=headline(t['title'], goals.get(key)),
             status=status, updated=updated, working=working,
             edition=details[key].get('edition'), returned=details[key].get('returned'),
-            jobs=len(rows), active=len(active), running=len(running), assignments=len(assigned[key])))
+            jobs=len(rows), active=len(active), running=len(running), native_active=count, assignments=len(assigned[key]))
+        if t['status'] not in ('completed', 'cancelled') and (label := attention(details[key], native)):
+            row['attention'] = label
+        response['tasks'].append(row)
     attempts(response['tasks'], details, evidence, prior)
     rank = dict(executing=4, approval=4, unknown=4, handoff=4, running=3, cancelled=-1)
     response['tasks'].sort(key=lambda row: (-2 if 'history_of' in row else rank.get(row['status'], 2),
@@ -350,8 +409,18 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
     if 'dialogue.native' in last:
         detail['native'] = last['dialogue.native']['evidence']['owner']
     detail.update(details[key])
+    if 'repair' in detail and last['creation.start']['task_id'] == key:
+        group = last['creation.start']['evidence']
+        fields = ('summary', 'issue', 'passed', 'failed', 'audit')
+        detail['history'] = [{k: h[k] for k in fields if k in h} for h in group['history']]
+        if (group.get('contract') in contract.RETEST and group.get('task_id', key) == key
+                and group.get('project_id', pid) == pid):
+            current = last.get('creation.candidate', {})
+            candidate = current['evidence']['uid'] if current.get('task_id') == key else None
+            if issues := issue_view(group, candidate):
+                detail['issues'] = issues
     queue = [q for q in data['queue'] if q['project_id'] == pid and parent(q['task_id']) == key]
-    if len(by_task[key]) > 1 or queue:
+    if by_task[key] or queue:
         groups = (e['evidence'] for e in evidence[key] if e['kind'] == 'creation.start')
         detail['profile'] = work_profile.host(by_task[key], queue, attempts=(
             (g['uid'], bool(g.get('feedback'))) for g in groups))

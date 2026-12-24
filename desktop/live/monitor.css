@@ -535,3 +535,63 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
  .card:only-child>.bar:last-child{grid-column:3;gap:5px}
  .card:only-child>.bar:last-child small{width:100%}
 }
+
+.previewBadge{color:var(--accent);background:var(--pale);padding:3px 8px;border-radius:6px;font-size:12px;font-weight:600;white-space:nowrap}
+.mobileProject{display:none}
+.attentionList>.bar{padding:12px 22px}
+.attentionList>.bar button{font-size:12px;color:var(--accent);min-height:28px}
+.attentionItem{width:100%;justify-content:flex-start;text-align:left;border:none;border-radius:0;border-top:1px solid var(--edge);padding:12px 22px}
+.attentionItem svg{margin-left:auto;color:var(--muted)}
+.attentionItem .pill{flex:none}
+.signal{padding:11px 14px;background:#fff6e7;color:#743c0f;border-radius:9px;font-size:13px;margin:12px 0}
+.signal p{margin-top:3px}
+.execution{border:1px solid var(--edge);border-radius:12px;margin:12px 0;overflow:hidden;font-size:13px;font-variant-numeric:tabular-nums}
+.timing{padding:13px 16px;display:grid;gap:6px}
+.timing strong{font-size:14px}
+.timingTotals{color:#343f59;font-weight:600}
+.timing+.timing,.timing+.usage{border-top:1px solid var(--edge)}
+.execution .usage{margin:0;background:#f7f9fc;color:#48556d;padding:10px 16px;line-height:1.7}
+.stageBars{display:grid;gap:6px 24px;grid-template-columns:repeat(2,minmax(0,1fr));margin:4px 0}
+.stage{display:flex;align-items:center;gap:10px;color:#414d66}
+.stage span{font-size:12px;min-width:88px;max-width:55%}
+.stage meter{width:0;flex:1;min-width:32px;background:none;border:none;height:14px;max-width:100%}
+.stage meter::-webkit-meter-bar{border:0;background:#edf1f7;height:7px;border-radius:5px}
+.stage meter::-webkit-meter-optimum-value{border-radius:5px;background:#506cb8}
+.stage.repair meter::-webkit-meter-optimum-value,.stage.retest meter::-webkit-meter-optimum-value{background:#b4602d}
+.stage.review meter::-webkit-meter-optimum-value,.stage.test meter::-webkit-meter-optimum-value{background:#238169}
+.roleChecks{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0}
+.roleChecks span{border-radius:6px;font-size:12px;padding:3px 8px;font-weight:500}
+.roleChecks .recorded{background:#e1f2eb;color:#14644a}
+.roleChecks .needed{background:#fff0d9;color:#884500}
+.agentDetails{margin:8px 0 0}
+.agentDetails>summary{font-weight:600;padding-bottom:2px}
+.investigations{margin:14px 0}
+.investigations h3{margin:0}
+.issueChain{margin:8px 0;border-radius:10px;border:1px solid var(--edge);font-size:13px;overflow:hidden}
+.issueChain summary{padding:11px 14px;background:#f7f9fc;color:#3f4a65}
+.issueChain summary strong{color:var(--accent)}
+.issueChain summary small{display:inline-block;font-weight:400;margin-left:10px}
+.issueChain ol{list-style:none;padding:0 16px 0 25px}
+.issueChain li{border-left:1px solid #dae0ea;position:relative;padding:13px 0 14px 17px}
+.issueChain li:before{content:"";position:absolute;left:-4px;top:20px;width:7px;height:7px;background:#8191ab;border-radius:50%;box-shadow:0 0 0 4px #eff2f8}
+.issueChain li:first-child:before{background:var(--accent);box-shadow:0 0 0 4px var(--pale)}
+.issueChain li+li{border-top:1px solid var(--edge)}
+.issueChain dl{display:block;margin:3px 0 0}
+.issueChain dl div{display:grid;grid-template-columns:60px minmax(0,1fr);gap:8px;padding:3px 0}
+.issueChain dt{color:var(--muted)}
+.issueChain dd{white-space:pre-wrap;overflow-wrap:anywhere}
+.previousFinding{background:#f6f8fb;color:#45516a;border-radius:7px;padding:9px 12px;margin:0 0 9px}
+@container(max-width:530px){
+ .stageBars{grid-template-columns:minmax(0,1fr)}
+ .timing,.execution .usage{padding:10px 12px}
+ .issueChain summary small{display:block;margin:3px 0 0 13px}
+ .issueChain ol{padding-inline:14px}
+ .issueChain li{padding-left:11px}
+ .issueChain dl div{grid-template-columns:1fr;gap:1px}
+}
+@media(max-width:780px){
+ .mobileProject{display:block;overflow:hidden;text-overflow:ellipsis;text-align:left}
+ #attention .taskRow,#overview .taskRow{grid-template-columns:minmax(0,1fr) auto}
+ .attentionItem,.attentionList>.bar{padding:11px 14px}
+ .previewBadge{padding:2px 5px;font-size:11px}
+}
