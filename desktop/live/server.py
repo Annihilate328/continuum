@@ -24,6 +24,7 @@ from urllib.parse import parse_qsl
 
 import store
 import observer
+import run_control
 import agent_models
 import local_folder
 import project_links
@@ -35,6 +36,8 @@ FILES = {
     '/icons.js': ('../icons.js', 'text/javascript'),
     '/team_graph.js': ('team_graph.js', 'text/javascript'),
     '/team_graph.css': ('team_graph.css', 'text/css'),
+    '/operations.css': ('operations.css', 'text/css'),
+    '/operations.js': ('operations.js', 'text/javascript'),
     '/monitor.css': ('monitor.css', 'text/css'),
     '/monitor.js': ('monitor.js', 'text/javascript'),
     '/monitor_graph.js': ('monitor_graph.js', 'text/javascript'),
@@ -122,12 +125,19 @@ class Handler(BaseHTTPRequestHandler):
                                    self.headers.get('X-Continuum-Hidden') == '1')
             try:
                 pairs = parse_qsl(query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
+            except ValueError:
+                return self.reply(400, {})
+            try:
                 params = dict(pairs)
                 home = params == {'home':'1'}
-                if len(pairs) != len(params) or (not home and params.keys() - {'project', 'task'}):
+                room = params == {'operations':'1'}
+                if len(pairs) != len(params) or (not home and not room and params.keys() - {'project', 'task'}):
                     return self.reply(400, {})
-                view = observer.read(self.server.db, params.get('project'), params.get('task'), home=home)
-                return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only,
+                view = (observer.operations_view(self.server.db) if room else
+                        observer.read(self.server.db, params.get('project'), params.get('task'), home=home))
+                view['demo'] = self.server.demo
+                view['canControl'] = not self.server.review_only
+                return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only or self.server.demo,
                                             workspace=maintenance.identity()['workspace']))
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 return self.reply(503, {'error': '本机记录读取失败，请保留现场并刷新。'})
@@ -243,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = self.post_body()
             if status:
                 return self.reply(status, {})
-            if self.path not in ('/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches'):
+            if self.path not in ('/api/run-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches'):
                 return self.reply(404, {})
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(415, {})
@@ -252,6 +262,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             if self.server.review_only and self.path != '/api/local':
                 return self.reply(403, {'error': '当前只允许查看记录。'})
+            if self.path == '/api/run-control':
+                if self.headers.get_all('X-Continuum-Workspace') != [maintenance.identity()['workspace']]:
+                    return self.reply(403, {'error':'请核实工作区后重试。'})
+                with self.server.gate:
+                    return self.reply(200, run_control.change(self.server.db, cmd))
+            if self.server.demo and not (self.path == '/api/local' and cmd.get('action') in ('leave','stop')):
+                return self.reply(403, {'error':'演示窗口仅允许模拟暂停与恢复。'})
             if self.path == '/api/git/branches':
                 import git_targets
                 git_targets.refresh_branches(self.server, cmd)
@@ -347,6 +364,12 @@ def make_server(db, port=0):
     server = LocalServer(('127.0.0.1', port), Handler)
     server.db = Path(db)
     server.review_only = False
+    server.demo = False
+    if server.db.parts[-3:] == ('records', 'live', 'control.db'):
+        root = server.db.parents[2]
+        marker = root / '.continuum-demo'
+        if marker.is_file() and marker.stat().st_size < 4096:
+            server.demo = marker.read_bytes() == str(root.resolve()).encode('utf-8')
     server.gate = threading.RLock()
     server.remote_heads = {}
     server.remote_lock = threading.Lock()

@@ -27,6 +27,7 @@ internal static class Desktop
 {
     internal static readonly string Root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\');
     internal static int Port = 18769;
+    internal static bool Demo;
     internal static string Address { get { return "http://127.0.0.1:" + Port + "/"; } }
     internal static string Workspace
     {
@@ -42,18 +43,40 @@ internal static class Desktop
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) {}
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length != 0)
+            {
+                int port;
+                if (args.Length != 2 || args[0] != "--demo" || !int.TryParse(args[1], out port)
+                    || port == 18769 || port < 1025 || port > 65535)
+                    throw new Exception("演示参数无效。");
+                byte[] expected = Encoding.UTF8.GetBytes(Root);
+                foreach (string marker in new [] {".desktop-probe", ".continuum-demo"})
+                {
+                    string file = Path.Combine(Root, marker);
+                    if (!File.Exists(file) || !BytesEqual(File.ReadAllBytes(file), expected))
+                        throw new Exception("演示目录标记不匹配。");
+                }
+                string ledger = Path.Combine(Root, @"records\live\control.db");
+                if (!File.Exists(ledger) || File.Exists(Path.Combine(Root, @"records\live\access.json")))
+                    throw new Exception("演示需要独立记录库，且不能有执行配置。");
+                Port = port;
+                Demo = true;
+            }
 #if VERIFY
-            Port = int.Parse(Environment.GetEnvironmentVariable("CONTINUUM_TEST_PORT"));
-            if (Port == 18769 || Port <= 1024 || Port >= 65536) throw new Exception("测试端口无效。");
+            if (!Demo)
+            {
+                Port = int.Parse(Environment.GetEnvironmentVariable("CONTINUUM_TEST_PORT"));
+                if (Port == 18769 || Port <= 1024 || Port >= 65536) throw new Exception("测试端口无效。");
+            }
 #endif
-            string key = @"Local\Continuum-Desktop-" + Workspace;
+            string key = @"Local\Continuum-Desktop-" + Workspace + (Demo ? "-demo-" + Port : "");
             bool first;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-show"))
             using (var mutex = new Mutex(false, key, out first))
@@ -67,6 +90,13 @@ internal static class Desktop
             return Environment.ExitCode;
         }
         catch (Exception ex) { Error(ex.Message); return 1; }
+    }
+
+    private static bool BytesEqual(byte[] a, byte[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i=0; i<a.Length; i++) if (a[i] != b[i]) return false;
+        return true;
     }
 
     private static void RunWindow(EventWaitHandle signal)
@@ -103,8 +133,9 @@ internal static class Desktop
     internal static bool Start()
     {
         string args = "-I -B -X utf8 \"" + Path.Combine(Root, @"desktop\live\launch.py") + "\" --desktop";
+        if (Demo) args += " --isolated-port " + Port;
 #if VERIFY
-        args += " --isolated-port " + Port;
+        else args += " --isolated-port " + Port;
 #endif
         var info = new ProcessStartInfo(Python(), args) {
             WorkingDirectory = Root, UseShellExecute = false, CreateNoWindow = true,
@@ -133,7 +164,7 @@ internal static class Desktop
     private static bool Identity(Dictionary<string, object> response)
     {
         return (string)response["workspace"] == Workspace && (string)response["service"] == "Continuum"
-            && (int)response["api"] == 13;
+            && (int)response["api"] == 14;
     }
 
     internal static bool Available()
@@ -170,7 +201,7 @@ internal sealed partial class Workbench : Form
 
     internal Workbench(EventWaitHandle signal)
     {
-        Text = "Continuum 1.3 · 工作台";
+        Text = Desktop.Demo ? "Continuum 1.3 · 演示工作台" : "Continuum 1.3 · 工作台";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -209,6 +240,52 @@ internal sealed partial class Workbench : Form
         return uri == Desktop.Address || uri.StartsWith(Desktop.Address + "#", StringComparison.Ordinal);
     }
 
+#if VERIFY
+    private async Task VerifyLanding(CoreWebView2 core)
+    {
+        core.Navigate(Desktop.Address);
+        string ready = "false";
+        for (int i=0; i<150; i++)
+        {
+            await Task.Delay(120);
+            if (!Document(core.Source)) continue;
+            ready = await core.ExecuteScriptAsync(
+                "document.querySelector('#title')?.textContent.trim() === '运行总览' && " +
+                "['monitor','meter','agents','timeline','watch','tokens','alerts'].every(" +
+                "p => !!document.querySelector('#opsNav [data-page=\"'+p+'\"]')) && " +
+                "!!document.querySelector('#home') && !!document.querySelector('#opsRoom') && " +
+                "location.hash === '#monitor'");
+            if (ready == "true") break;
+        }
+        if (ready != "true") throw new Exception("运行总览未载入。");
+        foreach (double zoom in new double[] {1.0, 1.25, 1.5})
+        {
+            browser.ZoomFactor = zoom;
+            await Task.Delay(200);
+            string ok = await core.ExecuteScriptAsync(
+                "document.documentElement.scrollWidth <= innerWidth + 1 && " +
+                "document.querySelector('#title')?.textContent.trim() === '运行总览'");
+            if (ok != "true") throw new Exception("缩放检查失败 " + zoom);
+        }
+        if (Document(Desktop.Address+"api/observe") || Document("file:///") ||
+            Document("javascript:void(0)")) throw new Exception("导航边界异常。");
+        var blocked = new TaskCompletionSource<bool>();
+        core.NavigationStarting += (s,e) => { if (e.Uri.Contains("invalid.invalid")) blocked.TrySetResult(e.Cancel); };
+        core.Navigate("https://invalid.invalid/");
+        if (await Task.WhenAny(blocked.Task, Task.Delay(2500)) != blocked.Task || !blocked.Task.Result)
+            throw new Exception("未拒绝外部导航。");
+        WindowState = FormWindowState.Minimized;
+        File.WriteAllText(Path.Combine(Desktop.Root, "ready.txt"), Handle.ToString() + "|" +
+            (started?"started":"reused") + "|" + Process.GetCurrentProcess().WorkingSet64.ToString());
+        for (int i=0; i<200; ++i)
+        {
+            await Task.Delay(100);
+            if (File.Exists(Path.Combine(Desktop.Root, "exit.txt"))) { Close(); return; }
+        }
+        throw new Exception("测试等待超时。");
+    }
+#endif
+
     private async Task Open()
     {
         if (String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()))
@@ -238,7 +315,7 @@ internal sealed partial class Workbench : Form
         core.NavigationStarting += (s,e) => {
             if (Document(e.Uri) && !e.IsRedirected) return;
             e.Cancel = true;
-            if (!e.IsUserInitiated || e.IsRedirected || !Document(core.Source) ||
+            if (Desktop.Demo || !e.IsUserInitiated || e.IsRedirected || !Document(core.Source) ||
                 !Regex.IsMatch(e.Uri, @"\Acodex://threads/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\z")) return;
             try { Process.Start(new ProcessStartInfo(e.Uri) {UseShellExecute=true}); }
             catch (Exception) { status.Text = "无法打开 Codex，请检查本机应用。"; }
@@ -266,7 +343,8 @@ internal sealed partial class Workbench : Form
         status.Text = (started ? "本机查看服务已启动" : "已复用本机查看服务") +
             "   ·   服务可能被其他窗口使用，关闭窗口会保留服务和任务。";
 #if VERIFY
-        await Verify(core);
+        if (Desktop.Demo) await VerifyLanding(core);
+        else await Verify(core);
 #else
         core.Navigate(Desktop.Address);
 #endif

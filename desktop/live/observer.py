@@ -11,6 +11,8 @@ import jobs
 import native_team
 import dispatch_queue
 import oversight
+import operations
+import run_control
 import project_links
 import retry_policy
 import store
@@ -223,6 +225,55 @@ def attempts(rows, details, history, prior):
             d.setdefault('attempts', []).append(dict(id=old['id'], updated=old['updated'], jobs=old['jobs'],
                                                      reason=details[old['id']]['stop']))
             turn = prior.get((d['owner'], turn))
+
+
+def _operations(project, data, runs, pid):
+    events = oversight._DisplayEvents(data['events'])
+    project['contextPolicy'] = agent_models.selection(events, pid, agent_models.CONTEXT)['context']
+    project['ops'] = operations.rows(data, runs, pid, file_status=lambda history: file_work(history)[0])
+    histories = defaultdict(list)
+    for event in events:
+        if event['project_id'] == pid:
+            histories[event['task_id']].append(event)
+    for row in project['ops']:
+        view = context_view(histories[row['id']])
+        # Expose only the meter fields. Never copy transfer payloads to the dashboard.
+        fields = ('at', 'observed_at', 'used', 'window', 'threshold', 'trigger', 'reason',
+                  'action', 'detail', 'remaining', 'stage', 'owner')
+        row['monitoring'] = {key: {k: value[k] for k in fields if k in value}
+                             for key, value in view.items()}
+
+
+def operations_view(path):
+    """One local snapshot and at most one read per linked project, with no host polling."""
+    data, runs = snapshot(path, links=True)
+    projects, trash = [], []
+    for item in data['projects']:
+        if item['status'] == 'trashed':
+            trash.append(item)
+            continue
+        projects.append(item)
+        if not item.get('linked'):
+            _operations(item, data, runs, item['id'])
+            continue
+        try:
+            with project_links.source(path, item['root'], item['runtime'], item) as (db, foreign):
+                linked, work = project_links.records(db, foreign)
+                # A global hold can be recorded under a different project. Read only
+                # its version and boolean, never another project's reason or history.
+                hold = db.execute("""SELECT id,json_extract(evidence,'$.paused') FROM events
+                    WHERE kind='control.global' ORDER BY id DESC LIMIT 1""").fetchone()
+                retained = linked['events'].settings.get('control.global', (0, 0))
+                paused = hold[1] if hold and hold[0] > retained[0] else retained[1]
+                item['sourcePaused'] = foreign['status'] == 'paused' or bool(paused)
+            _operations(item, linked, work, foreign['id'])
+        except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
+            item.update(unavailable=True, ops=[])
+    control = run_control.state(data)
+    return dict(projects=projects, trash=trash, tasks=[], detail=None, ledger=str(path),
+                control=control, paused=control['paused'], roles=agent_models.ROLES, channels=oversight.CHANNELS,
+                initial=dict(models=contract.DEFAULTS, context=agent_models.DEFAULT_CONTEXT,
+                             repair=retry_policy.preferences(oversight._DisplayEvents(data['events']), None)))
 
 
 def read(path, pid=None, tid=None, *, home=False):

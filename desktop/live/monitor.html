@@ -7,15 +7,17 @@
   <link rel="icon" href="/favicon.svg">
   <link rel="stylesheet" href="/team_graph.css">
   <link rel="stylesheet" href="/monitor.css">
+  <link rel="stylesheet" href="/operations.css">
   <script src="/icons.js" defer></script>
   <script src="/team_graph.js" defer></script>
   <script src="/monitor_graph.js" defer></script>
+  <script src="/operations.js" defer></script>
   <script src="/monitor.js" defer></script>
 </head>
 <body>
   <header>
-    <button id="brand" data-page="home" aria-label="返回首页"><img class="brand" src="/continuum.svg" width="145" height="30" alt="Continuum"></button>
-    <span class="versionBadge">1.3</span>
+    <button id="brand" data-page="monitor" aria-label="返回首页"><img class="brand" src="/continuum.svg" width="145" height="30" alt="Continuum"></button>
+    <span class="versionBadge">1.3</span><span id="demoBadge" hidden>演示数据</span>
     <button id="toggleRail" data-icon="panel" aria-label="收起项目栏" title="收起项目栏" aria-controls="rail" aria-expanded="true"></button>
     <strong id="project">Continuum</strong><span id="linked" hidden>只读关联</span>
     <div class="spring"></div><span id="sync" role="status">读取本机记录中</span>
@@ -26,7 +28,8 @@
   <div id="notice" role="alert" hidden></div>
   <div class="shell">
     <aside id="rail">
-      <button id="home" data-page="home" data-icon="home">首页</button>
+      <nav id="opsNav" aria-label="运行监控"></nav>
+      <button id="home" data-page="home" data-icon="home">项目管理</button>
       <div class="bar"><h2>我的项目</h2>
         <button id="add" data-icon="plus" title="添加项目" aria-label="添加项目" disabled></button></div>
       <nav id="projects" aria-label="项目列表"></nav>
@@ -42,10 +45,11 @@
     </aside>
     <main>
       <div class="summary">
-        <h1 id="title">首页</h1><button hidden id="addHome" class="primary" data-icon="plus">添加项目</button><span id="path" class="muted"></span>
+        <h1 id="title">运行总览</h1><div id="opsToolbar" hidden></div><button hidden id="addHome" class="primary" data-icon="plus">添加项目</button><span id="path" class="muted"></span>
       </div>
       <section id="missing" class="empty" hidden></section>
       <div id="dashboard" class="scroll" hidden>
+        <div id="opsRoom" hidden></div>
         <div id="landing" hidden>
           <div class="panel status"><div class="stats" id="summaryStats"></div><small id="partial" hidden>只读记录暂不可用，任务统计仅含已读取的项目。</small></div>
           <div class="bar shelf"><h2 id="shelfTitle">我的项目</h2>

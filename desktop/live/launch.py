@@ -168,7 +168,7 @@ def main():
         return
     port = args.isolated_port or PORT
     state,opened=inspect_endpoint(port)
-    reason={'occupied':'端口 18769 上是其他工作区或服务。请核对原窗口，未启动第二个服务。',
+    reason={'occupied':'端口 18769 上是其他工作区、旧版本或其他服务。请先核对原窗口，未启动第二个服务。',
             'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
     if args.desktop:
         if state in reason:

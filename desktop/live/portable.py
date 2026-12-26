@@ -17,7 +17,7 @@ dispatch_queue goal_match goals git_workspace remote_display tracking_state git_
 git_targets push_refs git_recovery push_outcome home_approvals jobs launch local_folder maintenance
 memory_digest memory_scope node_runtime operator_prompt orchestrator oversight portable preset_checks
 project_inventory project_memory quality resource_advice resource_pool resources share_monitor share_evidence
-roadmap server store team_load team_pacing team_rules
+roadmap operations run_control server store team_load team_pacing team_rules
 git_batch source_manifest startup_status restart_guard template_access template_migration scope_names scope_history scope_proposal
 build_identity check_matrix release_checks workspace_index version_alignment workspace_package version_delta wait_metrics workspaces
 """.split()

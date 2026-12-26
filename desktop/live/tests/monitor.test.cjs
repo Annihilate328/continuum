@@ -150,7 +150,7 @@ test('Overview scopes counts to primary tasks and separates actual running turns
 test('Native plans, receipts and blocked work stay distinct and escaped', () => {
   const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
   const render = require('node:vm').runInNewContext(
-    clip('const esc =','const date =') + clip('const threadLink =','const elapsed =') +
+    clip('const esc =','const date =') + 'const state={demo:false};\n' + clip('const threadLink =','const elapsed =') +
     clip('function nativeTeam(', 'function detailMarkup(') + '\n' + 'nativeTeam', {Visual:{}});
   const plan = {plans:[{label:'综合任务',reason:'<script>'}],planned:['独立验收'],gaps:['独立验收'],agents:[]};
   assert.match(render(plan,'running'),/待独立验收[\s\S]*尚无子 Agent 登记/);
@@ -233,7 +233,7 @@ test('Issue timeline separates prior findings, current hypothesis, unavailable d
 test('Historic approvals before cutoff never look like a current pass', () => {
   const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
   const render = require('node:vm').runInNewContext(
-    clip('const esc =','const date =') + clip('const threadLink =','const elapsed =') +
+    clip('const esc =','const date =') + 'const state={demo:false};\n' + clip('const threadLink =','const elapsed =') +
     clip('function nativeTeam(', 'function detailMarkup(') + '\nnativeTeam', {Visual:{}});
   const team={planned:['独立验收'],plans:[],gaps:['独立验收'],profile:{before_cutoff:['old'],hint:'<hint>'},
     agents:[{id:'old',title:'review',label:'独立验收',status:'accepted',basis:'v1'}]};
@@ -250,7 +250,7 @@ test('Historic approvals before cutoff never look like a current pass', () => {
 function detailRenderer() {
   const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
   const render = require('node:vm').runInNewContext(
-    clip('const esc =','let group =') + clip('const threadLink =','const elapsed =') +
+    clip('const esc =','let group =') + 'const state={demo:false};\n' + clip('const threadLink =','const elapsed =') +
     clip('function jobUsage(', 'const cards =') + '\ndetailMarkup', {Visual:{icon:()=>''}});
   return render;
 }
@@ -345,6 +345,7 @@ test('Retry and background refresh preserve the selected linked project and task
   const routes=[], urls=[];
   const panel={dataset:{},replaceChildren(){},classList:{toggle(){}},querySelector(){return null;}};
   const context={
+    ControlRoom:{has:()=>false},
     URLSearchParams, cards:new Map(), clearTimeout(){}, setTimeout(fn){context.poll=fn;},
     location:{hash:'#overview?p=first',pathname:'/',search:''}, document:{hidden:false},
     history:{pushState(s,t,url){urls.push(url);},replaceState(s,t,url){urls.push(url);}},

@@ -40,6 +40,7 @@ def main(tmp, sdk):
     root = tmp / '独立窗口 核查'
     assemble(sdk, root, probe=True)
     (root / '.desktop-probe').write_text(str(root), encoding='utf8')
+    (root / '.continuum-demo').write_text(str(root), encoding='utf8')
     port = free_port()
     url = f'http://127.0.0.1:{port}/'
     project = tmp / '测试项目'
@@ -54,9 +55,27 @@ def main(tmp, sdk):
     item = record(['--connect','--request-id',str(uuid4())],dict(goal='中文验收', profile='simple', reason='核对'))
     tid = item['task']
     env['CONTINUUM_TEST_ROUTE'] = '#task?p=' + item['project'] + '&t=' + tid
+    def rejected_demo(*args):
+        failed = root / 'failed.txt'
+        assert subprocess.run([root/'Continuum.exe', '--demo', *args], env=env, cwd=root,
+                              timeout=12).returncode == 1
+        assert failed.is_file()
+        failed.unlink()
+
+    for invalid in ('1024', '18769', '65536', 'abc'):
+        rejected_demo(invalid)
+    marker = root / '.continuum-demo'
+    marker.write_text(str(root) + '\n', encoding='utf8')
+    rejected_demo(str(port))
+    marker.write_text(str(root), encoding='utf8')
+    access = db.with_name('access.json')
+    access.write_text('{}', encoding='utf8')
+    rejected_demo(str(port))
+    access.unlink()
     api = url+'api/observe?project='+item['project']+'&task='+tid
     def run(folder=root):
-        return subprocess.Popen([folder/'Continuum.exe'],env=env,cwd=folder)
+        args = ['--demo', str(port)] if folder == root else []
+        return subprocess.Popen([folder/'Continuum.exe', *args],env=env,cwd=folder)
     def stop():
         try:
             with urlopen(api, timeout=3) as reply:
@@ -113,12 +132,38 @@ def main(tmp, sdk):
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(6)
+        # Restart the service after removing the demo marker. The server reads
+        # the marker at startup, so reusing the demo service would mask this path.
+        stop()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                with urlopen(url + 'api/identity', timeout=1):
+                    pass
+            except OSError:
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError('演示服务未退出')
+        (root / '.continuum-demo').unlink()
+        proc = subprocess.Popen([root/'Continuum.exe'], env=env, cwd=root)
+        try:
+            handle, state, memory = wait_for(ready, proc).split('|')
+            assert state == 'started'
+            with urlopen(url + 'api/observe?operations=1', timeout=5) as response:
+                assert not json.load(response)['demo']
+            done.touch()
+            assert proc.wait(12) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(6)
         assert len(store.snapshot(db)['tasks'])==1
         record(['--record','--task',tid],dict(action='task.transition',status='completed',
                                              expected_version=2,evidence='已核实'))
         print('WebView2 x64 / seconds to tested render and window working set MiB',
               dict(cold=cold,warm=warm,after_crash=restarted))
-        print('Chinese text, 100/125/150% zoom, navigation, activation, service reuse, port collision, missing DLL, task continuity OK')
+        print('演示总览、普通窗口任务深链与中文详情、100/125/150% 缩放、导航限制、窗口激活、服务复用、端口冲突、缺件和任务连续性通过')
     finally:
         stop()
         time.sleep(2)

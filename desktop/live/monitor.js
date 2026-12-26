@@ -37,7 +37,7 @@ async function copy(value, title) {
 }
 const page = crypto.randomUUID();
 const modes = {off:'关闭', notice:'仅提醒', ask:'交接前确认', auto:'授权内自动交接'};
-const threadLink = (id, title) => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+const threadLink = (id, title) => !state?.demo && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
   ? `<a href="codex://threads/${id}" title="${id}">${title} ↗</a>` : '';
 const elapsed = job => {
   const live = ['starting','running'].includes(job.status);
@@ -566,7 +566,7 @@ $('landing').onclick = e => {
   if (jump) openTask(jump,task,false,{group:'all'});
 };
 
-const pageNames = {home:'首页',overview:'项目总览',task:'任务列表',versions:'Git 版本',settings:'协作设置'};
+const pageNames = {...ControlRoom.names,home:'项目管理',overview:'项目总览',task:'任务列表',versions:'Git 版本',settings:'协作设置'};
 let gitView = {};
 function gitOptions(params) {
   const tab = params.get('tab');
@@ -645,10 +645,11 @@ function overview(rows) {
 
 function displaySection(force) {
   const p = choice(), error = state.linkError || missing;
-  const home = section==='home';
+  const home = section==='home', room = ControlRoom.has(section);
+  ControlRoom.render(section,state);
   $('landing').hidden = !home;
   $('home').setAttribute('aria-current',String(home));
-  $('path').hidden = home;
+  $('path').hidden = home || room;
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
   $('pages').hidden = !p;
@@ -656,11 +657,11 @@ function displaySection(force) {
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));
-  $('missing').hidden = home || (!!p && !error);
+  $('missing').hidden = home || room || (!!p && !error);
   if (!$('missing').hidden) update('missing',error ? `${esc(error)} <button id="recover">${state.linkError ? '重新读取' : p ? '返回项目总览' : '返回首页'}</button>` :
     state.readonly ? '目前没有可查看的项目。' : '点我的项目旁的 ＋，添加项目或只读关联。');
   const tasks = section==='task' && p && !error;
-  $('dashboard').hidden = !home && (!p || !!error || tasks);
+  $('dashboard').hidden = !room && !home && (!p || !!error || tasks);
   $('columns').hidden = $('totals').hidden = !tasks;
   $('git').hidden = !['overview','versions'].includes(section);
   $('overview').hidden = section!=='overview';
@@ -696,7 +697,7 @@ compactRail.addEventListener('change', () => placePages($('pages')));
 
 function render(force) {
   const project = choice();
-  $('project').textContent = project ? project.name : section==='home' ? '项目管理' : '尚无项目';
+  $('project').textContent = project ? project.name : ControlRoom.has(section) ? '运行监控' : section==='home' ? '项目管理' : '尚无项目';
   $('path').textContent = project ? project.root : '可以先添加目录，也可以直接在原对话里开始。';
   $('path').title = project?.root || '';
   $('linked').hidden = !project?.linked;
@@ -781,7 +782,8 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
   clearTimeout(timer);
   if (push) remember();
   const params = new URLSearchParams();
-  if (nextPage==='home') { project=null; params.set('home','1'); }
+  if (ControlRoom.has(nextPage)) { project=null; params.set('operations','1'); }
+  else if (nextPage==='home') { project=null; params.set('home','1'); }
   else if (project) params.set('project',project);
   if (task && nextPage==='task') params.set('task',task);
   try {
@@ -850,7 +852,7 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
       if (gitView.ref) selection.set('ref',gitView.ref);
       if (gitView.offset) selection.set('offset',gitView.offset);
     }
-    const hash = section==='home' ? '#home' : next.project ? '#'+section+'?'+selection : '';
+    const hash = ControlRoom.has(section) ? '#'+section : section==='home' ? '#home' : next.project ? '#'+section+'?'+selection : '';
     if (!missing && (location.hash !== hash || !history.state || history.state.workspace !== next.workspace)) {
       history[push && location.hash !== hash ? 'pushState' : 'replaceState']({...saved,workspace:next.workspace},'',location.pathname+location.search+hash);
     }
@@ -1449,7 +1451,7 @@ window.addEventListener('pagehide', () => {
 function fromLink() {
   const [name,query] = location.hash.slice(1).split('?');
   const params = new URLSearchParams(query);
-  return refresh(params.get('p'),params.get('t'),true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'home',false,name==='versions'?{...history.state,git:gitOptions(params)}:history.state);
+  return refresh(params.get('p'),params.get('t'),true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'monitor',false,name==='versions'?{...history.state,git:gitOptions(params)}:history.state);
 }
 window.addEventListener('hashchange', fromLink);
 document.addEventListener('click', e => {
@@ -1457,6 +1459,7 @@ document.addEventListener('click', e => {
   if (!b || stopped) return;
   const {page,hash,group:filter,task} = b.dataset;
   if (hash) return copy(hash,'提交号');
+  if (ControlRoom.handle(b,section,state)) return;
   if (page==='home') { homeFilter='all'; $('projectSearch').value=''; return refresh(null,null,false,'home',true); }
   if (page) {
     if (page !== section || missing) {

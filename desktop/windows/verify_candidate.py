@@ -79,6 +79,12 @@ def verify(program, skill, tmp):
         def view():
             with urlopen(url+'/api/observe?project='+pid+'&task='+tid,timeout=5) as r:
                 return json.load(r)
+        def operation():
+            with urlopen(url+'/api/observe?operations=1', timeout=5) as r:
+                page = json.load(r)
+            assert not page['demo'] and len(page['projects']) == 1
+            assert len(page['projects'][0]['ops']) == 1
+            return page['projects'][0]['ops'][0]
         base = view()
         assert base['detail']['team']['rejections']==1
         cmd = dict(project_id=pid,created_at=base['projects'][0]['created_at'],revision=0,
@@ -106,6 +112,11 @@ def verify(program, skill, tmp):
             stopped=True,can_finish=False,hook=dict(turn=turn,code=code),projects=projects))
         assert grant['action']=='create_once' and grant['remaining']==0 and str(entry.parent/'SKILL.md') in grant['request']['prompt']
         assert view()['tasks'][0]['status']=='handoff'
+        pending = operation()
+        assert pending['status']=='handoff' and pending['owner'] is None
+        assert pending['transfers'][-1]['stage']=='frozen'
+        assert pending['transfers'][-1]['percent']==80
+        assert any(a['kind']=='transfer' for a in pending['alerts'])
         args = ['--root',root,'--ticket',grant['ticket']]
         call(owner,entry/'handoff.py',['bind',*args,'--target',target])
         assert call(target,entry/'handoff.py',['accept',*args])['action']=='accepted'
@@ -123,6 +134,13 @@ def verify(program, skill, tmp):
         assert result['detail']['team']['basis']=='v2' and result['detail']['team']['rejections']==1
         assert result['detail']['monitoring']['transfer']['owner']==target
         assert grant['ticket'] not in json.dumps(result) and code not in json.dumps(result)
+        finished = operation()
+        assert finished['status']=='completed' and finished['owner']==target
+        assert [t['stage'] for t in finished['transfers']]==['frozen','accepted']
+        assert not any(a['kind']=='transfer' for a in finished['alerts'])
+        assert finished['transfers'][-1]['source']==owner
+        assert not finished['usage'] and len(finished['agents'])==2
+        assert all(secret not in json.dumps([pending,finished]) for secret in (code,grant['ticket']))
         data=state()
         assert not data['jobs'] and sum(e['status']=='completed' for e in data['events'])==1
         print('Combined archives: threshold, frozen, one transfer, rejected v1, retested v2, one closure OK')
