@@ -1,4 +1,6 @@
 """Offline exercise of the health study with simulated time. Never a live soak pass."""
+from contextlib import redirect_stdout
+from io import StringIO
 from datetime import datetime
 import json
 from pathlib import Path
@@ -62,6 +64,8 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(self.lead.lead(0)['action'],'review')
 
     def record(self,lead,i):
+        with redirect_stdout(StringIO()):
+            lead.review(i,0)
         return health.note(lead,i,dict(finding='临时数据核验',evidence='样本与区间核对',next='复核异常恢复'))
 
     def test_prepared_is_dormant(self):
@@ -82,6 +86,34 @@ class HealthTest(unittest.TestCase):
         self.assertTrue(rows[0]['ok'],rows)
         with self.assertRaises(ValueError):
             health.observe(self.root,self.lead.spec)
+
+    def test_review_order_and_owner(self):
+        self.first()
+        with self.assertRaises(ValueError):
+            self.lead.review(0,1)
+        counts=self.record(self.lead,0)['coverage']
+        self.assertEqual(counts['reviewed'],1)
+        self.assertGreater(counts['remaining'],0)
+        with self.assertRaises(ValueError):
+            health.incomplete(self.lead,0)
+        with self.assertRaises(ValueError):
+            self.lead.review(0,1)
+        with self.assertRaises(ValueError):
+            health.coverage(self.lead,0,self.worker.sid)
+        self.assertFalse((self.root/(self.job+'-stop.json')).exists())
+
+    def test_no_signal_cooperative_exit(self):
+        self.first()
+        item=next(health.batches(self.lead.spec,0))
+        with patch.object(health,'batches',return_value=[item]):
+            self.record(self.lead,0)
+            decision=health.incomplete(self.lead,0)
+        self.assertFalse(decision['delivered'])
+        with self.assertRaises(app.RunStopped):
+            self.worker.listen(0)
+        with self.assertRaises(app.RunStopped):
+            self.lead.status()
+        self.assertFalse((self.root/(self.job+'-delivery.json')).exists())
 
     def test_corruption_rejected(self):
         self.tick(2)

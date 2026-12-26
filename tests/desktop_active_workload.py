@@ -481,7 +481,7 @@ class Case:
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=("prepare","prepare-health","note","start","hello","attach","take","recover","listen",
+    parser.add_argument("action", choices=("prepare","prepare-health","note","incomplete","start","hello","attach","take","recover","listen",
                                            "answer","lead","batch","freeze","status"))
     parser.add_argument("job")
     parser.add_argument("params", nargs="*")
@@ -496,6 +496,9 @@ def main():
         mode, project, seed = a.params
         return setup(root,a.job,mode,project,int(seed))
     case = Case(root,a.job,os.environ.get("CODEX_THREAD_ID"))
+    if a.action == "incomplete":
+        check(case.health and len(a.params)==1)
+        return case.health.incomplete(case,int(a.params[0]))
     if a.action == "note":
         check(case.health and len(a.params)==1)
         return case.health.note(case, int(a.params[0]), json.loads(sys.stdin.buffer.read(16384).decode("utf-8-sig")))
