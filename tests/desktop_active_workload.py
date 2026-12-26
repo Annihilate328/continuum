@@ -100,6 +100,12 @@ class Case:
         check(self.profile["request"] == self.spec["request"] and self.profile["mode"] in ("trial", "soak"))
         check(self.profile["manifest"] == digest(load(root, job+".json")))
         check(self.profile.get("review_batch", BATCH) == BATCH)
+        self.health = None
+        if self.spec.get("workload"):
+            import console_soak
+            check(self.profile.get("workload") == self.spec["workload"] and self.profile["mode"]=="soak")
+            console_soak.validate_spec(self.spec)
+            self.health = console_soak
         self.rounds = PER_LEAD + 1 if self.profile["mode"] == "soak" else 1
 
     def read(self):
@@ -133,7 +139,11 @@ class Case:
 
     def start(self):
         self.check_active()
-        text = start_text(self.job, self.spec, self.profile)
+        if self.health:
+            self.health.fresh(self)
+            text = self.health.brief(self, HERE)
+        else:
+            text = start_text(self.job, self.spec, self.profile)
         pin = self.write_artifact(self.name, text.encode())
         s = self.save(dict(sha256=pin), "plan", goal="audit", inputs=self.profile["manifest"],
                       check="independent checks", limits="one live worker", writes=[], needs=[], limit=1)
@@ -172,6 +182,11 @@ class Case:
         i = 3 - status["remaining"]
         check(1 <= i <= 3 and digest(load(self.root, f"{self.job}-frozen-{i-1}.md")) == status["sha256"])
         state = self.read()
+        expected = self.spec["request"]
+        if self.health:
+            note = self.health.read_note(self, i-1, status["source"])
+            expected = self.health.sha(self.health.packed(note))
+            check((state["board"]["receipt"] if recover else state["board"])["transfer"] == expected)
         if not recover:
             check(state["frozen"] and state["sha256"] == status["sha256"])
             self.save(state, "take", ticket=ticket, proof=self.spec["request"])
@@ -180,7 +195,7 @@ class Case:
             state = self.read()
         board, job, run, epoch = self.current(state)
         receipt = board["receipt"]
-        check(epoch == i and receipt["transfer"] == self.spec["request"] and receipt["source"] == status["source"]
+        check(epoch == i and receipt["transfer"] == expected and receipt["source"] == status["source"]
               and receipt["sha256"] == status["sha256"] and receipt["target"] == self.sid
               and receipt["ticket_prefix"] == ticket[:8] and "query" in job and run["seq"] == 1+(i-1)*self.rounds)
         return dict(epoch=i, worker=run["thread"], recovered=recover, checkpoint=state["sha256"])
@@ -248,20 +263,23 @@ class Case:
         view = self.worker_view()
         check(not view["paused"] and not view["stopping"])
         i, seq, reply = view["epoch"], view["seq"], view["guidance"]
-        if not i:
-            check(seq == 1 and reply_id == "initial" and not reply)
-            threshold = 995
+        if self.health:
+            result = self.health.result(self, view, reply_id)
         else:
-            check(reply["reply_id"] == reply_id and reply["epoch"] == i)
-            challenge = json.loads(reply["reason"])
-            check(challenge["owner"] == view["owner"] and challenge["seq"] == seq and challenge["epoch"] == i)
-            threshold = challenge["minimum"]
-        raw = load(self.root, f"{self.job}-{i}.txt")
-        check(digest(raw) == self.spec["hashes"][i])
-        values = [int(line) for line in raw.splitlines()]
-        result = dict(worker=self.sid, owner=view["owner"], epoch=i, seq=seq, reply=reply_id,
-                      count=sum(1 for x in values if x >= threshold), total=sum(values),
-                      rows=len(values), minimum=threshold, source=digest(raw))
+            if not i:
+                check(seq == 1 and reply_id == "initial" and not reply)
+                threshold = 995
+            else:
+                check(reply["reply_id"] == reply_id and reply["epoch"] == i)
+                challenge = json.loads(reply["reason"])
+                check(challenge["owner"] == view["owner"] and challenge["seq"] == seq and challenge["epoch"] == i)
+                threshold = challenge["minimum"]
+            raw = load(self.root, f"{self.job}-{i}.txt")
+            check(digest(raw) == self.spec["hashes"][i])
+            values = [int(line) for line in raw.splitlines()]
+            result = dict(worker=self.sid, owner=view["owner"], epoch=i, seq=seq, reply=reply_id,
+                          count=sum(1 for x in values if x >= threshold), total=sum(values),
+                          rows=len(values), minimum=threshold, source=digest(raw))
         final = seq == 1+3*self.rounds
         event = feedback_event(view["token"], result, final)
         check(self.worker_view() == view)
@@ -283,6 +301,8 @@ class Case:
         return max(0, math.ceil(INTERVAL - elapsed))
 
     def verify_result(self, value, run, owner, i, seq, reply):
+        if self.health:
+            return self.health.verify(self, value, run, owner, i, seq, reply)
         check(set(value) == {"epoch","seq","worker","owner","source","reply","minimum","rows","count","total"})
         check(value["epoch"] == i and value["seq"] == seq and value["worker"] == run["thread"]
               and value["owner"] == owner and value["source"] == self.spec["hashes"][i])
@@ -334,13 +354,15 @@ class Case:
                 if seq == 1+i*self.rounds:
                     if i == 3:
                         return self.finish(s, j, run)
-                    return dict(action="review", epoch=i, batches=SIZES[i]//BATCH, worker=run["thread"], seq=seq)
+                    batches = len(list(self.health.batches(self.spec,i))) if self.health else SIZES[i]//BATCH
+                    return dict(action="review", epoch=i, batches=batches, worker=run["thread"], seq=seq)
             if "query" in j:
                 check(i > 0 and 1+(i-1)*self.rounds <= seq < 1+i*self.rounds)
                 delay = self.delay(j, i)
                 if delay > 0:
                     return self.wait_until_due(s, "lead", timeout)
-                choice = compact(dict(owner=self.sid, epoch=i, seq=seq+1, minimum=900+secrets.randbelow(100),
+                choice = compact(self.health.question(self, i, seq+1) if self.health else
+                                 dict(owner=self.sid, epoch=i, seq=seq+1, minimum=900+secrets.randbelow(100),
                                       nonce=secrets.token_hex(12)))
                 self.save(s, "guide", question_id=j["query"]["question_id"], reason=choice,
                           proof=self.spec["request"])
@@ -354,6 +376,9 @@ class Case:
         _, j, run, i = self.current(state)
         check(i == epoch and i < 3 and "query" in j and run["seq"] == 1+i*self.rounds)
         if batch is not None:
+            self.check_active()
+            if self.health:
+                return self.health.batch(self, i, batch)
             values = data(self.root, self.spec, i)
             check(0 <= batch*BATCH < len(values))
             part = values[batch*BATCH:(batch+1)*BATCH]
@@ -362,7 +387,11 @@ class Case:
             return dict(epoch=i, batch=batch, rows=len(part), audit995=score(part)[0], total=score(part)[1])
         self.retain(j, run, i)
         check(handoff.pending(self.root)["action"] == "clear")
-        frozen = self.save(state, "freeze", target="ticket", proof=self.spec["request"])
+        proof = self.spec["request"]
+        if self.health:
+            note = self.health.read_note(self, i, self.sid)
+            proof = self.health.sha(self.health.packed(note))
+        frozen = self.save(state, "freeze", target="ticket", proof=proof)
         sha = self.write_artifact(f"{self.job}-frozen-{i}.md", load(self.root, self.name))
         check(sha == frozen["sha256"])
         return dict(action="frozen", checkpoint=self.name, sha256=sha, epoch=i,
@@ -409,10 +438,15 @@ class Case:
             check(digest(body) == receipt["digest"])
             self.verify_result(recorded["result"], run, leads[epoch], epoch, seq, recorded["guide"])
             hashes.append(digest(raw))
-        scores = [score(data(self.root, self.spec, i)) for i in range(4)]
+        if self.health:
+            self.check_active()
+            result = self.health.product(self, leads, decisions)
+        else:
+            scores = [score(data(self.root, self.spec, i)) for i in range(4)]
+            result = dict(threshold=995, rows=sum(SIZES), count=sum(c for c,_ in scores),
+                          total=sum(t for _,t in scores))
         final = dict(job=self.job, request=self.spec["request"], mode=self.profile["mode"], leads=leads,
-                     worker=run["thread"], attempts=j["attempts"], replies=hashes, threshold=995,
-                     rows=sum(SIZES), count=sum(c for c,_ in scores), total=sum(t for _,t in scores))
+                     worker=run["thread"], attempts=j["attempts"], replies=hashes, **result)
         if j["state"] == "review":
             self.save(state, "accept", reason="all receipts and raw data checked", proof=digest(encoded(final)))
         else:
@@ -435,6 +469,10 @@ class Case:
             raw = load(self.root,dest.name)
             final = json.loads(raw)
             check(j["state"] == "accepted" and j["decisions"][-1]["proof"] == digest(raw))
+            if self.health:
+                check(final["report"]==self.job+"-health.html" and
+                      self.health.sha(self.health.content(self.root/final["report"])) == final["report_sha256"])
+                progress.update(report=final["report"], report_sha256=final["report_sha256"])
             return dict(action="delivered", sha256=digest(raw), file=dest.name, **progress,
                         rows=final["rows"], count=final["count"], total=final["total"])
         delay = self.delay(j,progress["epoch"])
@@ -443,17 +481,24 @@ class Case:
 
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument("action", choices=("prepare","start","hello","attach","take","recover","listen",
+    parser.add_argument("action", choices=("prepare","prepare-health","note","start","hello","attach","take","recover","listen",
                                            "answer","lead","batch","freeze","status"))
     parser.add_argument("job")
     parser.add_argument("params", nargs="*")
     a = parser.parse_args()
     root = Path.cwd().resolve()
     check(valid_project(root) and not root.is_relative_to(HERE.parents[1]) and re.fullmatch("AC-[A-F0-9]{8}",a.job))
+    if a.action == "prepare-health":
+        import console_soak
+        project, = a.params
+        return console_soak.prepare(root, a.job, project, handoff, write_new, encoded)
     if a.action == "prepare":
         mode, project, seed = a.params
         return setup(root,a.job,mode,project,int(seed))
     case = Case(root,a.job,os.environ.get("CODEX_THREAD_ID"))
+    if a.action == "note":
+        check(case.health and len(a.params)==1)
+        return case.health.note(case, int(a.params[0]), json.loads(sys.stdin.buffer.read(16384).decode("utf-8-sig")))
     if a.action in ("take","recover"):
         message = json.loads(sys.stdin.buffer.read(200).decode("utf-8-sig"))
         check(not a.params and set(message) == {"ticket"})

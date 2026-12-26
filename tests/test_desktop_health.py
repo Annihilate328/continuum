@@ -1,0 +1,136 @@
+"""Offline exercise of the health study with simulated time. Never a live soak pass."""
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+if __package__:
+    from . import test_active_workload as legacy
+else:
+    import test_active_workload as legacy
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import console_soak as health
+import console_soak_report
+app = legacy.app
+
+
+class HealthTest(unittest.TestCase):
+    def setUp(self):
+        self.original = legacy.ActiveTest()
+        self.original.setUp()
+        self.addCleanup(self.original.doCleanups)
+        self.c = self.original.c
+        self.job = self.original.job
+        self.root = self.c.root
+        self.clock = 1800000000.0
+        self.n = 0
+        self.prior = None
+        health.prepare(self.root,self.job,legacy.fixture.PROJECT,app.handoff,app.write_new,app.encoded)
+        self.lead,self.worker = (app.Case(self.root,self.job,str(uuid4())) for _ in range(2))
+        for module in (health, app):
+            timer=patch.object(module,'time',wraps=module.time)
+            fake=timer.start()
+            fake.time.side_effect=lambda: self.clock
+            self.addCleanup(timer.stop)
+        clock=patch.object(app.dispatch,'datetime',wraps=datetime)
+        clock.start().now.side_effect=lambda tz: datetime.fromtimestamp(self.clock,tz)
+        self.addCleanup(clock.stop)
+
+    def tick(self, minutes):
+        for _ in range(minutes):
+            self.clock+=60
+            issue = self.n==1234
+            row=dict(health.EXPECTED, n=self.n, pid=123, request=self.lead.spec['request'],
+                     previous=self.prior, ok=not issue, bytes=4321, latency_us=1354,
+                     wall=self.clock, mono=self.clock-1200000000, issues=['request'] if issue else [])
+            raw=health.packed(row)
+            with health.file_of(self.root,self.job,self.n).open('ab') as f:
+                f.write(raw+b'\n')
+            self.prior=health.sha(raw)
+            self.n+=1
+
+    def first(self):
+        self.tick(1)
+        self.lead.start()
+        self.worker.hello()
+        self.lead.attach(self.worker.sid)
+        self.worker.answer('initial')
+        self.assertEqual(self.lead.lead(0)['action'],'review')
+
+    def record(self,lead,i):
+        return health.note(lead,i,dict(finding='临时数据核验',evidence='样本与区间核对',next='复核异常恢复'))
+
+    def test_prepared_is_dormant(self):
+        self.assertFalse((self.root/(self.job+'.md')).exists())
+        with self.assertRaises(ValueError):
+            self.lead.start()
+        with self.assertRaises(ValueError):
+            health.prepare(self.root,self.job,legacy.fixture.PROJECT,app.handoff,app.write_new,app.encoded)
+        self.assertFalse(list(self.root.glob(self.job+'-samples-*')))
+
+    def test_observer_stops_before_second_sample(self):
+        # Real loopback in an empty temporary test directory. Stop at the first sleep.
+        stop=self.root/(self.job+'-stop.json')
+        with patch.object(health.time,'sleep',side_effect=lambda seconds: stop.touch()):
+            health.observe(self.root,self.lead.spec)
+        rows,_=health.samples(self.root,self.lead.spec)
+        self.assertEqual(len(rows),1)
+        self.assertTrue(rows[0]['ok'],rows)
+        with self.assertRaises(ValueError):
+            health.observe(self.root,self.lead.spec)
+
+    def test_corruption_rejected(self):
+        self.tick(2)
+        path=health.file_of(self.root,self.job,0)
+        path.write_bytes(path.read_bytes().replace(b'"agents":6',b'"agents":8',1))
+        with self.assertRaises(ValueError):
+            health.samples(self.root,self.lead.spec)
+
+    def test_monitor_gap_and_old_sample(self):
+        self.tick(1)
+        self.clock+=181
+        with self.assertRaises(ValueError):
+            health.fresh(self.lead)
+        self.tick(1)
+        with self.assertRaises(ValueError):
+            health.samples(self.root,self.lead.spec)
+
+    def test_three_handoffs_and_one_report(self):
+        self.first()
+        lead=self.lead
+        for epoch in range(3):
+            with self.assertRaises(FileNotFoundError):
+                lead.review(epoch)
+            self.record(lead,epoch)
+            lead=self.original.advance(lead,epoch)
+            for k in range(17):
+                if k:
+                    self.tick(60)
+                decision=lead.lead(0)
+                self.assertEqual(decision['action'],'guided')
+                view=self.worker.listen(0)
+                self.assertEqual(view['owner'],lead.sid)
+                result=self.worker.answer(view['reply_id'])['result']
+                self.assertEqual(result['source'],self.prior)
+                state=lead.lead(0)
+                if k < 16:
+                    self.assertEqual(state['action'],'waiting')
+        self.assertEqual(state['action'],'delivered')
+        self.assertEqual(state['worker'],self.worker.sid)
+        self.assertEqual(state['count'],1)
+        self.assertEqual(state['rows'],2881)
+        self.assertEqual(state['seq'],52)
+        self.assertEqual(lead.status()['sha256'],state['sha256'])
+        html=self.root/state['report']
+        self.assertIn('完整覆盖，存在失败',html.read_text('utf8'))
+        html.write_bytes(b'changed')
+        with self.assertRaises(ValueError):
+            lead.status()
+
+
+if __name__ == '__main__':
+    unittest.main()
