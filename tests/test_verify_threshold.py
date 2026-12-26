@@ -12,7 +12,10 @@ import uuid
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parent), *sys.path]), patch.dict(sys.modules):
     import verify_threshold as check
+    import native_threshold as native
     from fixture_paths import shell_workspace
+    native_modules = {k: v for k, v in sys.modules.items()
+                      if getattr(v, "__file__", None) and Path(v.__file__).parent == native.ROOT / "desktop/live"}
 
 
 def uid():
@@ -64,6 +67,9 @@ class Peer:
             th = dict(id=sid, sessionId=sid, cwd=str(a.root), ephemeral=False, turns=[],
                       projectId=a.project_id, modelProvider=self.test.provider,
                       status=dict(type="idle" if self.sid == sid else "notLoaded"))
+            if (self.test.native and method == "thread/read" and sid in client.turns
+                    and "end" not in client.turns[sid]):
+                th["status"] = dict(type="active", activeFlags=[])
             return dict(thread=th, sandbox=dict(type="readOnly"), approvalPolicy="on-request", model=a.model)
         if method == "thread/turns/list":
             assert p["itemsView"] == "notLoaded" and p["limit"] == 2
@@ -92,6 +98,8 @@ class Peer:
 
         def tool(action, value=""):
             client.request(dict(method="item/tool/call", id=uid(), params=dict(threadId=sid, turnId=turn,
+                           callId=sid if fault == "repeat-call" else uid(),
+                           namespace="unrelated" if fault == "namespace" else None,
                            tool="continuity_check", arguments=dict(action=action, id="", value=value))))
             return self.reply["result"]["structuredContent"]
 
@@ -119,7 +127,7 @@ class Peer:
             start["startedAt"] -= 700
         emit("turn/started", turn=start)
         if self.pid == 1:
-            assert text.endswith(check.SEND) and "ticket=" not in text
+            assert text.endswith(native.SAVE if self.test.native else check.SEND) and "ticket=" not in text
             if fault == "approval":
                 client.request(dict(method="item/commandExecution/requestApproval", id=uid(), params={}))
             response = tool("checkpoint")
@@ -153,18 +161,29 @@ class Peer:
                 push(82, 161)
         else:
             assert self.pid == 2 and self.test.peers[0].poll() == 0
-            assert text.startswith(check.RECEIVE + "\nticket=")
+            instructions = native.RECEIVE if self.test.native else check.RECEIVE
+            assert text.startswith(instructions + "\nticket=")
             ticket = text.split("ticket=")[-1]
             self.test.secrets.append(ticket)
             if fault == "changed":
                 path, = a.root.glob("*.md")
                 path.write_bytes(path.read_bytes() + b" ")
             response = tool("take", uuid.uuid4().hex if fault == "ticket" else ticket)
-            assert response["label"] not in text and response["action"] == "taken" and response["operation"] == "sum"
+            assert response["label"] not in text and response["action"] == "taken" and response.get("operation", "sum") == "sum"
             self.test.secrets.append(response["label"])
             hook(dict(action="unavailable", detail="awaiting_count"))
             push(3)
             result = response["label"] + "/" + str(sum(response["terms"]) + int(fault == "answer"))
+            if self.test.native:
+                if fault == "early-answer":
+                    emit("item/completed", item=dict(type="agentMessage", phase="final_answer", text=result))
+                if fault != "omit":
+                    assert tool("deliver", result)["action"] == "delivered"
+                    hook(dict(action="unavailable", detail="awaiting_count"))
+                    if fault == "double-answer":
+                        emit("item/completed", item=dict(type="agentMessage", phase="final_answer", text="wrong"))
+                    if fault == "overwrite":
+                        (a.root / "delivery.json").write_bytes(b"changed")
             emit("item/completed", item=dict(type="agentMessage", phase="final_answer", text=result))
         end = dict(id=uid() if fault == "end" else turn, status="completed")
         if fault == "time":
@@ -176,20 +195,31 @@ class ThresholdTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(patch.dict(sys.modules, dispatch=check.dispatch))
+        self.stack.enter_context(patch.object(sys, "path", [str(native.ROOT / "desktop/live"), *sys.path]))
+        self.stack.enter_context(patch.dict(sys.modules, native_modules, dispatch=check.dispatch))
         self.stack.enter_context(patch.object(check.app_server.Client, "rpc",
                                  lambda client, method, **p: client.child.rpc(client, method, p)))
         self.stack.enter_context(patch.object(check.app_server.Client, "send",
                                  lambda client, msg: setattr(client.child, "reply", msg)))
 
-    def verify(self, fault=None, live=True, at=80):
+    def verify(self, fault=None, live=True, at=80, ledger=False, rows=80):
+        self.native = ledger
         self.fault, self.peers, self.calls, self.secrets = fault, [], [], []
         self.out, self.provider = StringIO(), uid()
         self.root = Path(self.stack.enter_context(shell_workspace())).resolve()
         self.args = SimpleNamespace(root=self.root, codex=None, project_id=uid(), model=uid(), effort=uid(),
                                     hook_dir=None, at=at, live=live, expect_window=100)
         with redirect_stdout(self.out), patch.object(check, "payload", return_value="0"), ExitStack() as scope:
-            check.run(self.args, scope, self.launch)
+            job = native.Batch(rows) if ledger else None
+            if job:
+                import shutil
+                def cleanup():
+                    if hasattr(job, "directory"):
+                        folder = job.directory.resolve(strict=True)
+                        assert folder.parent == native.ROOT / "dist" and folder.name.startswith("native-check-")
+                        shutil.rmtree(folder)
+                self.addCleanup(cleanup)
+            check.run(self.args, scope, self.launch, job=job)
 
     def launch(self, exe, root):
         self.assertIsNone(exe)
@@ -198,6 +228,52 @@ class ThresholdTests(unittest.TestCase):
 
     def events(self, name):
         return [row for row in map(json.loads, self.out.getvalue().splitlines()) if row["event"] == name]
+
+    def test_native_takeover_and_delivery(self):
+        original = native.dialogue.DB
+        for fault in (None, "early"):
+            self.verify(fault, ledger=True)
+            report, = self.events("verified")
+            self.assertEqual(report["task_version"], 3)
+            self.assertEqual(report["task"], self.events("native_task")[0]["task"])
+            self.assertTrue(report["retired_owner_blocked"])
+            self.assertEqual(report["calls"], {"thread/start": 2, "turn/start": 2})
+            self.assertEqual(report["deliveries"], 1)
+            self.assertEqual(report["accepted_count"], 1)
+            raw = (self.root / report["delivery"]).read_bytes()
+            self.assertEqual(report["sha256"], native.digest(raw))
+            self.assertEqual(json.loads(raw)["owner"], report["target"])
+            self.assertEqual(native.dialogue.DB, original)
+            for value in self.secrets:
+                self.assertNotIn(value, self.out.getvalue())
+
+    def test_native_line_input_and_oversize_preflight(self):
+        self.verify(ledger=True, rows=40)
+        self.assertEqual(self.events("batch")[0]["layout"], "lines")
+        self.assertEqual(self.events("verified")[0]["rows"], 40)
+        with self.assertRaisesRegex(ValueError, "input too long"):
+            native.Batch(374000).preflight(SimpleNamespace(root=self.root, expect_window=475000))
+
+    def test_native_independent_file_checks(self):
+        original = native.write_once
+        for field in ("terms", "owner", "result", "delivery_turn", "request"):
+            def change(path, data):
+                if field in data:
+                    data[field] = [1, 39] if field == "terms" else uid()
+                return original(path, data)
+            with self.subTest(field=field), patch.object(native, "write_once", change), patch.object(
+                    native.random, "choices", return_value="000" * 40 + "999" * 40), self.assertRaises(ValueError):
+                self.verify(ledger=True)
+            self.assertFalse(self.events("verified"))
+
+    def test_native_invalid_or_missing_delivery_never_passes(self):
+        for fault in ("changed", "answer", "omit", "overwrite", "ticket", "low-after-grant",
+                      "early-answer", "double-answer"):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.verify(fault, ledger=True)
+            self.assertFalse(self.events("verified"))
+            if fault not in ("overwrite", "double-answer"):
+                self.assertFalse((self.root / "delivery.json").exists())
 
     def test_input_is_runtime_digits_and_instructions_once(self):
         text = check.prompt()
@@ -251,7 +327,7 @@ class ThresholdTests(unittest.TestCase):
 
     def test_no_reservation_with_a_missing_or_conflicting_witness(self):
         for fault in ("trust", "start", "approval", "batch", "compact", "window", "missing", "stale", "pre-start",
-                      "foreign-hook", "late", "outdated", "low", "duplicate"):
+                      "foreign-hook", "late", "outdated", "low", "duplicate", "repeat-call", "namespace"):
             with self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     self.verify(fault)

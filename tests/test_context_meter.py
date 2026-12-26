@@ -201,6 +201,96 @@ class ContextMeterTests(unittest.TestCase):
                 self.scoped(*prefix, dict(response, payload=dict(proof, **wrong)), token(), stage="turn")
             self.assertEqual(self.scoped(*prefix, response, token())["used"], 750)
 
+    def test_after_compaction_prove_the_missing_charge_before_linked_counts(self):
+        def pair(n, used, counted, cost):
+            stamp = f"2026-12-17T01:02:{n:02d}Z"
+            count = token(used, stamp=stamp)
+            count["payload"]["info"]["total_token_usage"]["total_tokens"] = counted
+            record = dict(turn_id="active", root_turn_id="01a28130-f8c0-7000-8000-000000000026",
+                          thread_id=SID, session_id=SID, response_id=str(n), usage=dict(total_tokens=used),
+                          turn_token_usage=dict(total_tokens=counted+cost), thread_token_usage=dict(total_tokens=counted+cost))
+            return dict(type="token_usage_record", timestamp=stamp, payload=record), count
+        start = event("task_started", turn_id="active")
+        old = pair(1, 910, 5000, 0)[1]
+        compress = pair(2, 975, 5975, 0)[0]
+        marker = dict(type="compacted", timestamp="2026-12-17T01:02:03Z")
+        after = pair(4, 120, 5000, 975)[1]
+        fresh = (*pair(5, 700, 5700, 975), *pair(6, 825, 6525, 975))
+        prefix = (start, dict(type="response_item", payload="x"*7000), old)
+        with patch.object(meter, "_LIMIT", 5000):
+            ok = self.scoped(*prefix, compress, marker, after, *fresh)
+            self.assertEqual(ok["used"], 825)
+            self.assertEqual(ok["since_compaction"], after["timestamp"])
+            self.scoped(*prefix, after, *fresh, stage="turn")
+            self.scoped(*prefix, marker, after, *fresh, stage="turn")
+            for patch_key, value in (("session_id", "other"), ("root_turn_id", SID),
+                                     ("usage", dict(total_tokens=974)), ("response_id", "")):
+                changed = dict(compress,payload=dict(compress["payload"], **{patch_key:value}))
+                self.scoped(*prefix, changed, marker, after, *fresh, stage="turn")
+            shifted = (*pair(5, 700, 5700, 970), *pair(6, 825, 6525, 970))
+            self.scoped(*prefix, compress, marker, after, *shifted, stage="turn")
+
+    def test_linked_desktop_turn_requires_two_scoped_responses(self):
+        root = "01a28130-f8c0-7000-8000-000000000026"
+        start = event("task_started", turn_id="active")
+        padding = dict(type="response_item", payload="x" * 4096)
+        def pair(i, used, total, running):
+            stamp = f"2026-12-17T01:02:{i:02d}Z"
+            count = token(used, stamp=stamp)
+            count["payload"]["info"]["total_token_usage"]["total_tokens"] = total
+            response = dict(type="token_usage_record", timestamp=stamp, payload=dict(
+                turn_id="active", root_turn_id=root, session_id=SID, thread_id=SID,
+                response_id=str(i), usage=dict(total_tokens=used),
+                turn_token_usage=dict(total_tokens=running), thread_token_usage=dict(total_tokens=total)))
+            return response, count
+        old, first = pair(1, 710, 5000, 3000)
+        new, second = pair(2, 820, 5820, 3820)
+        with patch.object(meter, "_LIMIT", 2500):
+            prefix = (start, padding)
+            self.assertEqual(self.scoped(*prefix, old, first, new, second)["used"], 820)
+            pending, _ = pair(3, 915, 6735, 4735)
+            ready = (*prefix, old, first, new, second)
+            latest = self.scoped(*ready, pending)
+            self.assertEqual((latest["used"], latest["observed_at"]), (820, second["timestamp"]))
+            self.scoped(*ready, pending, pending, stage="turn")
+            for field, value in (("root_turn_id", SID), ("turn_id", "other"), ("session_id", SID+"x"),
+                                 ("thread_id", "other"), ("usage", dict(total_tokens=1)),
+                                 ("turn_token_usage", dict(total_tokens=4736)), ("response_id", "2"),
+                                 ("thread_token_usage", dict(total_tokens=9999))):
+                self.scoped(*ready, dict(pending, payload=dict(pending["payload"], **{field: value})),
+                            stage="turn")
+            early = dict(pending, timestamp=old["timestamp"])
+            self.scoped(*ready, early, stage="turn")
+            below, low_count = pair(2, 760, 5760, 3760)
+            pending_high, _ = pair(3, 900, 6660, 4660)
+            low = self.scoped(*prefix, old, first, below, low_count, pending_high)
+            self.assertEqual(low["used"], 760)
+            earliest, zero = pair(0, 650, 4290, 2290)
+            self.assertEqual(self.scoped(*prefix, earliest, zero, old, first, new, second)["used"], 820)
+            for previous in (dict(earliest, payload=dict(earliest["payload"], response_id="2")),
+                             dict(earliest, payload=dict(earliest["payload"], response_id="1")),
+                             dict(earliest, payload=dict(earliest["payload"], thread_token_usage=dict(total_tokens=5000)))):
+                self.scoped(*prefix, previous, zero, old, first, new, second, stage="turn")
+            replay_old, replay_first = pair(3, 710, 5000, 3000)
+            replay_new, replay_second = pair(4, 820, 5820, 3820)
+            replay_old["payload"]["response_id"] = "1"
+            replay_new["payload"]["response_id"] = "2"
+            with patch.object(meter, "_LIMIT", 3900):
+                self.scoped(*prefix, old, first, new, second,
+                            replay_old, replay_first, replay_new, replay_second, stage="turn")
+            self.scoped(*prefix, first, new, second, stage="turn")
+            self.scoped(*prefix, old, first, second, stage="turn")
+            self.scoped(*prefix, old, first, dict(type="compacted"), new, second, stage="turn")
+            for field, value in (("root_turn_id", SID), ("root_turn_id", None), ("turn_id", "other"),
+                                 ("response_id", "1"), ("session_id", "other"), ("thread_id", "other"),
+                                 ("usage", dict(total_tokens=819)), ("turn_token_usage", dict(total_tokens=3821)),
+                                 ("thread_token_usage", dict(total_tokens=5821))):
+                bad = dict(new, payload=dict(new["payload"], **{field: value}))
+                self.scoped(*prefix, old, first, bad, second, stage="turn")
+            self.scoped(*prefix, old, first, dict(new, timestamp=STAMP), second, stage="turn")
+            self.scoped(*prefix, old, first, new, second, event("task_complete"), stage="turn")
+            self.scoped(*prefix, old, first, new, second, second, stage="turn")
+
     def test_response_total_can_include_compression_outside_the_window_counters(self):
         start = event("task_started", turn_id="active")
         info = token()["payload"]["info"]

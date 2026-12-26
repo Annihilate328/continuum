@@ -173,7 +173,7 @@ def check_receipt(path):
     return data
 
 
-def connect(project, request_id):
+def connect(project, request_id, *, observe=False, once=None, confirmed=False):
     """Only the trusted installation can supply the companion, never the project or PATH."""
     skill = Path(__file__).resolve().parents[1]
     root = skill.parent.parent
@@ -188,6 +188,12 @@ def connect(project, request_id):
             raise ValueError("缺少同一安装目录的配套程序，未登记")
         return dict(available=False)
     command = [sys.executable, "-E", "-S", "-B", "-X", "utf8", str(program), "--connect", "--project", str(project)]
+    if observe:
+        command.append("--observe-context")
+    if once is not None:
+        command.extend(["--handoff-once", str(once)])
+    if confirmed:
+        command.append("--confirmed")
     payload = b""
     if request_id is not None:
         command += ["--request-id", request_id]
@@ -228,9 +234,14 @@ def main():
     link = cmds.add_parser("connect", help="只读核对同源配套程序与项目，指定请求编号时登记原生任务")
     link.add_argument("project", type=Path, help="项目绝对路径")
     link.add_argument("--request-id", help="同一原生任务重试时复用，目标从标准输入读取")
+    context = link.add_mutually_exclusive_group()
+    context.add_argument("--observe-context", action="store_true")
+    context.add_argument("--handoff-once", type=int, nargs="?", const=0)
+    link.add_argument("--confirmed", action="store_true")
     args = parser.parse_args()
     if args.command == "connect":
-        print(json.dumps(connect(args.project, args.request_id), ensure_ascii=True))
+        print(json.dumps(connect(args.project, args.request_id, observe=args.observe_context,
+                                 once=args.handoff_once, confirmed=args.confirmed), ensure_ascii=True))
         return 0
     if args.command == "resolve":
         print(json.dumps(resolve(args.paths, args.scope, args.name), ensure_ascii=True))

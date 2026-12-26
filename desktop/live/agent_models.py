@@ -27,6 +27,29 @@ def check_context(value):
     return value
 
 
+def context_grant(config, once, confirmed=False):
+    """A preference never grants monitoring, creation, approval or message access."""
+    threshold = config['at'] if once in (None, 0) else once
+    require(type(threshold) is int and 1 <= threshold <= 100, '请指定本轮交接百分比。')
+    if config['mode'] == 'off':
+        return None
+    allowed = once is not None and (config['mode'] == 'auto' or config['mode'] == 'ask' and confirmed)
+    return dict(config, warn=min(config['warn'], threshold), at=threshold, permitted=allowed)
+
+
+def context_reason(config, reading):
+    if reading['action'] == 'unavailable':
+        return 'unavailable'
+    used = reading['used'] * 100
+    if used < config['warn'] * reading['window']:
+        return 'below'
+    if config['mode'] == 'notice' or used < config['at'] * reading['window']:
+        return 'notice'
+    if not config['permitted']:
+        return 'confirm' if config['mode'] == 'ask' else 'permission'
+    return 'ready'
+
+
 def selection(events, pid, kind=KIND):
     event = next((e for e in reversed(events) if e['project_id'] == pid and e['kind'] == kind
                   and e['source'] == SOURCE), None)

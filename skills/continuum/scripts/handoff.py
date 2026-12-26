@@ -111,6 +111,21 @@ def outstanding(db):
     return "accepted IS NULL" + (" AND closed IS NULL" if "closed" in columns else "")
 
 
+def _locked(db, name, sid, columns):
+    # Only the current recipient may start another transfer from a plain record.
+    # Unscoped legacy acceptances have no continuing authority over a new task.
+    active = " AND closed IS NULL" if "closed" in columns else ""
+    if {"scope", "closed"} <= columns:
+        rows = db.execute("""SELECT checkpoint FROM relay AS r WHERE closed IS NULL AND
+            (accepted IS NULL OR source=? OR
+             (scope IS NOT NULL AND target IS NOT ? AND NOT EXISTS
+              (SELECT 1 FROM relay AS s WHERE s.source=r.target AND s.closed IS NULL)))""", (sid, sid))
+    else:
+        rows = db.execute("SELECT checkpoint FROM relay WHERE (accepted IS NULL OR source=?)"
+                          + active, (sid,))
+    return any(Path(row[0]) == Path(name) for row in rows)
+
+
 def checkpoint_locked(root, name, sid):
     """A plain checkpoint can already be in transfer before its first delegation."""
     try:
@@ -121,10 +136,7 @@ def checkpoint_locked(root, name, sid):
         columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
         if not columns:
             return False
-        active = " AND closed IS NULL" if "closed" in columns else ""
-        rows = db.execute("SELECT checkpoint FROM relay WHERE (accepted IS NULL OR source=?)"
-                          + active, (sid,))
-        return any(Path(row[0]) == Path(name) for row in rows)
+        return _locked(db, name, sid, columns)
 
 
 def pending(root):
@@ -201,6 +213,28 @@ def confirm_monitor(root, sid, threshold, turn, started_at, events, samples):
         return False
 
 
+def _after_acceptance(db, sid, stamp):
+    """An event can arrive after a transfer but describe usage by a prior owner."""
+    cursor = db.cursor()
+    cursor.row_factory = sqlite3.Row
+    row = cursor.execute("SELECT * FROM relay WHERE target=?", (sid,)).fetchone()
+    if row is None:
+        return True
+    accepted = row["accepted"]
+    if type(accepted) is not int or accepted <= 0:
+        return False
+    cutoff = row["accepted_us"] if "accepted_us" in row.keys() else None
+    if cutoff is None:  # Previous versions only recorded whole seconds.
+        cutoff = accepted * 1_000_000
+    if type(cutoff) is not int or cutoff // 1_000_000 != accepted:
+        return False
+    try:
+        observed = timestamp(stamp)
+        return observed.tzinfo is not None and round(observed.timestamp() * 1_000_000) >= cutoff
+    except (TypeError, ValueError, AttributeError, OSError, OverflowError):
+        return False
+
+
 def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
     """Issue a short-lived correlation code. No tool arguments or chat text are stored."""
     action = data["action"]
@@ -218,6 +252,9 @@ def record_hook(root, sid, threshold, data, audit=False, *, turn=None):
             if db.execute(f"""SELECT 1 FROM relay WHERE source=? OR ({outstanding(db)})
                           OR (target=? AND (remaining=0 OR accepted IS NULL))""", (sid, sid)).fetchone():
                 action = "ineligible"
+            elif action == "handoff" and not _after_acceptance(db, sid, data.get("observed_at")):
+                # An out-of-order event must not revoke a newer unspent signal.
+                return None
         if action != "handoff":
             # Later low or missing readings invalidate a previously issued signal.
             db.execute("DELETE FROM hook_signal WHERE source=? AND ticket IS NULL", (sid,))
@@ -298,9 +335,63 @@ def hook_measurement(db, root, sid, threshold, code, turn=None, started_at=None)
                 observed_at=observed, threshold=at)
 
 
-def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=None, started_at=None):
+def _lineage(root, sid, ticket, parent, name, digest, remaining, native):
+    # Preserve the predecessor and immutable reservation terms across interrupted
+    # binds. This is a consistency check, not authentication of a writable DB.
+    data = ["relay", ticket, parent, name, digest, remaining, native]
+    return hook_digest(root, sid, json.dumps(data, separators=(",", ":")))
+
+
+def chain_depth(db, root, sid):
+    """Check the current reservation and count accepted ancestors in this snapshot."""
+    thread_id(sid)
+    cur = db.cursor()
+    cur.row_factory = sqlite3.Row
+    if not cur.execute("PRAGMA table_info(relay)").fetchone():
+        return 0
+    marked = bool(cur.execute("PRAGMA table_info(native_ticket)").fetchone())
+    row = cur.execute("SELECT * FROM relay WHERE source=?", (sid,)).fetchone()
+    depth = 0
+    downstream = None
+    while True:
+        parent = cur.execute("SELECT * FROM relay WHERE target=?", (sid,)).fetchone()
+        if row is not None:
+            ticket, left, name = row["ticket"], row["remaining"], row["checkpoint"]
+            if ("scope" not in row.keys() or row["scope"] != hook_digest(root, sid, ticket)
+                    or "closed" not in row.keys() or row["closed"] is not None
+                    or type(left) is not int or not 0 <= left <= 2
+                    or type(row["created"]) is not int or row["created"] <= 0
+                    or not isinstance(name, str) or not name):
+                raise ValueError("invalid relay")
+            native = marked and bool(cur.execute(
+                "SELECT 1 FROM native_ticket WHERE ticket=?", (ticket,)).fetchone())
+            if "lineage" in row.keys() and row["lineage"] is not None and row["lineage"] != _lineage(
+                    root, sid, ticket, parent["ticket"] if parent else None,
+                    name, row["digest"], left, native):
+                raise ValueError("changed relay terms")
+            if depth or row["accepted"] is not None:
+                if (not row["target"] or type(row["accepted"]) is not int
+                        or row["accepted"] < row["created"] - 30):
+                    raise ValueError("unaccepted predecessor")
+            if downstream is not None:
+                child, child_native = downstream
+                if (name != child["checkpoint"] or native != child_native
+                        or left <= child["remaining"] or row["accepted"] > child["created"] + 30):
+                    raise ValueError("inconsistent relay chain")
+            downstream = row, native
+        if not parent:
+            return depth
+        depth += 1
+        if depth > 3:
+            raise ValueError("relay chain too long")
+        sid, row = thread_id(parent["source"]), parent
+
+
+def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=None, started_at=None, freeze=None):
     if hook_code is None and measurement["action"] != "handoff":
         return measurement
+    if type(limit) is not int or not 1 <= limit <= 3:
+        raise ValueError("invalid relay limit")
     name, data = read_checkpoint(root, name)
     if b"<!-- continuum-dispatch:" in data or b"<!-- /continuum-dispatch" in data:
         # Only a record with a coordination section needs the optional protocol.
@@ -314,13 +405,14 @@ def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=No
         db.execute("""CREATE TABLE IF NOT EXISTS relay (
             ticket TEXT PRIMARY KEY, source TEXT UNIQUE NOT NULL, target TEXT UNIQUE,
             checkpoint TEXT NOT NULL, digest TEXT NOT NULL, remaining INTEGER NOT NULL,
-            created INTEGER NOT NULL, accepted INTEGER, scope TEXT, closed INTEGER)""")
+            created INTEGER NOT NULL, accepted INTEGER, scope TEXT, closed INTEGER,
+            lineage TEXT, accepted_us INTEGER)""")
         previous = db.execute("SELECT ticket FROM relay WHERE source=?", (sid,)).fetchone()
         if previous:
             return {"action": "duplicate", "ticket": previous[0]}
-        incoming = db.execute("SELECT remaining, accepted FROM relay WHERE target=?", (sid,)).fetchone()
+        incoming = db.execute("SELECT remaining, accepted, ticket FROM relay WHERE target=?", (sid,)).fetchone()
         if incoming:
-            if not incoming[1] or incoming[0] <= 0:
+            if not incoming[1] or type(incoming[0]) is not int or incoming[0] <= 0:
                 return {"action": "limit"}
             limit = min(limit, incoming[0])
         if db.execute(f"SELECT 1 FROM relay WHERE {outstanding(db)}").fetchone():
@@ -328,20 +420,37 @@ def reserve(root, sid, name, limit, measurement, hook_code=None, *, hook_turn=No
         if hook_code is not None:
             measurement = hook_measurement(db, root, sid, measurement["threshold"], hook_code,
                                            hook_turn, started_at)
+        if incoming and not _after_acceptance(db, sid, measurement.get("observed_at")):
+            raise ValueError("measurement predates acceptance")
         columns = {r[1] for r in db.execute("PRAGMA table_info(relay)")}
         if "scope" not in columns:
             db.execute("ALTER TABLE relay ADD COLUMN scope TEXT")
         if "closed" not in columns:
             db.execute("ALTER TABLE relay ADD COLUMN closed INTEGER")
+        if "lineage" not in columns:
+            db.execute("ALTER TABLE relay ADD COLUMN lineage TEXT")
+        if _locked(db, name, sid, columns):
+            raise ValueError("different checkpoint owner")
         ticket = uuid.uuid4().hex
-        db.execute("""INSERT INTO relay (ticket,source,checkpoint,digest,remaining,created,scope)
-                      VALUES (?,?,?,?,?,?,?)""",
-                   (ticket, sid, name, digest, limit - 1, int(time.time()), hook_digest(root, sid, ticket)))
+        lineage = _lineage(root, sid, ticket, incoming[2] if incoming else None,
+                           name, digest, limit - 1, freeze is not None)
+        db.execute("""INSERT INTO relay (ticket,source,checkpoint,digest,remaining,created,scope,lineage)
+                      VALUES (?,?,?,?,?,?,?,?)""",
+                   (ticket, sid, name, digest, limit - 1, int(time.time()), hook_digest(root, sid, ticket), lineage))
         if hook_code is not None:
             db.execute("UPDATE hook_signal SET ticket=? WHERE source=?", (ticket, sid))
+        grant = dict(measurement, action="create_once", ticket=ticket, source=sid,
+                     checkpoint=name, sha256=digest, remaining=limit - 1)
+        # A companion ledger must stop its writer before a ticket can become visible.
+        if freeze is not None:
+            db.execute("CREATE TABLE IF NOT EXISTS native_ticket(ticket TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO native_ticket VALUES (?)", (ticket,))
+        chain_depth(db, root, sid)
+        if freeze is not None:
+            parent_hash = hashlib.sha256(incoming[2].encode()).hexdigest() if incoming else None
+            freeze(dict(grant, parent_hash=parent_hash))
         db.commit()
-        return dict(measurement, action="create_once", ticket=ticket, source=sid,
-                    checkpoint=name, sha256=digest, remaining=limit - 1)
+        return grant
 
 
 def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
@@ -370,6 +479,7 @@ def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
             db.execute("UPDATE relay SET closed=? WHERE ticket=?", (closed, ticket))
             db.commit()
             return dict(action="closed", ticket=ticket, closed_at=closed)
+        chain_depth(db, root, src)
         expired = not accepted and not -30 <= time.time() - row["created"] <= ACCEPT_TTL
         if expired and not reading:
             return {"action": "expired"}
@@ -377,9 +487,9 @@ def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
             thread_id(target)
             if sid != src or target == src or (dst and dst != target):
                 raise ValueError("wrong source or target")
-            if db.execute("SELECT 1 FROM relay WHERE source=?", (target,)).fetchone():
-                raise ValueError("cycle")
             if not dst:
+                if db.execute("SELECT 1 FROM relay WHERE source=?", (target,)).fetchone():
+                    raise ValueError("cycle")
                 db.execute("UPDATE relay SET target=? WHERE ticket=?", (target, ticket))
                 dst = target
         elif command == "accept":
@@ -391,8 +501,15 @@ def update(root, sid, ticket, command, target=None, *, confirmed_stopped=False):
                 return {"action": "already_accepted", "ticket": ticket}
             if fingerprint(root, row["checkpoint"])[1] != row["digest"]:
                 return {"action": "changed"}
-            accepted = int(time.time())
-            db.execute("UPDATE relay SET accepted=? WHERE ticket=?", (accepted, ticket))
+            if "accepted_us" not in row.keys():
+                db.execute("ALTER TABLE relay ADD COLUMN accepted_us INTEGER")
+            accepted_us = round(time.time() * 1_000_000)
+            accepted = accepted_us // 1_000_000
+            db.execute("UPDATE relay SET accepted=?,accepted_us=? WHERE ticket=?",
+                       (accepted, accepted_us, ticket))
+            # Only signals generated after this transfer can authorize the next hop.
+            if db.execute("PRAGMA table_info(hook_signal)").fetchone():
+                db.execute("DELETE FROM hook_signal WHERE source=? AND ticket IS NULL", (sid,))
         elif not reading or sid not in (src, dst):
             raise ValueError("wrong session")
         db.commit()

@@ -1,4 +1,6 @@
 """Plan native collaboration. A plan cannot launch workers or certify their output."""
+from contextvars import ContextVar
+import json
 import os
 import re
 from uuid import UUID
@@ -8,6 +10,16 @@ import work_profile
 from oversight import require
 
 SOURCE = '原对话 · 原生分工'
+# Bound only for a synchronous ledger operation on a verified App Server turn.
+# No process-wide impersonation and no caller-controlled identity in a command.
+_server = ContextVar('native_server', default=None)
+
+
+def actor():
+    server = _server.get()
+    return server.identity() if server else (os.environ.get('CODEX_THREAD_ID'), None)
+
+
 ROLES = dict(work='执行', research='分项研究', analysis='独立分析', test='独立测试',
              security='安全复核', review='独立验收', diagnosis='独立诊断')
 PROFILES = {
@@ -70,12 +82,45 @@ def child_id(value, owner):
     return value
 
 
+def relay_state(db, pid, tid):
+    row = db.execute("SELECT kind,evidence FROM events WHERE project_id=? AND task_id=? "
+                     "AND source=? AND kind IN ('native.frozen','native.accepted','native.released') "
+                     "ORDER BY id DESC LIMIT 1", (pid, tid, SOURCE)).fetchone()
+    return dict(json.loads(row['evidence']), stage=row['kind'].split('.')[1]) if row else None
+
+
+def controller(db, pid, tid, initial):
+    state = relay_state(db, pid, tid)
+    if not state:
+        return initial
+    if state['stage'] == 'frozen':
+        return None
+    return state['owner']
+
+
+def guard_writer(db, pid, tid):
+    state = relay_state(db, pid, tid)
+    owner, project = actor()
+    if state:
+        require(state['stage'] != 'frozen' and owner == state['owner'] and state.get('server_project') == project,
+                '已停写或主控已变更，请核对接管回执。')
+    else:
+        row = db.execute("SELECT evidence FROM events WHERE project_id=? AND task_id=? AND source=? "
+                         "AND kind='dialogue.native' ORDER BY id LIMIT 1", (pid, tid, SOURCE)).fetchone()
+        if row:
+            original = json.loads(row[0])
+            require(original.get('server_project') == project and (not project or original['owner'] == owner),
+                    '请核对原生任务的宿主和项目。')
+
+
 def state(history, assignments):
     """Derive missing roles from the ledger. Old native tasks keep their original contract."""
     native = next((e for e in history if e['kind'] == 'dialogue.native' and e['source'] == SOURCE), None)
     if not native:
         return None
-    owner = native['evidence']['owner']
+    leads = {identity(native['evidence']['owner'])}
+    leads.update(identity(e['evidence']['owner']) for e in history
+                 if e['kind'] == 'native.accepted' and e['source'] == SOURCE)
     plans = [native['evidence']['plan']] if 'plan' in native['evidence'] else []
     roles, starts, receipts, ended, rejected = {}, {}, {}, {}, {}
     cutoff, limit, retries = 0, '', 0
@@ -130,7 +175,7 @@ def state(history, assignments):
             continue
         if role in CHECKS and (a['write_paths'] or starts.get(aid, 0) <= cutoff):
             continue
-        if key != identity(owner) and ended[aid] > done.get(role, (0,))[0]:
+        if key not in leads and ended[aid] > done.get(role, (0,))[0]:
             done[role] = (ended[aid], basis, key)
     # A worker may retest the same role, but cannot sign for multiple roles.
     valid = {k: v for k, v in done.items() if len(identities[v[2]]) == 1}
@@ -176,7 +221,8 @@ def closure(db, command, events):
         return
     owner = next(e['evidence']['owner'] for e in events
                  if e['kind'] == 'dialogue.native' and e['source'] == SOURCE)
-    require(os.environ.get('CODEX_THREAD_ID') == owner, '计划内原生任务需由登记的原对话结案。')
+    owner = controller(db, command['project_id'], command['task_id'], owner)
+    require(owner and actor()[0] == owner, '原生任务需由当前主控结案。')
     require(team['ready'], '尚未完成独立验收，请核对分工、版本、退回和暂停原因。'
             + '、'.join(ROLES[k] for k in team['missing']))
     if team['required']:
@@ -211,7 +257,13 @@ def change(db, scope, owner, request, paused):
         request.pop('basis', None)
         return store.apply_in(db, dict(scope, **request))['entity']
     thread = store._text(request, 'thread_id')
-    require(identity(thread) != identity(owner), '请使用真实子分工的标识。')
+    leads = {identity(owner)}
+    if relay_state(db, pid, tid):
+        leads.update(identity(json.loads(row[0])['owner']) for row in db.execute(
+            "SELECT evidence FROM events WHERE project_id=? AND task_id=? "
+            "AND kind IN ('dialogue.native','native.accepted') AND source=?",
+            (pid, tid, SOURCE)))
+    require(identity(thread) not in leads, '请使用真实子分工的标识。')
     if action in ('assignment.create','agent.start') or request.get('status') == 'active':
         require(not paused, '已全局暂停，不开始新分工。')
     if action in ('assignment.create','assignment.transition'):

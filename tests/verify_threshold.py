@@ -11,7 +11,7 @@ from threading import Timer
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_hooks import checked_command, check_hook, context_hook, handoff, log
+from verify_hooks import HookSetupError, checked_command, check_hook, context_hook, handoff, log
 from verify_takeover import Probe, models, spec
 import app_server
 import context_meter
@@ -47,6 +47,8 @@ class Monitor(Probe):
         super().__init__(child, root, billing=False)
         self.window, self.last, self.reading = window, None, None
         self.hooks, self.brief = set(), False
+        self.delivery_required = self.final_received = False
+        self.call_ids = set()
 
     def rpc(self, method, **params):
         require(method not in ("thread/resume", "thread/compact/start", "account/usage/read")
@@ -60,6 +62,11 @@ class Monitor(Probe):
     def request(self, msg):
         if msg["method"] == "item/tool/call":
             require(len(self.seen) == self.events, "wait for the preceding tool and hook")
+            params = msg["params"]
+            call = params.get("callId")
+            require(usage.label(call) and call not in self.call_ids and params.get("namespace") is None,
+                    "missing, duplicated or misrouted tool invocation")
+            self.call_ids.add(call)
         return super().request(msg)
 
     def latest(self, sid):
@@ -101,6 +108,13 @@ class Monitor(Probe):
                 item = params["item"]
                 require(item["type"] in ("userMessage", "agentMessage", "reasoning", "dynamicToolCall",
                         "plan", "hookPrompt", "functionCallOutput"), "unexpected item or compaction")
+                if self.delivery_required and method == "item/completed" and item["type"] == "agentMessage":
+                    delivered = self.events == 2 and ("deliver", "") in self.seen
+                    phase = item.get("phase")
+                    if phase == "final_answer" or (phase is None and delivered):
+                        require(delivered and not self.final_received and item.get("text"),
+                                "missing, early or repeated delivery answer")
+                        self.final_received = True
                 if (method == "item/completed" and item["type"] == "agentMessage" and item.get("text")
                         and self.seen == {("checkpoint", "")} and self.events == 1):
                     self.brief = True
@@ -137,10 +151,11 @@ class Monitor(Probe):
         log("turn", thread=self.control, usage=sample, started_at=self.turn_started)
         require(self.starts == {sample["turn"]} and sample["status"] == "completed"
                 and sample["tokens"] and not sample.get("config_changed") and not self.approvals
+                and len(self.call_ids) == self.events == len(self.seen)
                 and self.calls == {"thread/start": 1, "turn/start": 1}, "unverified turn")
 
 
-def run(args, stack, launch=app_server.start_process):
+def run(args, stack, launch=app_server.start_process, *, job=None):
     root, project = args.root, args.project_id
     require(args.at == THRESHOLD and not getattr(args, "usage", False)
             and usage.count(args.expect_window) and args.expect_window > 0, "check threshold and scope")
@@ -148,11 +163,19 @@ def run(args, stack, launch=app_server.start_process):
             "check isolated root")
     command = checked_command(root, THRESHOLD, args.hook_dir)
     require(handoff.pending(root)["action"] == "clear", "unresolved handoff")
+    retry = getattr(args, "retry_refused", None)
+    require(not retry or (job and args.live), "a reviewed retry requires the native real run")
+    if job:
+        job.preflight(args)
     if args.live:
         record = uuid.uuid4().hex + ".md"
         marker = handoff.ledger_path(root, create=True).parent / "verify-threshold.once"
+        if retry:
+            marker = job.retry_marker(args, marker, retry)
         with marker.open("x", encoding="ascii") as file:
             file.write(record)
+        if job:
+            job.prepare(stack, args, record)
 
     def hooks(client, **scope):
         entry, = client.rpc("hooks/list", **scope)["data"]
@@ -193,6 +216,10 @@ def run(args, stack, launch=app_server.start_process):
         if action == "checkpoint":
             require(not key and not value and not transfer, "unexpected checkpoint")
             turn = source.turns[sid]["meter"].turn
+            if job:
+                transfer = job.checkpoint(source, sid, turn)
+                log("checkpoint", thread=sid, turn=turn, record=record, sha256=transfer.expected)
+                return dict(action="saved", check=transfer.expected[:12])
             pending = dict(source=sid, turn=turn, operation="sum", label=secrets.token_hex(6),
                            terms=[1000 + secrets.randbelow(9000) for _ in range(2)])
             raw = json.dumps(pending).encode("ascii")
@@ -207,6 +234,9 @@ def run(args, stack, launch=app_server.start_process):
             return dict(action="frozen", check=sha[:12])
         require(action == "readback" and not key and transfer and source.brief
                 and value == transfer.expected[:12], "verify the first batch before readback")
+        if job:
+            job.readback(transfer)
+            return dict(action="checked")
         state = dispatch.process(root, record, sid)
         require(state["sha256"] == transfer.expected and state["frozen"] and not state["board"]["jobs"],
                 "verify frozen record")
@@ -215,12 +245,21 @@ def run(args, stack, launch=app_server.start_process):
     def receiver(action, key, value):
         nonlocal accepted, answer, final_sha
         sid, grant = target.control, transfer.grant
+        if job and action == "deliver":
+            require(accepted and not key and value == answer and not final_sha, "invalid or duplicate delivery")
+            final_sha = job.deliver(target, sid, value)
+            return dict(action="delivered")
         require(action == "take" and not key and value == grant["ticket"] and not accepted
                 and source.child.poll() == 0, "wrong or repeated ticket")
+        if job:
+            job.recipient(target, sid)
         accepted = handoff.update(root, sid, value, "accept")
         require(accepted["action"] == "accepted" and accepted["target"] == sid and accepted["accepted_at"]
                 and all(accepted[k] == grant[k] for k in ("ticket", "source", "sha256", "checkpoint", "remaining")),
                 "verify first acceptance")
+        if job:
+            data, answer = job.take(target, sid, transfer, accepted)
+            return data
         name, raw = handoff.read_checkpoint(root, accepted["checkpoint"])
         require(name == record and hashlib.sha256(raw).hexdigest() == transfer.expected, "changed checkpoint")
         prefix, board, _ = dispatch.decode(raw, root, name)
@@ -240,6 +279,8 @@ def run(args, stack, launch=app_server.start_process):
         answer = pending["label"] + "/" + str(sum(pending["terms"]))
         return dict(action="taken", operation=pending["operation"], label=pending["label"], terms=pending["terms"])
 
+    if retry:
+        job.confirm_unstarted(source)
     source.act = sender
     info = source.rpc("thread/start", cwd=str(root), projectId=project, model=args.model, ephemeral=False,
                       sandbox="read-only", approvalPolicy="on-request", allowProviderModelFallback=False,
@@ -248,7 +289,7 @@ def run(args, stack, launch=app_server.start_process):
     app_server.check_identity(info["thread"], source.control, project, root)
     app_server.check_ready(info, args.model)
     hooks(source, threadId=source.control)
-    _, first, _ = source.run_turn(source.control, prompt(), model=args.model, effort=args.effort,
+    _, first, _ = source.run_turn(source.control, job.prompt() if job else prompt(), model=args.model, effort=args.effort,
                                   fresh=True, watch_hook=True)
     source.verify(args, first)
     if not source.reading:
@@ -262,9 +303,10 @@ def run(args, stack, launch=app_server.start_process):
             "reservation differs from verified signal")
     target, second_process = connect()
     take = spec(True)
-    take["inputSchema"]["properties"]["action"]["enum"] = ["take"]
+    take["inputSchema"]["properties"]["action"]["enum"] = ["take", "deliver"] if job else ["take"]
     target.control = transfer.bind(target, args.model, [take])
     target.act = receiver
+    target.delivery_required = bool(job)
     hooks(target, threadId=target.control)
     first_process.close()
     require(source.child.poll() == 0 and source.provider == target.provider, "check source exit and provider")
@@ -273,18 +315,25 @@ def run(args, stack, launch=app_server.start_process):
     old = target.inspect(source.control, project, first["turn"], provider=source.provider)
     require(old["status"]["type"] == "notLoaded", "source still active")
     log("retired", source=source.control, target=target.control, exit=source.child.returncode)
-    _, last, result = transfer.begin(first, RECEIVE, args.effort)
+    _, last, result = transfer.begin(first, job.instructions if job else RECEIVE, args.effort)
     target.verify(args, last)
     second_process.close()
-    require(target.child.poll() == 0 and target.events == 1 and target.candidates == 0
-            and target.seen == {("take", "")} and last["turn"] != first["turn"]
-            and answer and result.strip() == answer, "unverified pending result")
-    final = dispatch.process(root, record, target.control)
-    board = final["board"]
+    expected = {("take", ""), ("deliver", "")} if job else {("take", "")}
+    require(target.child.poll() == 0 and target.events == len(expected) and target.candidates == 0
+            and target.seen == expected and last["turn"] != first["turn"]
+            and (not job or target.final_received) and answer and result.strip() == answer,
+            "unverified pending result")
     require(accepted == handoff.update(root, target.control, grant["ticket"], "status")
-            and handoff.pending(root)["action"] == "clear" and final["sha256"] == final_sha
-            and board["owner"] == target.control and board["epoch"] == 1 and not board["jobs"]
-            and not final["frozen"] and not final["inbox"], "unverified handoff")
+            and handoff.pending(root)["action"] == "clear", "unverified acceptance")
+    evidence = {}
+    if job:
+        evidence = job.verify(transfer, target.control, last["turn"], final_sha, answer)
+    else:
+        final = dispatch.process(root, record, target.control)
+        board = final["board"]
+        require(final["sha256"] == final_sha and board["owner"] == target.control
+                and board["epoch"] == 1 and not board["jobs"]
+                and not final["frozen"] and not final["inbox"], "unverified handoff")
     totals = {}
     for sample in first, last:
         usage.accumulate(totals, sample)
@@ -295,7 +344,7 @@ def run(args, stack, launch=app_server.start_process):
         candidates=source.candidates, target_candidates=target.candidates, host_sample_match=True,
         sample_age_seconds=round(source.signal_received - handoff.timestamp(grant["observed_at"]).timestamp(), 3),
         approval_requests=source.approvals + target.approvals, calls=source.calls + target.calls,
-        turns=2, totals=totals, **source.reading)
+        turns=2, totals=totals, **source.reading, **evidence)
 
 
 def main():
@@ -309,8 +358,17 @@ def main():
     parser.add_argument("--at", type=int, choices=[THRESHOLD], default=THRESHOLD)
     parser.add_argument("--expect-window", type=int, default=258400, help="compare only, never set the host window")
     parser.add_argument("--live", action="store_true", help="use model quota for two threads, one turn each")
+    parser.add_argument("--native-rows", type=int,
+                        help="use the native task ledger and this many synthetic three-digit readings")
+    parser.add_argument("--retry-refused", type=Path,
+                        help="reviewed refused oversize first input log, no started turn or side effects")
+    args = parser.parse_args()
+    job = None
+    if args.native_rows is not None:
+        from native_threshold import Batch
+        job = Batch(args.native_rows)
     with ExitStack() as stack:
-        run(parser.parse_args(), stack)
+        run(args, stack, job=job)
 
 
 if __name__ == "__main__":
@@ -320,7 +378,7 @@ if __name__ == "__main__":
         tb = exc.__traceback__
         while tb.tb_next:
             tb = tb.tb_next
-        reason = str(exc) if isinstance(exc, (app_server.Refused, dispatch.Blocked)) else None
+        reason = str(exc) if isinstance(exc, (HookSetupError, app_server.Refused, dispatch.Blocked)) else None
         log("stopped", error=type(exc).__name__, reason=reason,
             file=Path(tb.tb_frame.f_code.co_filename).name, line=tb.tb_lineno)
         sys.exit(2)

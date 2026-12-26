@@ -14,6 +14,9 @@ import uuid
 if sys.version_info < (3,11):
     raise SystemExit('Continuum requires Python 3.11 or newer.')
 
+if __name__ == '__main__' and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import maintenance
 import server
 import workspaces as ws
@@ -54,16 +57,17 @@ def probe():
     return inspect_endpoint()[0]
 
 
-def start_background():
+def start_background(isolated_port=None):
     """A child of this explicit launch only. No login, autostart or installation."""
     print('正在启动本机查看服务，请稍候…',flush=True)
-    process=subprocess.Popen([sys.executable,'-E','-s','-B','-X','utf8',str(Path(__file__).resolve()),'--no-browser'],
+    options = ['--isolated-port', str(isolated_port)] if isolated_port else []
+    process=subprocess.Popen([sys.executable,'-I','-B','-X','utf8',str(Path(__file__).resolve()),'--no-browser',*options],
         cwd=ws.ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     until=time.monotonic()+30
     while time.monotonic()<until:
         time.sleep(.15)
-        state,opened=inspect_endpoint(timeout=1)
+        state,opened=inspect_endpoint(isolated_port or PORT, timeout=1)
         if state=='same':
             return opened
         if state=='occupied' or process.poll() is not None:
@@ -139,6 +143,8 @@ def main():
     cli=argparse.ArgumentParser(description='Continuum 本机工作区')
     mode=cli.add_mutually_exclusive_group()
     mode.add_argument('--check',action='store_true',help='只检查程序、数据库和端口，不启动服务')
+    mode.add_argument('--desktop',action='store_true',help='为独立窗口核验并复用本机服务')
+    cli.add_argument('--isolated-port',type=int,help=argparse.SUPPRESS)
     mode.add_argument('--window',action='store_true',help='在 Windows 上单独启动本机服务，打开或复用控制台')
     mode.add_argument('--backup',action='store_true',help='停服备份，未变化时复用最近核验的副本')
     mode.add_argument('--backup-new',action='store_true',help='即使内容相同也另存独立备份')
@@ -146,15 +152,34 @@ def main():
     mode.add_argument('--restore-missing',nargs=2,metavar=('ID','SHA256'),help='仅恢复至没有数据库和执行配置的空白目录')
     cli.add_argument('--no-browser',action='store_true',help='不打开浏览器')
     args=cli.parse_args()
+    if args.isolated_port is not None:
+        if (args.isolated_port == PORT or not 1024 < args.isolated_port <= 65535
+                or server.DB.with_name('access.json').exists()
+                or not (ws.ROOT / '.desktop-probe').is_file()
+                or (ws.ROOT / '.desktop-probe').read_text('utf8') != str(ws.ROOT)
+                or args.window or args.check or args.backup or args.backup_new or args.restore_missing or args.recover_copy
+                or not (args.desktop or args.no_browser)):
+            raise ValueError('仅可使用独立的无执行配置测试副本。')
     if args.window and sys.platform=='win32' and not args.no_browser and not reserve_window():
         print('正在打开这个工作区，请稍候。')
         return
     if args.recover_copy:
         print(maintenance.recover(*args.recover_copy)['target'])
         return
-    state,opened=inspect_endpoint()
+    port = args.isolated_port or PORT
+    state,opened=inspect_endpoint(port)
     reason={'occupied':'端口 18769 上是其他工作区或服务。请核对原窗口，未启动第二个服务。',
             'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
+    if args.desktop:
+        if state in reason:
+            raise ValueError(reason[state].replace(str(PORT), str(port)))
+        if state == 'free':
+            check()
+            start_background(args.isolated_port)
+        if inspect_endpoint(port)[0] != 'same':
+            raise ValueError('未能核实工作区与查看服务版本。')
+        print(json.dumps(dict(maintenance.identity(), port=port, started=state=='free')))
+        return
     if args.check:
         check()
         for key,label,_,text in maintenance.tools(probe=True):
@@ -192,7 +217,8 @@ def main():
             browse(ADDRESS)
         return
     print('关闭浏览器不会停止服务。空闲时可用「停止查看服务」，或在此按 Ctrl+C。',flush=True)
-    server.run_local(on_ready=None if args.no_browser else browse)
+    server.run_local(on_ready=None if args.no_browser else browse,
+                     isolated=bool(args.isolated_port), port=port)
 
 
 if __name__=='__main__':

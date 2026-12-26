@@ -536,7 +536,7 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
  .card:only-child>.bar:last-child small{width:100%}
 }
 
-.previewBadge{color:var(--accent);background:var(--pale);padding:3px 8px;border-radius:6px;font-size:12px;font-weight:600;white-space:nowrap}
+.versionBadge{color:var(--accent);background:var(--pale);padding:3px 8px;border-radius:6px;font-size:12px;font-weight:600;white-space:nowrap}
 .mobileProject{display:none}
 .attentionList>.bar{padding:12px 22px}
 .attentionList>.bar button{font-size:12px;color:var(--accent);min-height:28px}
@@ -593,5 +593,11 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
  .mobileProject{display:block;overflow:hidden;text-overflow:ellipsis;text-align:left}
  #attention .taskRow,#overview .taskRow{grid-template-columns:minmax(0,1fr) auto}
  .attentionItem,.attentionList>.bar{padding:11px 14px}
- .previewBadge{padding:2px 5px;font-size:11px}
+ .versionBadge{padding:2px 5px;font-size:11px}
 }
+
+.contextReport{border:1px solid var(--edge);background:#fafbfd;border-radius:12px;padding:14px 16px;margin:12px 0;overflow-wrap:anywhere}
+.contextReport dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px;margin:12px 0 4px}
+.contextReport dt,.contextReport small{font-size:12px;color:var(--muted);font-weight:400}
+.contextReport dd{font-weight:600;font-variant-numeric:tabular-nums}
+.contextReport p{margin-top:8px}

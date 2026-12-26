@@ -81,7 +81,9 @@ class Handler(BaseHTTPRequestHandler):
     def allowed(self, write=False):
         host = '127.0.0.1:' + str(self.server.server_port)
         origins = self.headers.get_all('Origin', [])
+        expected = self.headers.get_all('X-Continuum-Workspace', [])
         return (self.headers.get_all('Host') == [host]
+                and (not expected or expected == [maintenance.identity()['workspace']])
                 and (origins == ['http://' + host] or (not origins and not write))
                 and self.headers.get('Sec-Fetch-Site', 'none') in ('none', 'same-origin')
                 and (not write or self.headers.get_all('X-Continuum') == [self.server.nonce]))
@@ -125,7 +127,8 @@ class Handler(BaseHTTPRequestHandler):
                 if len(pairs) != len(params) or (not home and params.keys() - {'project', 'task'}):
                     return self.reply(400, {})
                 view = observer.read(self.server.db, params.get('project'), params.get('task'), home=home)
-                return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only))
+                return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only,
+                                            workspace=maintenance.identity()['workspace']))
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 return self.reply(503, {'error': '本机记录读取失败，请保留现场并刷新。'})
         if self.path.startswith('/api/git?'):
@@ -369,7 +372,7 @@ def run_local(*, on_ready=None, isolated=False, port=18769, review_only=False):
         raise ValueError('测试工作区不允许包含执行授权。')
     if not isolated and not review_only and port != 18769 and (port != 0 or DB.exists() or DB.with_name('access.json').exists()):
         raise ValueError('临时查看服务需使用全新独立工作区。')
-    with make_server(DB, 0 if isolated else port) as server:
+    with make_server(DB, 0 if isolated and port == 18769 else port) as server:
         server.review_only = review_only
         # An observer may start while a conversation owns a live turn. Never
         # reconcile another process's jobs, recover approvals or restore a queue.

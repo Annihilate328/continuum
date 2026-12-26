@@ -58,8 +58,17 @@ class VerificationTests(unittest.TestCase):
         self.host.act(A, "checkpoint", "")
 
     def started(self, sid):
-        message = dict(method="turn/started", params=dict(threadId=sid, turn=dict(id=uuid.uuid4().hex)))
+        started = int(datetime.now(timezone.utc).timestamp())
+        turn = dict(id=uuid.uuid4().hex, startedAt=started)
+        message = dict(method="turn/started", params=dict(threadId=sid, turn=turn))
         self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(message) + "\n"))
+        self.host.step()
+
+    def push(self, used=300, window=10000, turn=None):
+        usage = dict(last=dict(totalTokens=used), total=dict(totalTokens=98765), modelContextWindow=window)
+        msg = dict(method="thread/tokenUsage/updated",
+                   params=dict(threadId=A, turnId=turn or self.host.meters[A].turn, tokenUsage=usage))
+        self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(msg) + "\n"))
         self.host.step()
 
     def signal(self):
@@ -84,12 +93,8 @@ class VerificationTests(unittest.TestCase):
 
     def test_passive_usage_event_is_diagnostic_only(self):
         self.initial()
-        usage = dict(last=dict(totalTokens=432), total=dict(totalTokens=98765), modelContextWindow=1000)
-        msg = dict(method="thread/tokenUsage/updated",
-                   params=dict(threadId=A, turnId=self.host.meters[A].turn, tokenUsage=usage))
-        self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(msg) + "\n"))
-        self.host.step()
-        self.assertEqual(self.host.usage, {(432, 1000)})
+        self.push(432, 1000)
+        self.assertEqual(self.host.usage, (432, 1000))
         self.assertFalse(self.host.codes)
         with self.assertRaises(ValueError):
             self.host.act(A, "reserve", uuid.uuid4().hex)
@@ -117,11 +122,61 @@ class VerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong hook turn"):
             self.host.step()
         self.assertFalse(self.host.codes)
-        self.host.observe(A, self.event(code))
         with self.assertRaisesRegex(ValueError, "different hook turn"):
-            self.host.act(A, "reserve", code)
+            self.host.observe(A, self.event(code))
         self.assertFalse(self.host.reservation)
         self.assertNotIn(code, self.log.getvalue())
+
+    def test_earlier_matching_push_cannot_corroborate_a_signal(self):
+        self.initial()
+        self.push()
+        self.push(301)
+        code = self.signal()
+        with self.assertRaisesRegex(ValueError, "latest same-turn"):
+            self.host.observe(A, self.event(code))
+        self.assertFalse(self.host.codes)
+        self.assertFalse(self.host.reservation)
+        self.assertFalse(json.loads(self.log.getvalue().splitlines()[-1])["host_sample_match"])
+        self.assertNotIn(code, self.log.getvalue())
+
+    def test_missing_same_turn_push_cannot_be_repaired_after_signal(self):
+        self.initial()
+        self.push(turn=uuid.uuid4().hex)
+        code = self.signal()
+        with self.assertRaisesRegex(ValueError, "latest same-turn"):
+            self.host.observe(A, self.event(code))
+        self.assertIsNone(json.loads(self.log.getvalue().splitlines()[-1])["host_sample_match"])
+        self.push()
+        with self.assertRaisesRegex(ValueError, "no matching event"):
+            self.host.act(A, "reserve", code)
+        self.assertFalse(self.host.attempted)
+        self.assertFalse(self.host.reservation)
+
+    def test_invalid_update_cannot_leave_an_earlier_match_active(self):
+        self.initial()
+        self.push()
+        with self.assertRaisesRegex(ValueError, "invalid context"):
+            self.push(True)
+
+    def test_compaction_invalidates_a_prior_push(self):
+        self.initial()
+        self.push()
+        params = dict(threadId=A, turnId=self.host.meters[A].turn, item=dict(type="contextCompaction"))
+        for method in ("item/started", "item/completed", "thread/compacted"):
+            msg = dict(method=method, params=params)
+            self.host.cli = SimpleNamespace(stdout=io.StringIO(json.dumps(msg) + "\n"))
+            with self.assertRaisesRegex(ValueError, "compaction"):
+                self.host.step()
+
+    def test_conflicting_window_or_lower_count_after_signal_stops_relay(self):
+        self.initial()
+        self.push()
+        self.host.observe(A, self.event(self.signal()))
+        self.push(310)
+        self.assertEqual(self.host.usage, (300, 10000))
+        for used, window in [(300, 9000), (299, 10000)]:
+            with self.assertRaisesRegex(ValueError, "signal no longer"):
+                self.push(used, window)
 
     def test_unresolved_handoff_prevents_a_live_attempt(self):
         self.reserve()
@@ -164,6 +219,9 @@ class VerificationTests(unittest.TestCase):
                 return self.accept_and_confirm(sid, protocol)
             self.assertEqual((sid, protocol), (A, verifier.SENDER_PROTOCOL))
             host.act(A, "checkpoint", "")
+            self.push(301)
+            self.push()
+            self.push()
             code = self.signal()
             host.observe(A, self.event(code))
             host.act(A, "reserve", code)
@@ -181,6 +239,8 @@ class VerificationTests(unittest.TestCase):
                           if c.args[0] == "thread/read"], [A, B])
         final = json.loads(self.log.getvalue().splitlines()[-1])
         self.assertEqual((final["event"], final["signals"]), ("verified", 1))
+        self.assertEqual(final["host_sample_count"], 3)
+        self.assertIs(final["host_sample_match"], True)
         self.assertNotIn(host.reservation["ticket"], self.log.getvalue())
 
     def test_require_exact_scope_and_single_enabled_command(self):
@@ -227,6 +287,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_missing_warning_only_wrong_code_and_repeat(self):
         self.initial()
+        self.push()
         code = self.signal()
         for step in range(3):
             with self.assertRaises(ValueError):
@@ -253,6 +314,7 @@ class VerificationTests(unittest.TestCase):
             self.host.act(A, "readback", "")
         with self.assertRaises(ValueError):
             self.host.act(A, "reserve", uuid.uuid4().hex)
+        self.push()
         code = self.signal()
         self.host.observe(A, self.event(code))
         self.assertEqual(self.host.act(A, "reserve", code)["action"], "create_once")
@@ -273,6 +335,7 @@ class VerificationTests(unittest.TestCase):
 
     def reserve(self):
         self.initial()
+        self.push()
         code = self.signal()
         self.host.observe(A, self.event(code))
         self.assertEqual(self.host.act(A, "reserve", code)["action"], "create_once")

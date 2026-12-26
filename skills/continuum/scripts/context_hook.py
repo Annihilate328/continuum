@@ -66,8 +66,9 @@ def project_notice(event, project, threshold, audit):
         return
     message = f"上下文最近一次约 {data['percent']:.2f}%，已达项目阈值 {threshold}%。请在安全点保存进度。"
     hint = ("先核实待办、授权和在途写入。能直接验收就收尾。仅在已授权且可安全移交时，保存当前记录并停写。"
-            f"在项目根目录用 handoff.py reserve --at {threshold} --from-hook {code} 登记，"
-            "须用 --checkpoint 指定当前记录相对项目根目录的路径。"
+            "已登记原生任务先按桌面协议使用 task.checkpoint，须同步冻结原账本，不能单独登记。"
+            f"当轮编号 {json.dumps(turn, ensure_ascii=True)}。其他任务在项目根目录用 handoff.py reserve --at {threshold} --from-hook {code} 登记，"
+            "须用 --checkpoint 指定当前记录相对项目根目录的路径。获准多次时须同时带项目已审核的 --limit 上限，核对余次。"
             "不主动采样，不显示或转交交接码。仅 create_once 可新建一次。提醒本身不授予权限。")
     return {"systemMessage": message, "hookSpecificOutput": {
         "hookEventName": "PostToolUse", "additionalContext": message + hint}}

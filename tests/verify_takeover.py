@@ -11,7 +11,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_hooks import checked_command, check_hook, context_hook, handoff, log, require
+from verify_hooks import HookSetupError, checked_command, check_hook, context_hook, handoff, log, require
 import app_server
 import dispatch
 import usage
@@ -455,7 +455,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        reason = str(exc) if isinstance(exc, (app_server.Refused, dispatch.Blocked)) else type(exc).__name__
+        reason = str(exc) if isinstance(exc, (HookSetupError, app_server.Refused, dispatch.Blocked)) else type(exc).__name__
         tb = exc.__traceback__
         while tb.tb_next:
             tb = tb.tb_next

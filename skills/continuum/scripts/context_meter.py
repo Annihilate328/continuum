@@ -151,12 +151,106 @@ def _events(stream):
             yield kind, record.get("payload", {}), record.get("timestamp")
 
 
+def _compaction_cost(boundary, session, turn, root):
+    """Prove a response billed for compaction but absent from TokenCount."""
+    if not boundary:
+        return 0
+    after, marker, response, before = boundary
+    if [r[0] for r in boundary] != ["token_count", "context_compacted",
+                                    "token_usage_record", "token_count"]:
+        raise ValueError
+    r = response[1]
+    a, b = after[1]["info"], before[1]["info"]
+    cost = _count(r["usage"])
+    if (r["session_id"] != session or r["thread_id"] != session
+            or r["turn_id"] != turn or r["root_turn_id"] != root
+            or not isinstance(r["response_id"], str) or not r["response_id"].strip()
+            or a["model_context_window"] != b["model_context_window"] or not cost
+            or _count(a["total_token_usage"]) != _count(b["total_token_usage"])
+            or _count(r["thread_token_usage"]) != _count(b["total_token_usage"]) + cost
+            or not _observed(before[2]) <= _observed(response[2]) <= _observed(marker[2]) <= _observed(after[2])):
+        raise ValueError
+    return cost
+
+
+def _linked_turn_proof(rows, session, turn, earlier, pending, boundary=()):
+    """Corroborate two adjacent counts for a desktop turn with a distinct root."""
+    if [r[0] for r in rows] != ["token_count", "token_usage_record"] * 2:
+        return False
+    try:
+        pairs = []
+        for index in (0, 2):
+            _, count, counted = rows[index]
+            _, record, responded = rows[index + 1]
+            root = record["root_turn_id"]
+            response = record["response_id"]
+            if (record["turn_id"] != turn or root == turn or not isinstance(root, str)
+                    or str(UUID(root)) != root or record["thread_id"] != session
+                    or record["session_id"] != session or not isinstance(response, str)
+                    or not response.strip() or _observed(responded) > _observed(counted)):
+                return False
+            info = count["info"]
+            used, total = _count(record["usage"]), _count(record["thread_token_usage"])
+            running = _count(record["turn_token_usage"])
+            window = info["model_context_window"]
+            if (type(window) is not int or not 0 < used <= window
+                    or used != _count(info["last_token_usage"])
+                    or not used <= running <= total):
+                return False
+            offset = total - _count(info["total_token_usage"])
+            if offset and offset != _compaction_cost(boundary, session, turn, root):
+                return False
+            pairs.append((root, response, window, used, running, total, offset))
+        current, prior = pairs
+        if pending:
+            # A tool may finish before its own TokenCount has been flushed.
+            # This response must extend the same sequence, never set the reading.
+            (item, stamp), = pending
+            new_id = item["response_id"]
+            extra = _count(item["usage"])
+            if (not isinstance(new_id, str) or not new_id.strip() or new_id in (current[1], prior[1])
+                    or item["root_turn_id"] != current[0] or item["turn_id"] != turn
+                    or item["thread_id"] != session or item["session_id"] != session
+                    or _observed(stamp) < _observed(rows[0][2]) or extra <= 0
+                    or _count(item["thread_token_usage"]) != current[5] + extra
+                    or _count(item["turn_token_usage"]) != current[4] + extra):
+                return False
+        # The file is read backwards. Earlier responses must precede both
+        # observations in the cumulative counter and must not reuse either ID.
+        if any(identifier in (current[1], prior[1]) or _count(usage) >= prior[5]
+               for identifier, usage in earlier):
+            return False
+        return (current[0] == prior[0] and current[1] != prior[1] and current[2] == prior[2]
+                and _observed(rows[2][2]) < _observed(rows[1][2])
+                and current[6] == prior[6] and current[4] - prior[4] == current[5] - prior[5] == current[3])
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return False
+
+
 def _snapshot(stream, session, turn):
     # TokenCount has no turn id. Verify the latest start and the first
     # occurrence of the current counts, in either order, within one tail.
     reading = None
+    linked_rows, earlier, pending, boundary = [], [], [], []
+    after = None
     started = compacted = distinct = corroborated = False
     for event, payload, stamp in _events(stream):
+        if turn is not None and event in ("token_count", "context_compacted", "token_usage_record"):
+            if not compacted and event == "token_count":
+                after = (event, payload, stamp)
+            if not compacted and event == "context_compacted" and after:
+                boundary = [after, (event, payload, stamp)]
+            elif boundary and len(boundary) < 4:
+                boundary.append((event, payload, stamp))
+        if turn is not None and reading is None and event == "token_usage_record":
+            if len(pending) < 2:
+                pending.append((payload, stamp))
+        elif (turn is not None and len(linked_rows) < 4
+              and event in ("token_count", "token_usage_record", "context_compacted")):
+            linked_rows.append((event, payload, stamp))
+        elif (len(linked_rows) == 4 and event == "token_usage_record"
+              and payload.get("turn_id") == turn):
+            earlier.append((payload.get("response_id"), payload.get("thread_token_usage")))
         if event == "token_count" and not started and not compacted and stamp:
             first_in_segment = stamp
         if event == "token_count" and not distinct:
@@ -226,6 +320,8 @@ def _snapshot(stream, session, turn):
                     and (stamp is None or _observed(stamp) <= observed)):
                 corroborated = True
     truncated = stream.seek(0, os.SEEK_END) > _LIMIT
+    if truncated and distinct and not corroborated:
+        corroborated = _linked_turn_proof(linked_rows, session, turn, earlier, pending, boundary)
     if (started and not truncated) or (truncated and distinct and corroborated):
         return reading
     raise SampleError("turn" if turn is not None else "snapshot")

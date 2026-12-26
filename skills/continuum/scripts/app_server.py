@@ -259,16 +259,24 @@ class Transfer:
         source.project(project)
         thread = source.rpc("thread/read", threadId=sid, includeTurns=False)["thread"]
         check_identity(thread, sid, project, source.root)
-        state = dispatch.process(source.root, record, sid)
-        require(state["sha256"] == expected and state["frozen"] and not state["global_hold"]
-                and not state.get("waking") and not state["check_lead"] and state["board"]["owner"] == sid
-                and state["board"]["target"] == "ticket", "verify the frozen record")
         self.source, self.sid, self.project = source, sid, project
         self.record, self.expected, self.threshold = record, expected, threshold
         self.source_turn = active["meter"].turn
         self.target = self.recipient = self.grant = None
         self.begun = self.completed = self.invalidated = False
+        self.check_record()
         active["transfer"] = self
+
+    def check_record(self):
+        state = dispatch.process(self.source.root, self.record, self.sid)
+        require(state["sha256"] == self.expected and state["frozen"] and not state["global_hold"]
+                and not state.get("waking") and not state["check_lead"] and state["board"]["owner"] == self.sid
+                and state["board"]["target"] == "ticket", "verify the frozen record")
+
+    def reserve(self, code, started_at):
+        return dispatch.handoff.reserve(self.source.root, self.sid, self.record, 1,
+                                        dict(threshold=self.threshold), code,
+                                        hook_turn=self.source_turn, started_at=started_at)
 
     def on_hook(self, params):
         current = self.source.turns[self.sid]
@@ -286,9 +294,7 @@ class Transfer:
             require(current["window"] == (reading["used"], reading["window"]),
                     "hook conflicts with the latest turn push")
         require(dispatch.handoff.fingerprint(root, self.record)[1] == self.expected, "record changed")
-        self.grant = dispatch.handoff.reserve(root, self.sid, self.record, 1, dict(threshold=self.threshold),
-                                              code, hook_turn=self.source_turn,
-                                              started_at=current["meter"].started_at)
+        self.grant = self.reserve(code, current["meter"].started_at)
         require(self.grant["action"] == "create_once" and self.grant["sha256"] == self.expected
                 and self.grant["trigger"] == "PostToolUse", "no new grant")
 

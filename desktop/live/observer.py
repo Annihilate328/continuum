@@ -266,11 +266,33 @@ def _view(path, data, runs, response, project, tid, *, summary=False):
     return project_view(data, runs, response, project['id'], tid, summary=summary)
 
 
+def context_view(history):
+    """Keep the last valid observation separate from the last attempt and transfer."""
+    result = {}
+    for e in history:
+        kind, body = e['kind'], e['evidence']
+        if kind == 'dialogue.context':
+            item = dict(body, at=e['recorded_at'], task=e['task_id'])
+            result['context'] = item
+            if (type(body.get('used')) is int and type(body.get('window')) is int
+                    and body['window'] > 0 and 0 <= body['used'] <= body['window']
+                    and body.get('action') != 'unavailable'):
+                result['lastReading'] = item
+        if kind in ('native.frozen','native.accepted','native.released') and e['source']==native_team.SOURCE:
+            result['transfer'] = dict(stage=kind.split('.')[1], at=e['recorded_at'], task=e['task_id'],
+                                      owner=body['owner'], remaining=body['remaining'])
+        if kind in ('dialogue.frozen','dialogue.accepted','dialogue.transferred'):
+            result['transfer'] = dict(stage=kind.split('.')[1], at=e['recorded_at'], task=e['task_id'],
+                                      owner=body.get('target') or body.get('owner'), remaining=0)
+    return result
+
+
 def project_view(data, runs, response, pid, tid, *, summary=False):
     events = oversight._DisplayEvents(data['events'])
     response = dict(response, tasks=[], preference=agent_models.selection(events, pid),
                     repair=retry_policy.preferences(events, pid),
                     policy=agent_models.selection(events, pid, agent_models.CONTEXT))
+    response.update(context_view(e for e in events if e['project_id']==pid))
     # Group legacy branch tasks under their real parent. Keep every receipt in order.
     parents, labels, checks, graphs, goals = {}, {}, {}, {}, {}
     for flow in data['flows']:
@@ -304,8 +326,6 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
             elif event['kind'] == 'dialogue.started':
                 entry = event['evidence']
                 prior[entry['owner'], entry['turn']] = entry.get('prior')
-            elif event['kind'] == 'dialogue.context':
-                response['context'] = dict(event['evidence'], at=event['recorded_at'], task=event['task_id'])
             elif event['kind'] == 'creation.start':
                 group = event['evidence']
                 names = group.get('brief', {}).get('names', [])
@@ -342,6 +362,9 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
         active = [j for j in rows if j['status'] in oversight.ACTIVE]
         running = [j for j in active if j['status']=='running']
         progress, details[key] = file_work(history)
+        signal = context_view(history)
+        if signal:
+            details[key]['monitoring'] = signal
         team = native_team.state(history, t['assignments'])
         if team:
             team['planned'] = [native_team.ROLES[k] for k in team['required']]
@@ -374,6 +397,8 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
                        '验收受限' if team['restriction'] else '待回收' if team['pending'] else
                        '主控核验' if not team['required'] else '待独立验收' if team['missing'] else
                        '独立检查已登记')
+        if key in native_tasks and signal.get('transfer', {}).get('stage') == 'frozen':
+            status, working = 'handoff', '原主控停写，待接管'
         row = dict(id=key, title=t['title'], headline=headline(t['title'], goals.get(key)),
             status=status, updated=updated, working=working,
             edition=details[key].get('edition'), returned=details[key].get('returned'),
@@ -435,6 +460,8 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
         for item in team['agents']:
             aid = item['id']
             item.update({k: by_id[aid][k] for k in ('title','model','reasoning')})
+            item['registrations'] = sum(1 for a in by_id.values()
+                                        if item['thread'] and a['thread_id'] == item['thread'])
             report = reports.get(aid)
             if isinstance(report, dict):
                 report = report.get('report')

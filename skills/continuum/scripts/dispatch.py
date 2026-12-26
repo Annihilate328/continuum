@@ -358,6 +358,11 @@ def report(jobs, key, op, data, epoch):
             job.setdefault("stop_requested", data["problem"])
             pause_branch(jobs, key, data["problem"])
             return
+        if op == "submit" and run.get("feedback_only") and "stop_requested" in job:
+            # The queued result predates the stop request. Drain it so the
+            # worker can acknowledge that request without losing its slot.
+            run["withdrawn"] = data
+            return
         run["report"] = data
         if op == "stopped" and "alert" in run:
             op = "issue"
@@ -457,10 +462,14 @@ def held(board, key):
 
 
 def link(board, key, data):
-    fields(data, "token worker thread proof")
     jobs = board["jobs"]
     job = jobs[key]
     run = job["run"]
+    if "feedback_only" in data:
+        require(run["channel"] == "native" and type(data["feedback_only"]) is bool,
+                "feedback_only requires a native worker and a boolean")
+    feedback_only = data.pop("feedback_only", False)
+    fields(data, "token worker thread proof")
     thread = handoff.thread_id(data["thread"])
     require(job["state"] == "running" and run["channel"] != "self" and "thread" not in run
             and not held(board, key) and thread not in (board["owner"], run["sender"])
@@ -469,6 +478,8 @@ def link(board, key, data):
             and all(r["thread"] != thread for r in connected(jobs).values()),
             "verify worker, scope and feedback permissions")
     run.update(thread=thread, link_proof=data["proof"], link_epoch=board.get("epoch", 0), seq=0)
+    if feedback_only:
+        run.update(feedback_only=True, receipts=[])
 
 
 def worker_view(board, sid, key):
@@ -495,8 +506,16 @@ def receive(board, event):
     require(type(seq) is int and seq == run["seq"] + 1 and type(epoch) is int
             and 0 <= epoch <= board.get("epoch", 0) and data.pop("thread") == run["thread"]
             and data["token"] == run["token"], "wrong feedback identity or sequence")
+    if run.get("feedback_only") and op in ("query", "submit"):
+        # A message already in the inbox may predate a takeover. Attribute
+        # it to the grant under which the worker actually sent it.
+        require("worker" not in data and epoch == run.get("guidance", {}).get("epoch", run["link_epoch"]),
+                "check the original feedback grant")
     if op == "query":
-        fields(data, "token problem tried proposal proof")
+        guided = run.get("feedback_only") and "guidance" in run
+        fields(data, "token problem tried proposal proof" + (" reply_to" if guided else ""))
+        if guided:
+            require(data["reply_to"] == run["guidance"]["reply_id"], "check the latest decision")
         require("query" not in job, "already waiting")
         if "stop_requested" in job:
             # A stop may have crossed an already queued question. Drain it before the stop ack.
@@ -552,10 +571,12 @@ def send_feedback(board, sid, request, root, record, digest):
     event["thread"] = sid
 
     def validate(current):
-        require(current["jobs"][event["id"]]["run"]["channel"] != "server",
-                "server replies use the host connection")
+        run = current["jobs"][event["id"]]["run"]
+        require(run["channel"] != "server", "server replies use the host connection")
         view = worker_view(current, sid, event["id"])
         require(event["epoch"] == view["epoch"], "refresh controller identity")
+        if run.get("feedback_only") and event["op"] in ("query", "submit"):
+            require(not view["paused"], "await a current grant or confirm stop")
         require(event["op"] != "query" or not view["stopping"], "confirm stop first")
         receive(current, event)
 
@@ -793,8 +814,14 @@ def change(board, sid, request, root, record, digest, *, host=False):
         event = waiting[key][1]
         require(event["id"] == key)
         receive(board, event)
+        run = jobs[key]["run"]
+        if run.get("feedback_only"):
+            run["receipts"].append(dict(op=event["op"], seq=event["seq"], epoch=event["epoch"],
+                                        digest=data["digest"], thread=event["thread"]))
         return dict(action="saved", consumed=event)
     if op in ("bind", "unsent", "ack", "issue", "submit", "stopped"):
+        require(op not in ("submit", "issue", "stopped") or not jobs[key]["run"].get("feedback_only"),
+                "collect feedback from the enrolled worker")
         return report(jobs, key, op, data, board.get("epoch", 0))
     return decision(jobs, key, op, data)
 

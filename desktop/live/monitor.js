@@ -53,10 +53,17 @@ async function request(path, body, options = {}) {
   if (body && body.action !== 'leave' && (offline || stopped)) throw Error('请先刷新并核实本机连接。');
   const headers = {'X-Continuum-Page': page, 'X-Continuum-Hidden': document.hidden ? '1' : '0'};
   if (state) headers['X-Continuum'] = state.nonce;
+  const linked = new URLSearchParams(location.hash.split('?')[1]).get('w');
+  const workspace = state?.workspace || history.state?.workspace || linked;
+  if (workspace && (!/^[0-9a-f]{64}$/.test(workspace) || (linked && workspace !== linked)))
+    throw Error('任务链接属于其他工作区，请核实原入口。');
+  if (workspace) headers['X-Continuum-Workspace'] = workspace;
   if (body) headers['Content-Type'] = 'application/json';
   const reply = await fetch('/api/' + path, {method:body ? 'POST' : 'GET', headers,
     body:body && JSON.stringify(body), cache:'no-store', ...options});
   const data = await reply.json();
+  if (workspace && (reply.status === 403 || (path.startsWith('observe') && reply.ok && data.workspace !== workspace)))
+    throw Error('无法确认此工作区，请核对工作区和端口。');
   if (!reply.ok) throw Object.assign(Error(data.error || '无法核对本机记录，请刷新。'), {status:reply.status});
   return data;
 }
@@ -295,7 +302,7 @@ function nativeTeam(team, status) {
     `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>
       ${historical(a) && a.status==='accepted' ? '<span class="pill">历史验收</span>' : pill(a.status)}</div>
       ${historical(a) ? `<p class="gap">${early.has(a.id)?'早于最近变更或上游裁决':'检查版本与当前依据不一致'}，不能作为当前版本的验收依据。</p>` : ''}
-      <p>${threadLink(a.thread,'子对话') || esc(a.thread)} · 登记模型 ${modelReport(a.model,a.reasoning)}</p>
+      <p>${threadLink(a.thread,'子对话') || esc(a.thread)} · 同标识登记 ${esc(a.registrations ?? '未知')} 次 · 登记模型 ${modelReport(a.model,a.reasoning)}</p>
       ${a.basis ? `<p>检查版本 <code>${esc(a.basis)}</code></p>` : ''}
       ${a.report || a.decision ? `<details data-fold="agent-${esc(a.id)}"><summary>查看依据与裁决</summary>
         <p>子 Agent 回报　${esc(a.report || '未提供')}</p><p>主控裁决　${esc(a.decision || '待核对')}</p></details>` : ''}
@@ -310,6 +317,7 @@ function nativeTeam(team, status) {
     ${team.profile?.hint && !['cancelled','completed','paused'].includes(status) ? `<p>${esc(team.profile.hint)}</p>` : ''}
     ${team.rejections && status!=='cancelled' ? `<p>已退回 ${team.rejections} 次，按最新版本核对复验结果。</p>` : ''}
     ${team.basis ? `<p>最近检查版本　<code>${esc(team.basis)}</code></p>` : ''}
+    ${agents ? '<small>仅按登记标识核对角色。宿主身份、实际复用和独立性需另查回执。</small>' : ''}
     ${agents ? `<details class="agentDetails" data-fold="agents" ${team.agents.length<=3?'open':''}><summary>主控 · 已登记 ${team.agents.length} 项分工</summary><ul>${agents}</ul></details>` :
       team.planned.length ? '<p>尚无子 Agent 登记。计划不代表已派发。</p>' : ''}
   </section>`;
@@ -371,6 +379,30 @@ function investigationTrail(items) {
     }).join('')}</section>`;
 }
 
+function contextReport(view, pref) {
+  const c = view.context, last = view.lastReading, t = view.transfer;
+  const reason = {below:'低于提醒阈值', notice:'仅提醒', confirm:'等待本次确认', permission:'没有建聊许可',
+    unavailable:'读数不可核实', checkpoint:'待核实交接条件', ready:'待核实交接条件', finish:'可以直接收尾',
+    inflight:'在途工作未回收', changed:'版本、读数或窗口已变化', approval:'审批未决', policy:'偏好或暂停状态变化',
+    stopped:'任务已停写', limit:'没有剩余次数', frozen:'已冻结'};
+  const errors = {compaction:'压缩后尚无新读数', replay:'旧读数重复上报', turn:'无法核对当轮归属',
+    awaiting_count:'尚无当轮读数', host:'宿主不可用', hook:'信号缺失或失效', reading:'读数过期或无效'};
+  const stage = {frozen:'已停写，待接管',accepted:'已接管',transferred:'交付已回读',released:'原主控已恢复'};
+  const expected = pref ? ({off:'关闭',notice:'仅提醒',ask:'交接前确认',auto:'授权内自动交接'}[pref.mode] || '未知') : '未知';
+  const current = c ? c.action==='unavailable' ? '无法采样' : c.trigger==='PostToolUse' ? '收到 Hook 信号' : '阶段检查' : '未知';
+  const why = c ? (errors[c.detail] || reason[c.reason] || '未知') : '没有检查记录';
+  const metric = last?.window ? (100*last.used/last.window).toFixed(1)+'%' : '未知';
+  const time = last?.observed_at || last?.at;
+  const left = t && t.remaining != null ? t.remaining : c?.remaining ?? '未知';
+  return `<section class="contextReport"><div class="bar"><strong>上下文与交接</strong><small>项目偏好 · ${esc(expected)}</small></div>
+    <dl><div><dt>最后有效读数</dt><dd>${metric} ${time ? '<small>'+date(time)+'</small>' : ''}</dd></div>
+    <div><dt>最近检查</dt><dd>${current} · ${esc(why)}</dd></div>
+    <div><dt>交接进度</dt><dd>${esc(stage[t?.stage] || '未知')} · 剩余次数 ${esc(left)}</dd></div></dl>
+    ${last ? `<small>历史读数 · ${esc(last.task)} · ${esc(last.used)} / ${esc(last.window)} · 当次阈值 ${esc(last.threshold ?? '未知')}%</small>` : ''}
+    ${t ? `<p>${date(t.at)} · ${esc(t.task)}　${threadLink(t.owner,t.stage==='frozen'?'查看原对话':'在当前主控继续')}</p>` : ''}
+    </section>`;
+}
+
 function detailMarkup(view) {
   const d = view.detail, folders = view.ledger && !view.readonly;
   if (!d) return empty('从原对话开始协作，进度和检查结果会回到这里。');
@@ -389,6 +421,7 @@ function detailMarkup(view) {
       <button data-copy>复制任务链接</button><button data-back>返回列表</button></div></div><h2>${esc(row.headline || row.title)}</h2>`];
   const closed = bucket(row.status)==='done';
   const needsReview = !closed && (d.manual || row.status==='approval');
+  if (d.monitoring || d.native) body.push(contextReport(d.monitoring || {},view.policy?.context));
   if (d.stop || needsReview) body.push(`<section class="hold">${icon('warning',18)}
     <div><strong>${closed ? '历史停止原因' : d.manual ? '等待人工审核' : row.status==='approval' ? '等待确认' : '任务已停止'}</strong>
     <p>${esc(d.stop)}</p>${needsReview ? '<p>请在原对话核对依据并说明调整意见。更改策略不会重启任务。</p>' : ''}
@@ -619,7 +652,7 @@ function displaySection(force) {
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
   $('pages').hidden = !p;
-  document.title = [pageNames[section],p?.name,'Continuum 1.2 预览版'].filter(Boolean).join(' · ');
+  document.title = [pageNames[section],p?.name,'Continuum 1.3'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));
@@ -640,7 +673,7 @@ function displaySection(force) {
     const descriptions = {models: Object.entries(state.preference?.models || {}).map(([k,v])=>esc(state.roles[k])+' · '+label(v)).join('　'),
       editRepair:rule && `${state.repair.inherited ? '继承全局' : '项目独立'} · 自检 ${rule.checks} 次 · ${rule.turns} 个子回合 · 失败 ${rule.pause} 次暂停`,
       context:pref && modes[pref.mode] + (pref.mode==='off' ? '' : ' · 提醒 '+pref.warn+'%') +
-        (state.context?.window ? ' · 上次采样 '+(100*state.context.used/state.context.window).toFixed(1)+'%' : '')};
+        (state.lastReading?.window ? ' · 历史读数 '+(100*state.lastReading.used/state.lastReading.window).toFixed(1)+'%' : '')};
     for (const [id,title,glyph] of [['models','Agent 模型','models'],['editRepair','纠错策略','sliders'],['context','上下文与交接','context']]) {
       $(id).hidden = !descriptions[id];
       update(id,`${icon(glyph,20)}<span><strong>${title}</strong><small>${descriptions[id] || ''}</small></span>${icon('right',16)}`);
@@ -691,7 +724,7 @@ function render(force) {
 function showDetail(tasks) {
   const selected = tasks.find(t => t.id === state.detail?.id);
   const hint = state.detail && !selected ? (tasks.length ? '选择一条结果查看详情，或在搜索框中按 Enter 打开第一条。' : '清除筛选后可返回原任务。') : '';
-  const key = JSON.stringify([state.project, state.readonly, state.linkError, state.owner, hint || state.detail, selected]);
+  const key = JSON.stringify([state.project, state.readonly, state.linkError, state.owner, state.policy?.context, hint || state.detail, selected]);
   if (key === shown) return;
   const pane = $('detail'), same = pane.dataset.task === selected?.id && pane.dataset.project === state.project;
   const keys = () => {
@@ -754,6 +787,7 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
   try {
     const next = await request('observe?'+params);
     if (id !== revision) return;
+    if (state?.workspace && next.workspace !== state.workspace) throw Error('查看服务已更换工作区，请核实原入口。');
     const switched = state?.project !== next.project, changed = switched || state?.nonce !== next.nonce;
     const entered = changed || section !== nextPage;
     const absent = (project && project !== next.project) || (nextPage==='task' && task && !next.linkError && task !== next.detail?.id);
@@ -817,8 +851,8 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
       if (gitView.offset) selection.set('offset',gitView.offset);
     }
     const hash = section==='home' ? '#home' : next.project ? '#'+section+'?'+selection : '';
-    if (!missing && (location.hash !== hash || !history.state)) {
-      history[push && location.hash !== hash ? 'pushState' : 'replaceState'](saved || {},'',location.pathname+location.search+hash);
+    if (!missing && (location.hash !== hash || !history.state || history.state.workspace !== next.workspace)) {
+      history[push && location.hash !== hash ? 'pushState' : 'replaceState']({...saved,workspace:next.workspace},'',location.pathname+location.search+hash);
     }
     lastSync = new Date().toLocaleTimeString('zh-CN',{hour12:false});
     $('sync').textContent = '本机 · '+lastSync;
@@ -979,10 +1013,8 @@ async function projectView(p) {
 }
 
 function contextSettings(view=state) {
-  const p = choice(view), {context, revision} = view.policy, c = view.context;
-  const last = c?.window ? `${date(c.at)} · ${(100*c.used/c.window).toFixed(1)}% · ${Number(c.used).toLocaleString()} / ${Number(c.window).toLocaleString()}
-    <br><small>任务 ${esc(c.task)} · 当次阈值 ${esc(c.threshold)}% · 历史读数</small>` : '目前没有采样记录。';
-  modal('上下文与主控交接', `<p>${esc(p.name)} · 最近采样</p><p>${last}</p>
+  const p = choice(view), {context, revision} = view.policy;
+  modal('上下文与主控交接', `<p>${esc(p.name)}</p>${contextReport(view,context)}
     ${contextFields(context)}
     <p class="muted">仅设置后续协作偏好。实际采样和同项目建聊分别在对话中授权。不会修改桌面 Hook。</p>
     <div class="actions"><button id="saveContext" class="primary">保存偏好</button></div>`);
@@ -1013,7 +1045,7 @@ function bindContext(context) {
     $('modeHelp').textContent = invalid ? '请填 1 到 100 的整数，提醒不能晚于交接。' :
       mode.value === 'off' ? '关闭时不触发提醒或交接，阈值保留。' :
       `达到 ${warn.value}% 时提醒。` + (mode.value === 'notice' ? '只提醒，不交接。' :
-        `达到 ${at.value}% 时${mode.value === 'ask' ? '先征求确认' : '在已有授权内交接'}，沿用主控模型和剩余回合。`);
+        `达到 ${at.value}% 时${mode.value === 'ask' ? '先征求确认' : '在已有授权内交接'}，接手时核实模型和剩余回合。`);
     warn.setCustomValidity(warn.valueAsNumber > at.valueAsNumber ? '提醒不能晚于交接。' : '');
     if ($('saveContext')) $('saveContext').disabled = invalid;
     if ($('modeSummary')) $('modeSummary').textContent=modes[mode.value]+(off?'':' · '+warn.value+'% 提醒');
@@ -1180,7 +1212,9 @@ $('detail').onclick = event => {
   if (button.hasAttribute('data-reason')) return copy([state.detail.id,state.detail.stop].filter(Boolean).join(' · '),'任务信息');
   if (button.hasAttribute('data-copy')) {
     const url = new URL(location.href);
-    url.hash = 'task?'+new URLSearchParams({p:state.project,t:state.detail.id});
+    const params = new URLSearchParams({p:state.project,t:state.detail.id});
+    if (state.workspace) params.set('w',state.workspace);
+    url.hash = 'task?'+params;
     return copy(url.href,'任务链接');
   }
   if (button.hasAttribute('data-back')) {
@@ -1390,7 +1424,7 @@ $('stop').onclick = () => {
     clearTimeout(timer);
     $('modal').close();
     $('notice').hidden = false;
-    $('notice').textContent = '查看服务已停止。运行 start.cmd 重新启动，当前页仅保留上次结果。';
+    $('notice').textContent = '查看服务已停止。请关闭窗口后重新打开应用或运行 start.cmd。当前页仅保留上次结果。';
     $('sync').textContent = '服务已停止';
     $('sync').classList.remove('online');
     document.querySelectorAll('input,select').forEach(field => { field.disabled = true; });

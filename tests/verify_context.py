@@ -9,7 +9,7 @@ from threading import Timer
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from verify_hooks import checked_command, check_hook, context_hook, handoff, log, require
+from verify_hooks import HookSetupError, checked_command, check_hook, context_hook, handoff, log, require
 from verify_takeover import spec
 import app_server
 import usage
@@ -373,7 +373,7 @@ if __name__ == "__main__":
         tb = exc.__traceback__
         while tb.tb_next:
             tb = tb.tb_next
-        reason = str(exc) if isinstance(exc, (app_server.Refused, app_server.dispatch.Blocked)) else None
+        reason = str(exc) if isinstance(exc, (HookSetupError, app_server.Refused, app_server.dispatch.Blocked)) else None
         log("stopped", error=type(exc).__name__, reason=reason,
             file=Path(tb.tb_frame.f_code.co_filename).name, line=tb.tb_lineno)
         sys.exit(2)

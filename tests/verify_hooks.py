@@ -43,11 +43,19 @@ def log(event, **fields):
     print(json.dumps(dict(event=event, **fields), ensure_ascii=True), flush=True)
 
 
+class HookSetupError(ValueError):
+    """Fixed, safe diagnostics. Never include an interpreter path or Hook payload."""
+
+
 def check_hook(entry, root, command):
+    def check_setting(condition, reason):
+        if not condition:
+            raise HookSetupError(reason)
+
     active = [h for h in entry["hooks"] if h["enabled"]]
-    require(not entry["errors"] and len(active) == 1, "expected one enabled hook")
+    check_setting(not entry["errors"] and len(active) == 1, "expected one enabled hook")
     hook = active[0]
-    require(hook["eventName"] == "postToolUse" and hook["source"] == "project"
+    check_setting(hook["eventName"] == "postToolUse" and hook["source"] == "project"
             and hook.get("handlerType") == "command" and not hook.get("async", False)
             and hook.get("timeoutSec") == 5 and hook.get("matcher") in (None, "", "*")
             and Path(hook["sourcePath"]) == root / ".codex/hooks.json"
@@ -90,7 +98,7 @@ class HookCheck:
         self.seq, self.responses = 0, {}
         self.seen, self.codes, self.done, self.timings = {}, {}, {}, []
         self.meters, self.responses_to_start = {}, {}
-        self.usage = set()
+        self.usage, self.sample_count = None, 0
         self.hook_counts = {}
         self.routing = {}
         self.source = self.target = self.record = self.result = None
@@ -138,12 +146,21 @@ class HookCheck:
             if sid in self.responses_to_start:
                 active.bind(self.responses_to_start.pop(sid))
         elif (method == "thread/tokenUsage/updated" and sid == self.source and active
-              and params.get("turnId") == active.turn and sid not in self.codes and sid not in self.done):
+              and params.get("turnId") == active.turn and sid not in self.done):
             # Independent host telemetry for this test only. It never authorizes a reservation.
             usage = params["tokenUsage"]
             used, window = usage["last"]["totalTokens"], usage.get("modelContextWindow")
-            if type(used) is int and type(window) is int and 0 <= used <= window and window > 0:
-                self.usage.add((used, window))
+            require(type(used) is int and type(window) is int and 0 <= used <= window and window > 0,
+                    "invalid context update")
+            if sid in self.codes:
+                # Later pushes can invalidate a transfer but cannot corroborate an earlier signal.
+                require(window == self.usage[1] and used * 100 >= self.at * window, "signal no longer valid")
+            else:
+                self.usage = (used, window)
+                self.sample_count += 1
+        elif sid in self.seen and (method == "thread/compacted" or (
+                method in ("item/started", "item/completed") and params["item"]["type"] == "contextCompaction")):
+            raise ValueError("compaction during transfer")
         elif method == "hook/completed" and sid in self.seen:
             require(active and sid not in self.done and params.get("turnId") in (None, active.turn),
                     "wrong hook turn")
@@ -172,8 +189,18 @@ class HookCheck:
                 continue
             for match in EVENT.finditer(entry["text"]):
                 require(sid == self.source and self.record and not self.codes, "unexpected signal")
+                meter = self.meters[sid]
+                require(meter.started_at is not None, "missing turn start")
+                with closing(handoff.ledger(self.root, readonly=True)) as db:
+                    reading = handoff.hook_measurement(db, self.root, sid, self.at, match[1],
+                                                       meter.turn, meter.started_at)
+                observed = (reading["used"], reading["window"])
+                matched = observed == self.usage if self.usage else None
+                log("PostToolUse", thread=sid, turn=meter.turn, event_number=len(self.timings),
+                    hook_used_window=observed, host_used_window=self.usage,
+                    host_sample_count=self.sample_count, host_sample_match=matched)
+                require(matched, "check the latest same-turn push before reservation")
                 self.codes[sid] = hashlib.sha256(match[1].encode()).digest()
-                log("PostToolUse", thread=sid, event_number=len(self.timings))
 
     def new_thread(self, recipient):
         info = self.rpc("project/read", projectId=self.project)["project"]
@@ -261,7 +288,8 @@ class HookCheck:
             result = handoff.reserve(self.root, sid, self.relative, 1, {"threshold": self.at}, value,
                                      hook_turn=meter.turn, started_at=meter.started_at)
             require(result["action"] == "create_once" and result["trigger"] == "PostToolUse"
-                    and result["remaining"] == 0 and result["sha256"] == digest, "reservation refused")
+                    and result["remaining"] == 0 and result["sha256"] == digest
+                    and (result["used"], result["window"]) == self.usage, "reservation refused")
             self.reservation = result
             log("reserve", used=result["used"], window=result["window"], threshold=self.at)
             return {"action": result["action"], "trigger": result["trigger"]}
@@ -348,11 +376,11 @@ class HookCheck:
                     and rows[0][4] and rows[0][5:8] == (record["used"], record["window"], self.at),
                     "ledger mismatch")
         age = rows[0][8] - handoff.timestamp(rows[0][9]).timestamp()
+        require(self.usage == (record["used"], record["window"]), "unverified host reading")
         log("verified", source=self.source, target=self.target, sha256=record["sha256"],
             result=self.result.relative_to(self.root).as_posix(), hooks=len(self.timings),
             signals=len(self.codes), hook_ms=self.timings, sample_age_seconds=round(age, 1),
-            host_sample_count=len(self.usage),
-            host_sample_match=((record["used"], record["window"]) in self.usage if self.usage else None))
+            host_sample_count=self.sample_count, host_sample_match=True)
 
 
 def checked_command(root, threshold, hook_dir=None):
@@ -405,5 +433,5 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, sqlite3.Error, KeyError, TypeError, RuntimeError, IndexError) as exc:
-        log("incomplete", reason=str(exc)[:180] if type(exc) is ValueError else type(exc).__name__)
+        log("incomplete", reason=str(exc)[:180] if type(exc) in (ValueError, HookSetupError) else type(exc).__name__)
         sys.exit(2)

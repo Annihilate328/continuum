@@ -459,7 +459,7 @@ def apply(path, command, *, validate=None):
         raise
 
 
-def apply_in(db, command, *, validate=None):
+def apply_in(db, command, *, validate=None, relay=False):
     """Append within an existing BEGIN IMMEDIATE transaction for grouped changes."""
     if not db.in_transaction:
         raise StoreError("invalid","需要在事务中执行")
@@ -495,6 +495,13 @@ def apply_in(db, command, *, validate=None):
     else:
         project = _require(db, "projects", id=project_id)
         task_id = _text(command, "task_id", optional=action == "event.record")
+        event_kind = _text(command, "kind") if action == "event.record" else None
+        if event_kind and event_kind.startswith("native."):
+            if not relay or not task_id:
+                raise StoreError("blocked", "接管只能使用专用入口。")
+        elif task_id and action != "task.create":
+            from native_team import guard_writer
+            guard_writer(db, project_id, task_id)
         if action.startswith("task."):
             entity = _task_change(db, command, action, project_id, task_id, at)
         elif action.startswith("assignment."):
