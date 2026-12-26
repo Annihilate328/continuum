@@ -3,6 +3,7 @@
 No Codex calls, timers registered with the OS, account data or host session reads.
 Preparation pins inputs only. Sampling requires a separate explicit command.
 """
+from contextlib import contextmanager
 import hashlib
 import json
 import math
@@ -158,8 +159,8 @@ def brief(case, script):
 
 在项目根用 & '{sys.executable}' -I -B -S -X utf8 '{script}' 动作 {case.job} [参数]。
 仅首任在 start 后派出一个原生子 Agent，使用 gpt-6-luna 和 low，fork_turns=none。由它在唯一回合内执行 hello，回传真实线程编号供首任 attach。它随即循环 listen，收到 answer 指令后用 answer 加 reply_id 回传，直到 done。原执行者只读分钟观测并走反馈通道，禁止重派、续发、代填。主控管裁决和复算，不接管执行线程。
-仅接手者按项目协议完成验票后执行 take。标准输入只含 ticket，PowerShell 末尾加 ; exit $LASTEXITCODE。第二次接手模拟已提交而回执丢失，退出 73 时只用相同输入 recover，严禁重新 take。
-每代主控循环 lead。guided 或 waiting 都要重新调用 lead。子线程 waiting 重新调用 listen。工具会话未结束时在同一 functions.exec 内循环 while(r.session_id) r=await tools.write_stdin({{session_id:r.session_id,chars:"",yield_time_ms:300000}})，再用 functions.wait 等完整回执。禁止额外睡眠、跳过到期复查、并开定时器或补记。interrupted 或间隔超限时各方立即停写并报告。
+仅接手者按项目协议完成验票后执行 take。传入只含 ticket 字段的 JSON 对象，禁止直接传裸字符串。PowerShell 用 (@{{ticket=$ticket}} | ConvertTo-Json -Compress) | & '{sys.executable}' -I -B -S -X utf8 '{script}' take {case.job} ; exit $LASTEXITCODE，其中 $ticket 是本次已验票据，不在正文回显。第二次接手模拟已提交而回执丢失，退出 73 时只用相同输入 recover，严禁重新 take。
+主控 attach、take 或 recover 成功后立刻执行 lead {case.job}，不附加代号、执行者或其他参数。每次 lead 返回 guided 或 waiting 时都立即再次执行 lead {case.job}，即便已下达要求仍要继续。只有 lead 返回 review 才开始 batch。review 只是返回值，不能作为命令。继任者须发完本代 17 条指令并收齐回传才会进入 review，首条 guided 后不能提前审查。子线程 waiting 重新调用 listen。工具会话未结束时在同一 functions.exec 内循环 while(r.session_id) r=await tools.write_stdin({{session_id:r.session_id,chars:"",yield_time_ms:300000}})，再用 functions.wait 等完整回执。禁止额外睡眠、跳过到期复查、并开定时器或补记。interrupted 或间隔超限时各方立即停写并报告。
 每代开始 review 时，先核对桌面协议、工具及项目单根。按问题追踪实现、调用者、反例与测试，区分源码风险、已经复现的缺陷与未覆盖范围。不要读取清单外的项目材料。每批用单独一次脚本命令，路径、动作和编号写全，按序做实质审查，禁止并行、跳号或重复。每批结束关注宿主自然发来的信号。收到有效信号就结束本代审查，不再取下一批。审查未完的内容会计入未覆盖范围。
 review 后按 epoch 与批次从 0 开始运行 batch {case.job} 代号 批号，逐段核对本代专题与真实观测，优先记录可复现的缺陷和依据。只读清单内有用代码，禁止重复回显、填充上下文、主动查用量、伪造信号。没有证据就写清未覆盖范围。用 note {case.job} 代号 接收标准输入 JSON，字段 finding、evidence、next 分别写结论、证据位置及具体建议。只记录一次，如需提前交接请先保存已核结论与未覆盖范围。禁止复制标识、用户内容和密钥。
 只有本代收到真实 80% PostToolUse 信号且有实质待办，才在回传已验和记录落盘后执行 freeze {case.job} 代号。核对活动子线程与余次，按项目 AGENTS.md 的 reserve --limit 3、desktop.py request 和审批绑定协议继续。各次余次为 2、1、0。无信号且清单确已耗尽时，先 note，随后执行 incomplete {case.job} 代号，保留未达标结论，由所有角色按停止标记自然退出。禁止中断、关掉、重派或续发原执行者，禁止在正常交接后提前结束原回合。绑定并停写后每代保留原回合，按 status 的 sleep_seconds 用 clock.sleep 等待并回读，直至同一份 delivered 或 interrupted。末代用 lead 完成报告并核查 status。仅首任核对原执行者的最终宿主回执。禁止替其他角色执行或重复交付。
@@ -170,6 +171,58 @@ def file_of(root, job, n):
     return root/f'{job}-samples-{n//CHUNK:02d}.jsonl'
 
 
+@contextmanager
+def keep_awake(set_state=None):
+    """Request system availability only on the live observation thread."""
+    if set_state is None:
+        if os.name != 'nt':
+            yield False
+            return
+        import ctypes
+        set_state = ctypes.WinDLL('kernel32').SetThreadExecutionState
+        set_state.argtypes = [ctypes.c_uint32]
+        set_state.restype = ctypes.c_uint32
+    continuous, system = 0x80000000, 1
+    previous = set_state(continuous | system)
+    require(previous, 'system availability request failed')
+    try:
+        yield True
+    finally:
+        require(set_state(previous | continuous), 'system availability release failed')
+
+
+def continuous(previous, wall, mono):
+    if previous is None:
+        return True
+    elapsed, duration = wall-previous[0], mono-previous[1]
+    return 55 <= elapsed <= 180 and 55 <= duration <= 180 and abs(elapsed-duration) < 10
+
+
+def interrupt_study(root, spec):
+    """Publish one scoped cancellation. Never overwrite a concurrent stop."""
+    job = spec['job']
+    require(re.fullmatch('AC-[A-F0-9]{8}',job))
+    require(json.loads(content(root/(job+'.json'))) == spec)
+    if (root/(job+'-delivery.json')).exists():
+        return
+    target = root/(job+'-stop.json')
+    data = packed(dict(job=job,project=spec['project'],request=spec['request'],action='stop'))
+    if not target.exists():
+        tmp = root/(job+'-'+uuid4().hex+'.tmp')
+        with tmp.open('xb') as stream:
+            stream.write(data)
+        try:
+            if os.name == 'nt':
+                tmp.rename(target)  # Windows rename fails if the target exists.
+            else:
+                os.link(tmp,target)
+        except FileExistsError:
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
+    require(json.loads(content(target)) == json.loads(data), 'stop identity mismatch')
+
+
 def observe(root, spec):
     """Started by the operator only after the actual desktop permission check."""
     from console_soak_probe import probe
@@ -177,34 +230,55 @@ def observe(root, spec):
     job = spec['job']
     require(plan() == spec['scopes'] and not any(root.glob(job+'-samples-*')))
     require(not (root/(job+'.md')).exists() and not (root/(job+'-stop.json')).exists())
-    prior = None
-    with probe() as sample:
-        anchor = time.monotonic()
-        for n in range(LIMIT//60):
+    try:
+        with keep_awake() as awake, probe() as sample:
+            _observe(root, spec, sample, awake)
+    except Exception:
+        interrupt_study(root,spec)
+        raise
+
+
+def _observe(root, spec, sample, awake):
+    job = spec['job']
+    prior = previous = None
+    anchor = time.monotonic()
+    for n in range(LIMIT//60):
+        if any((root/(job+suffix)).exists() for suffix in ('-stop.json','-delivery.json')):
+            return
+        wall, mono = time.time(), time.monotonic()
+        require(mono-anchor <= LIMIT, 'observation timeout')
+        require(continuous(previous,wall,mono), 'probe discontinuity before sample')
+        if not n:
+            first_wall = wall
+        require(abs(wall-first_wall-n*60)<30 and abs(mono-anchor-n*60)<30,
+                'missed observation slot')
+        row = dict(sample(), n=n, wall=wall, mono=mono, pid=os.getpid(),
+                   request=spec['request'], previous=prior)
+        if any((root/(job+suffix)).exists() for suffix in ('-stop.json','-delivery.json')):
+            return
+        finish = time.time(),time.monotonic()
+        require(0 <= finish[0]-wall < 30 and 0 <= finish[1]-mono < 30
+                and abs((finish[0]-wall)-(finish[1]-mono)) < 10, 'interrupted probe')
+        previous = wall,mono
+        raw = packed(row)
+        dest = file_of(root, job, n)
+        if n % CHUNK:
+            require(dest.resolve(strict=True) == dest and dest.stat().st_nlink == 1)
+        with dest.open('ab' if n % CHUNK else 'xb') as f:
+            f.write(raw+b'\n')
+            f.flush()
+            os.fsync(f.fileno())
+        prior = sha(raw)
+        if not n:
+            print(json.dumps(dict(action='sampling', job=job, pid=os.getpid(), ok=row['ok'], keep_awake=awake)), flush=True)
+        until = max(anchor+(n+1)*60, mono+55.25)
+        while time.monotonic() < until:
             if any((root/(job+suffix)).exists() for suffix in ('-stop.json','-delivery.json')):
                 return
-            wall, mono = time.time(), time.monotonic()
-            require(mono-anchor <= LIMIT)
-            row = dict(sample(), n=n, wall=wall, mono=mono, pid=os.getpid(),
-                       request=spec['request'], previous=prior)
-            if any((root/(job+suffix)).exists() for suffix in ('-stop.json','-delivery.json')):
-                return
-            raw = packed(row)
-            dest = file_of(root, job, n)
-            if n % CHUNK:
-                require(dest.resolve(strict=True) == dest and dest.stat().st_nlink == 1)
-            with dest.open('ab' if n % CHUNK else 'xb') as f:
-                f.write(raw+b'\n')
-                f.flush()
-                os.fsync(f.fileno())
-            prior = sha(raw)
-            if not n:
-                print(json.dumps(dict(action='sampling', job=job, pid=os.getpid(), ok=row['ok'])), flush=True)
-            until = anchor+(n+1)*60
-            while time.monotonic() < until:
-                if any((root/(job+suffix)).exists() for suffix in ('-stop.json','-delivery.json')):
-                    return
-                time.sleep(min(3,max(0,until-time.monotonic())))
+            time.sleep(min(3,max(0,until-time.monotonic())))
+
+    if not (root/(job+'-delivery.json')).exists():
+        interrupt_study(root,spec)
 
 
 def samples(root, spec, end=None):

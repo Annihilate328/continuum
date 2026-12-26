@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from uuid import uuid4
 
 if __package__:
@@ -86,6 +86,78 @@ class HealthTest(unittest.TestCase):
         self.assertTrue(rows[0]['ok'],rows)
         with self.assertRaises(ValueError):
             health.observe(self.root,self.lead.spec)
+
+    def test_scoped_system_request(self):
+        request=Mock(return_value=0x80000000)
+        with self.assertRaisesRegex(RuntimeError,"ended"):
+            with health.keep_awake(request) as awake:
+                self.assertTrue(awake)
+                raise RuntimeError("ended")
+        self.assertEqual(request.call_args_list,[call(0x80000001),call(0x80000000)])
+        with self.assertRaises(ValueError):
+            with health.keep_awake(Mock(return_value=0)):
+                self.fail("failed request entered study")
+
+    def test_setup_failure_stops_only_this_study(self):
+        with patch.object(health,'keep_awake',side_effect=RuntimeError("setup")):
+            with self.assertRaisesRegex(RuntimeError,"setup"):
+                health.observe(self.root,self.lead.spec)
+        self.assertFalse(list(self.root.glob(self.job+'-samples-*')))
+        with self.assertRaises(app.RunStopped):
+            self.lead.start()
+
+    def test_probe_open_failure_releases_request(self):
+        request=Mock(return_value=0x80000000)
+        original=health.keep_awake
+        with patch.object(health,'keep_awake',side_effect=lambda:original(request)), \
+             patch('console_soak_probe.probe',side_effect=RuntimeError("probe")):
+            with self.assertRaisesRegex(RuntimeError,"probe"):
+                health.observe(self.root,self.lead.spec)
+        self.assertEqual(request.call_args_list,[call(0x80000001),call(0x80000000)])
+        self.assertTrue((self.root/(self.job+'-stop.json')).exists())
+
+    def test_pause_cannot_create_catch_up_samples(self):
+        mono=[0.0]
+        def resume(_):
+            mono[0]+=185.52
+            self.clock+=185.52
+        sample=Mock(return_value=dict(health.EXPECTED,ok=True,bytes=42,latency_us=400,issues=[]))
+        with patch.object(health.time,'monotonic',side_effect=lambda:mono[0]), \
+             patch.object(health.time,'sleep',side_effect=resume), \
+             patch('console_soak_probe.probe') as probe:
+            probe.return_value.__enter__.return_value=sample
+            with self.assertRaisesRegex(ValueError,"discontinuity"):
+                health.observe(self.root,self.lead.spec)
+        rows,_=health.samples(self.root,self.lead.spec)
+        self.assertEqual((len(rows),sample.call_count),(1,1))
+        with self.assertRaises(app.RunStopped):
+            self.lead.start()
+        health.interrupt_study(self.root,self.lead.spec)
+        self.assertFalse(health.continuous((20,20),80,91))
+        self.assertFalse(health.continuous((20,20),20.02,20.02))
+        self.assertTrue(health.continuous((20,20),80,80))
+
+    def test_pause_during_request_is_not_published(self):
+        def sample():
+            self.clock+=185
+            return dict(health.EXPECTED,ok=True,bytes=42,latency_us=400,issues=[])
+        with patch('console_soak_probe.probe') as probe:
+            probe.return_value.__enter__.return_value=sample
+            with self.assertRaisesRegex(ValueError,"interrupted probe"):
+                health.observe(self.root,self.lead.spec)
+        self.assertFalse(list(self.root.glob(self.job+'-samples-*')))
+        self.assertTrue((self.root/(self.job+'-stop.json')).exists())
+
+    def test_concurrent_stop_identity_and_delivery(self):
+        path=self.root/(self.job+'-stop.json')
+        path.write_bytes(b'{}')
+        with self.assertRaises(ValueError):
+            health.interrupt_study(self.root,self.lead.spec)
+        self.assertEqual(path.read_bytes(),b'{}')
+        path.unlink()
+        (self.root/(self.job+'-delivery.json')).touch()
+        health.interrupt_study(self.root,self.lead.spec)
+        self.assertFalse(path.exists())
 
     def test_review_order_and_owner(self):
         self.first()

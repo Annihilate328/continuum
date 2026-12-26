@@ -522,4 +522,8 @@ if __name__ == "__main__":
     except RunStopped:
         result = dict(action="interrupted", delivered=False, reason="operator stopped this test",
                       instruction="本轮独立验收不通过。所有角色立即结束当前回合，保留原件，禁止重试、补发、重派或继续等待。")
+    if result.get("action") in ("linked","guided") or result.get("recovered") is not None:
+        result["next_step"] = "立即执行 lead " + sys.argv[2] + "，不带其他参数。只有返回 review 才能开始 batch。"
+    if result.get("action") == "review":
+        result["next_step"] = f"从 batch {sys.argv[2]} {result['epoch']} 0 开始，review 不是脚本动作。"
     print(json.dumps(result, ensure_ascii=False))
