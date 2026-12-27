@@ -1,6 +1,6 @@
 """Offline exercise of the health study with simulated time. Never a live soak pass."""
 from contextlib import redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO
 from datetime import datetime
 import json
 from pathlib import Path
@@ -203,10 +203,67 @@ class HealthTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             health.samples(self.root,self.lead.spec)
 
+    def test_note_points_to_driver_and_freeze_is_read_back(self):
+        self.first()
+        with redirect_stdout(StringIO()):
+            self.lead.review(0,0)
+        payload=health.packed(dict(finding='阶段核查无误',evidence='原件报告核对',next='检查下次交接'))
+        def invoke(action):
+            with patch.object(app.Path,'cwd',return_value=self.root), \
+                 patch.object(app,'valid_project',return_value=True), \
+                 patch.dict(app.os.environ,CODEX_THREAD_ID=self.lead.sid), \
+                 patch.object(sys,'stdin',Mock(buffer=BytesIO(payload))), \
+                 patch.object(sys,'argv',[str(app.HERE),action,self.job]+([] if action=='status' else ['0'])):
+                return app.main()
+        note=invoke('note')
+        self.assertIn(str(app.HERE),note['if_signalled'])
+        self.assertTrue(note['if_signalled'].endswith('freeze '+self.job+' 0'))
+        self.assertFalse(self.lead.read()['frozen'])
+        receipt=invoke('freeze')
+        self.assertEqual(receipt['snapshot'],self.job+'-frozen-0.md')
+        self.assertEqual(receipt['readback'],app.command('status',self.job))
+        status=invoke('status')
+        self.assertTrue(status['frozen'])
+        for key in ('snapshot','sha256','question','worker','epoch','seq'):
+            self.assertEqual(receipt[key],status[key])
+        with self.assertRaises(ValueError):
+            invoke('freeze')
+        path=self.root/receipt['snapshot']
+        self.assertEqual(health.sha(path.read_bytes()),receipt['sha256'])
+        path.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError,'snapshot mismatch'):
+            invoke('status')
+
+    def test_direct_dispatch_freeze_cannot_be_used_or_backfilled(self):
+        self.first()
+        self.record(self.lead,0)
+        successor=self.original.advance(self.lead,0)
+        for k in range(17):
+            if k:
+                self.tick(60)
+            self.assertEqual(successor.lead(0)['action'],'guided')
+            self.worker.answer(self.worker.listen(0)['reply_id'])
+            successor.lead(0)
+        note=self.record(successor,1)
+        frozen=successor.save(successor.read(),'freeze',target='ticket',proof=note['sha256'])
+        path=self.root/(self.job+'-frozen-1.md')
+        self.assertFalse(path.exists())
+        with self.assertRaisesRegex(ValueError,'missing workload freeze snapshot'):
+            successor.status()
+        with self.assertRaises(ValueError):
+            successor.review(1)
+        with patch.object(successor,'review',return_value=frozen), \
+             self.assertRaisesRegex(ValueError,'missing workload freeze snapshot'):
+            self.original.advance(successor,1)
+        self.assertEqual(successor.read()['sha256'],frozen['sha256'])
+        self.assertFalse(path.exists())
+
     def test_three_handoffs_and_one_report(self):
         self.first()
         lead=self.lead
+        predecessors=[]
         for epoch in range(3):
+            predecessors.append(lead)
             with self.assertRaises(FileNotFoundError):
                 lead.review(epoch)
             self.record(lead,epoch)
@@ -228,7 +285,8 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(state['count'],1)
         self.assertEqual(state['rows'],2881)
         self.assertEqual(state['seq'],52)
-        self.assertEqual(lead.status()['sha256'],state['sha256'])
+        for reader in [*predecessors,lead]:
+            self.assertEqual(reader.status(),state)
         html=self.root/state['report']
         self.assertIn('完整覆盖，存在失败',html.read_text('utf8'))
         html.write_bytes(b'changed')

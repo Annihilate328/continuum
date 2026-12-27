@@ -81,7 +81,7 @@ def start_text(job, spec, profile):
 每代均运行 lead 动作，先查收和复算，再按调用结果操作。
 - guided 或 waiting 均立即再次运行 lead。lead、listen 自行只读等待到期，禁止自行计时或再用 clock.sleep。一次只运行一个动作。工具会话尚未结束时在同一次 functions.exec 内循环执行 while(r.session_id) r=await tools.write_stdin({{session_id:r.session_id,chars:"",yield_time_ms:300000}})，用 functions.wait 等这次调用结束，再看最终输出。到期后必须有新的 lead 调用才会发令。interrupted 表示已错过验收窗口，所有角色立即停写并结束，不补跑。
 - review 表示原执行者已回传且仍在等候下代。进入批处理前先核对开发区 Skill、桌面协议、项目单根和工具能力。按项目要求先做准备，将完整协议留在前面。收到真实信号后仅再次确认本地单根与余次，避免大段回显造成交接前压缩。每批独立运行 batch {job} i 批号，从 0 顺序处理原始三位数，核对逐批统计。每批单独一次 functions.exec，内外 max_output_tokens 均为 21000，text 显示全部输出。禁止伪造用量、合并批次或重复读取。仅自己收到当轮真实 PostToolUse 信号即停止回显，尾批用全量复算。无信号且已读完则报告缺口。
-- 确认真实信号和本机项目后才执行 freeze {job} i。核实活动子线程、同一问题、冻结摘要，保持它等候。按 AGENTS.md 的 reserve --limit 3、desktop.py request --limit 3 和绑定审批协议，每次核对余次 2 减 i，始终用本记录。只由新主控继续裁决。若已冻结只能核对原件，禁止重复操作。
+- 确认真实信号和本机项目后才执行 & '{sys.executable}' -I -B -S -X utf8 '{HERE}' freeze {job} i。禁止直接用 dispatch.py 冻结。确认返回 frozen 和本代 snapshot，按 readback 命令复核快照摘要、活动子线程与同一问题，保持它等候。按 AGENTS.md 的 reserve --limit 3、desktop.py request --limit 3 和绑定审批协议，每次核对余次 2 减 i，始终用本记录。只由新主控继续裁决。若已冻结只能核对原件，禁止重复操作。
 - 创建接手方并绑定后保持当前回合等待，禁止提前退出或下令。运行 status 核实进度，按 returned sleep_seconds 用 clock.sleep 或 wait_threads 等，直至交付。仅首代负责最终核对原生子 Agent 完成回执。不得读取旧对话正文或其他任务。
 - delivered 表示已交付，末代不可再换聊。各代用 status 回读同一最终摘要及数值。任何不符保留原件，不代做、不重试不明动作。
 
@@ -173,6 +173,18 @@ class Case:
         self.save(state, "link", **kwargs, thread=worker, feedback_only=True, proof=digest(encoded(proof)))
         return dict(action="linked", worker=worker)
 
+    def snapshot(self, epoch, expected):
+        """Verify the original freeze artifact. A live checkpoint cannot replace it."""
+        check(0 <= epoch < 3)
+        name = f"{self.job}-frozen-{epoch}.md"
+        try:
+            raw = load(self.root, name)
+        except FileNotFoundError as exc:
+            raise ValueError("missing workload freeze snapshot, stop without backfilling") from exc
+        if digest(raw) != expected:
+            raise ValueError("workload freeze snapshot mismatch")
+        return name
+
     def take(self, ticket, recover):
         status = handoff.update(self.root, self.sid, ticket, "status")
         check(status["action"] == "accepted" and status["target"] == self.sid and status["checkpoint"] == self.name)
@@ -180,7 +192,7 @@ class Case:
         check(approval["decision"] == "allowed" and approval["matches_template"]
               and approval["precheck"]["matches_template"] and approval["request_issued"])
         i = 3 - status["remaining"]
-        check(1 <= i <= 3 and digest(load(self.root, f"{self.job}-frozen-{i-1}.md")) == status["sha256"])
+        self.snapshot(i-1, status["sha256"])
         state = self.read()
         expected = self.spec["request"]
         if self.health:
@@ -395,7 +407,9 @@ class Case:
         sha = self.write_artifact(f"{self.job}-frozen-{i}.md", load(self.root, self.name))
         check(sha == frozen["sha256"])
         return dict(action="frozen", checkpoint=self.name, sha256=sha, epoch=i,
-                    worker=run["thread"], seq=run["seq"], question=j["query"]["question_id"])
+                    worker=run["thread"], seq=run["seq"], question=j["query"]["question_id"],
+                    snapshot=self.snapshot(i, sha), readback=command("status", self.job),
+                    next_step="先独立执行 readback 核对快照和摘要，通过后按项目协议申请。绑定后原回合继续执行同一 status 并按 sleep_seconds 等待，直至 delivered 或 interrupted。")
 
     def finish(self, state, j, run):
         check(j["state"] in ("review", "accepted") and len(run["receipts"]) == 1+3*self.rounds)
@@ -464,6 +478,9 @@ class Case:
         run = j["run"]
         progress = dict(epoch=b.get("epoch",0), owner=b["owner"], frozen=s["frozen"], state=j["state"],
                         worker=run.get("thread"), seq=run.get("seq",0), attempts=j["attempts"])
+        if s["frozen"] and b["owner"] == self.sid:
+            progress.update(snapshot=self.snapshot(progress["epoch"], s["sha256"]),
+                            sha256=s["sha256"], question=j["query"]["question_id"])
         dest = self.root/(self.job+"-delivery.json")
         if dest.exists():
             raw = load(self.root,dest.name)
@@ -477,6 +494,13 @@ class Case:
                         rows=final["rows"], count=final["count"], total=final["total"])
         delay = self.delay(j,progress["epoch"])
         return dict(action="waiting", sleep_seconds=delay if delay>30 else 60, **progress)
+
+
+def command(action, job, *params):
+    # Show the exact test entry point after long reviews, including on Windows.
+    exe, script = (str(p).replace("'", "''") for p in (sys.executable, HERE))
+    tail = " ".join(map(str, (action, job, *params)))
+    return f"& '{exe}' -I -B -S -X utf8 '{script}' {tail}"
 
 
 def main():
@@ -501,7 +525,11 @@ def main():
         return case.health.incomplete(case,int(a.params[0]))
     if a.action == "note":
         check(case.health and len(a.params)==1)
-        return case.health.note(case, int(a.params[0]), json.loads(sys.stdin.buffer.read(16384).decode("utf-8-sig")))
+        i = int(a.params[0])
+        result = case.health.note(case, i, json.loads(sys.stdin.buffer.read(16384).decode("utf-8-sig")))
+        result.update(if_signalled=command("freeze", case.job, i),
+                      next_step="仅收到本代真实 80% 信号且仍有待办时，原样执行 if_signalled 一次。禁止直接用 dispatch.py 冻结。缺少 snapshot 或回读失败时停写，不得申请或补写。无信号且材料用尽则执行 incomplete。")
+        return result
     if a.action in ("take","recover"):
         message = json.loads(sys.stdin.buffer.read(200).decode("utf-8-sig"))
         check(not a.params and set(message) == {"ticket"})
