@@ -19,7 +19,7 @@ const ControlRoom = (() => {
     person:'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0 M4 20a8 7 0 0 1 16 0',
   };
   const glyph = (key,size=18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
-  const statuses = {active:'在岗',running:'运行中',executing:'执行中',pending:'待处理',queued:'排队中',
+  const statuses = {active:'在岗',running:'运行中',registered:'已登记进行中',executing:'执行中',pending:'待处理',queued:'排队中',
     handoff:'待接管',completed:'已完成',approval:'待审批',blocked:'受阻',paused:'已暂停',unknown:'待核对',
     cancelled:'已取消',accepted:'已验收',failed:'失败',planned:'已规划',submitted:'已提交',open:'已登记',
     assigned:'已分配',created:'已创建',succeeded:'已完成',rejected:'已退回',idle:'空闲',unavailable:'不可读',
@@ -99,9 +99,13 @@ const ControlRoom = (() => {
       <i class="op-icon ${tone}">${glyph(icon,21)}</i><small>${note}</small></button>`;
   }
   function issue(a,brief=false) {
+    const repair=a.t?.repairs?.find(r=>r.job===a.job);
+    const canResolve=!brief && !state.readonly && !state.demo && !a.p.linked && !a.p.unavailable && repair?.choices?.length;
+    const resolve=canResolve?`<button class="op-link" data-op-resolve="${esc(repair.job)}"
+      data-op-resolve-project="${esc(a.p.id)}" data-op-resolve-root="${esc(a.t.id)}">登记后续修复</button>`:'';
     return `<div class="op-item"><i class="op-icon ${a.level==='error'?'rose':'gold'}">${glyph(a.level==='error'?'issue':'alerts',16)}</i>
       <div><strong>${esc(a.title)}</strong><small>${esc(a.p.name)}${brief || !a.t?'':' · '+esc(a.t.title)}</small>
-      ${brief?'':`<p>${esc(a.detail)}</p>`}</div><div class="op-end"><time>${stamp(a.at)}</time>${!brief && a.t?open(a.t):''}</div></div>`;
+      ${brief?'':`<p>${esc(a.detail)}</p>`}</div><div class="op-end"><time>${stamp(a.at)}</time>${resolve}${!brief && a.t?open(a.t):''}</div></div>`;
   }
   function event(x,brief=false) {
     const success = ['accepted','transferred'].includes(x.stage);
@@ -227,10 +231,10 @@ const ControlRoom = (() => {
       <button class="primary" id="opSwitch" ${enabled?'':'disabled'}>${glyph(paused?'play':'pause',16)}${action}</button></div>`;
     const jobs=rows.filter(t=>!closed(t)).map(t=>`<div class="op-item"><div><strong>${esc(t.title)}</strong>
       <small>${esc(t.p.name)} · 最近记录 ${stamp(t.updated)}</small></div>
-      <div class="op-end">${pill(t.status)}<small>${t.runningSince?'本次运行 '+span(t.runningSince):'已历时 '+span(t.started)}</small></div>${open(t)}</div>`).join('');
+      <div class="op-end">${pill(t.status)}<small>${t.runningSince?'本次运行 '+span(t.runningSince):t.registeredSince?'登记后 '+span(t.registeredSince):'已历时 '+span(t.started)}</small></div>${open(t)}</div>`).join('');
     const log=history.slice().reverse().map(h=>`<div class="op-item"><div><strong>${h.paused?'暂停派发':'恢复派发'}</strong>
       <small>${esc(h.reason)}</small></div><time>${stamp(h.at)}</time></div>`).join('');
-    return head+box('未结束任务',jobs || empty('没有未结束的任务'),'<small>本次运行从当前回合或运行状态登记起算，任务历时包含等待</small>')+
+    return head+box('未结束任务',jobs || empty('没有未结束的任务'),'<small>宿主运行与登记状态分别显示，任务历时包含等待</small>')+
       `<div class="op-pair">${box('全局操作记录',log || empty('暂无人工暂停或恢复记录'))}
       ${box('异常记录',alerts.map(a=>issue(a,true)).join('') || empty('暂无异常'),jump('alerts','异常中心'))}</div>`;
   }
@@ -321,10 +325,31 @@ const ControlRoom = (() => {
       notify('已'+label);
     });
   }
+  function resolveJob(s,project,root,job) {
+    const p=s.projects.find(p=>p.id===project), t=p?.ops.find(t=>t.id===root);
+    const repair=t?.repairs?.find(r=>r.job===job);
+    if (s.readonly || s.demo || !p || p.linked || p.unavailable || !repair?.choices?.length) return;
+    modal('登记后续修复',`<p>核实后续回合确实解决原事项后登记关联。</p>
+      <label class="field">已验收的修复回合<select id="opRepair"><option value="">请选择</option>
+      ${repair.choices.map(c=>`<option value="${esc(c.id)}">${esc(c.label)}</option>`).join('')}</select></label>
+      <label class="field">原因与可核对的依据<input id="opReason" maxlength="1200" autocomplete="off"></label>
+      <div class="actions"><button id="opConfirm" class="primary">确认登记</button></div>`);
+    $('opRepair').focus();
+    $('opConfirm').onclick=()=>act(async()=>{
+      const choice=$('opRepair').value, reason=$('opReason').value.trim();
+      if (!repair.choices.some(c=>c.id===choice) || !reason) throw Error('请选择已验收的修复回合并填写原因。');
+      await request('local',{action:'resolve-job',project_id:p.id,task_id:repair.task,job:repair.job,
+        repair:choice,reason,request_id:crypto.randomUUID()});
+      $('modal').close();
+      await refresh();
+      notify('已登记后续修复');
+    });
+  }
   function handle(b,section,s) {
     if (!has(section)) return false;
     const d=b.dataset;
-    if (b.id==='opSwitch') control(s);
+    if (d.opResolve) resolveJob(s,d.opResolveProject,d.opResolveRoot,d.opResolve);
+    else if (b.id==='opSwitch') control(s);
     else if (d.opOpen) openTask(d.pid,d.opOpen,false,{group:'all'});
     else if (d.opProject) refresh(d.opProject,null,true,'overview',true);
     else if (d.opNode!=null || d.opBy) {

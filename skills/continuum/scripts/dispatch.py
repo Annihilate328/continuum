@@ -910,11 +910,20 @@ def process(root, name, sid=None, expect=None, request=None, *, worker=None, pos
         require(board is not None and expect is None)
         if post:
             return send_feedback(board, sid, request, root, record, digest)
-        view = worker_view(board, sid, worker)
-        inbox = feedback.waiting(root, record, {worker: board["jobs"][worker]["run"]})
-        if inbox:
-            view.update(pending=inbox[worker][0], paused=True, guidance=None)
-        return view
+        # The owner may collect and remove an inbox message after our snapshot.
+        # Never return a view from before that committed change.
+        for attempt in range(4):
+            view = worker_view(board, sid, worker)
+            inbox = feedback.waiting(root, record, {worker: board["jobs"][worker]["run"]})
+            current_record, current_raw = snapshot(root, name)
+            if hashlib.sha256(current_raw).hexdigest() == digest:
+                if inbox:
+                    view.update(pending=inbox[worker][0], paused=True, guidance=None)
+                return view
+            record, digest = current_record, hashlib.sha256(current_raw).hexdigest()
+            _, board, _ = decode(current_raw, root, record)
+            require(board is not None, "check current worker record")
+        raise Blocked("record changed during worker read")
     if expect is None:
         inbox = {}
         if board and board["owner"] == sid and "target" not in board:

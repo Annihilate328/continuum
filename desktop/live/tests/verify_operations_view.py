@@ -1,5 +1,6 @@
 """Exercise all seven operations pages against a disposable viewer in real Edge."""
 from pathlib import Path
+import json
 import os
 import subprocess
 import tempfile
@@ -114,12 +115,79 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     console.log('Seven operations pages, actions, filters, history and 42 layout checks passed');
   } catch(e) {
     await shot('error');
-    console.error(failures,await $('#notice').textContent(),(await room.innerText()).slice(0,650));
+    console.error(e.stack,failures);
     throw e;
   } finally { await browser.close(); }
 })().catch(e=>{console.error(e);process.exitCode=1});
 """
 
+
+
+# A separate browser pass exercises the explicit resolution of an old finding.
+REPAIR_BROWSER = r"""
+const assert=require('node:assert/strict'), path=require('node:path');
+const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path.dirname(process.execPath)]}));
+(async()=>{
+  const browser=await chromium.launch({headless:true,channel:'msedge'});
+  const page=await browser.newPage({viewport:{width:1280,height:800}});
+  const [origin,raw]=process.argv.slice(1), ids=JSON.parse(raw);
+  try {
+    await page.goto(origin+'/#alerts');
+    await page.locator('#opsRoom[data-page=alerts]').waitFor();
+    const project=page.locator('[data-op-field=project]');
+    const button=page.getByRole('button',{name:'登记后续修复'});
+    await project.selectOption('DEMO-P-2');
+    assert.equal(await button.count(),0,'other project must not offer resolution');
+    await project.selectOption('DEMO-P-3');
+    await button.first().waitFor();
+    assert.equal(await button.first().getAttribute('data-op-resolve'),ids.old);
+    await page.locator('#opsRoom').getByText('成果检查受阻').waitFor();
+    const rejected=await page.evaluate(async ids=>{
+      try {
+        await request('local',{action:'resolve-job',project_id:'DEMO-P-3',task_id:'DEMO-T-3',
+          job:ids.old,repair:ids.other,reason:'拒绝跨任务修复',request_id:crypto.randomUUID()});
+        return false;
+      } catch { return true; }
+    },ids);
+    assert.equal(rejected,true,'cross-task repair must be rejected');
+    await button.first().click();
+    const form=page.locator('#modal'), choice=form.locator('#opRepair');
+    await choice.waitFor();
+    assert.deepEqual(await choice.locator('option').evaluateAll(es=>es.map(e=>e.value)),['',ids.repair]);
+    await form.locator('#opConfirm').click();
+    await form.locator('#error:visible').waitFor();
+    assert.equal(await form.isVisible(),true);
+    await choice.selectOption(ids.repair);
+    await form.locator('#opReason').fill('隔离验证原事项已由后续回合修复');
+    await form.locator('#opConfirm').click();
+    await form.waitFor({state:'hidden'});
+    await page.waitForFunction(()=>!document.querySelector('#opsRoom [data-op-resolve]'));
+    await page.locator('#opsRoom').getByText('成果检查受阻').waitFor({state:'hidden'});
+    assert.equal(await button.count(),0);
+    console.log('Repair visibility, scoped choices, rejection and alert resolution passed');
+  } finally { await browser.close(); }
+})().catch(e=>{console.error(e);process.exitCode=1});
+"""
+
+def repair_fixture(db):
+    # All records are synthetic and live only in the temporary demo database.
+    from contextlib import closing
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    old, other, repair = (ops_demo.ident('job:2'), ops_demo.ident('job:1'), ops_demo.ident('repair'))
+    with closing(ops_demo.store._connect(db)) as conn, conn:
+        row = dict(conn.execute('SELECT * FROM jobs WHERE request_id=?', (old,)).fetchone())
+        at = datetime.now(timezone.utc).isoformat()
+        row.update(request_id=repair, request_hash='synthetic-repair', status='completed',
+                   thread_id=ops_demo.ident('repair-thread'), turn_id=ops_demo.ident('repair-turn'),
+                   result=ops_demo.store._json('隔离修复结果'), created_at=at, updated_at=at)
+        cols = list(row)
+        conn.execute('INSERT INTO jobs ('+','.join(cols)+') VALUES ('+','.join('?' for _ in cols)+')',
+                     [row[k] for k in cols])
+    ops_demo.oversight.record(db, dict(project_id='DEMO-P-3', task_id='DEMO-T-3',
+        request_id=str(uuid4()), revision=0, kind='job.review',
+        evidence=dict(job=repair, verdict='accepted', reason='隔离修复回合已验收')))
+    return dict(old=old, other=other, repair=repair)
 
 def main():
     with tempfile.TemporaryDirectory() as temp:
@@ -134,6 +202,13 @@ def main():
             result = subprocess.run(['node', '-e', BROWSER, origin(port), origin(fresh_port)],
                                     env=os.environ, timeout=110)
             assert fresh.stat().st_size == 0
+            if result.returncode:
+                raise SystemExit(result.returncode)
+        (root/'.continuum-demo').unlink()
+        ids = repair_fixture(db)
+        with viewer(db) as port:
+            result = subprocess.run(['node', '-e', REPAIR_BROWSER, origin(port),
+                                     json.dumps(ids)], env=os.environ, timeout=60)
             if result.returncode:
                 raise SystemExit(result.returncode)
 

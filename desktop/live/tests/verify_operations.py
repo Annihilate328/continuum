@@ -2,12 +2,15 @@
 from copy import deepcopy
 from pathlib import Path
 import sys
+import sqlite3
+from unittest.mock import patch
 import unittest
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import native_team
 import operations
+import oversight
 
 A = '2026-01-01T00:00:00Z'
 B = '2026-01-01T01:00:00+01:00'
@@ -95,8 +98,10 @@ class ProjectionTests(unittest.TestCase):
         d['events'] = [dict(event(1, 'task.transition', {}), status='running',
                             recorded_at='2026-01-03T00:00:00Z')]
         row = operations.rows(d, [], 'p')[0]
-        self.assertEqual(row['runningSince'], '2026-01-03T00:00:00Z')
-        self.assertNotEqual(row['runningSince'], row['started'])
+        self.assertEqual(row['status'], 'registered')
+        self.assertIsNone(row['runningSince'])
+        self.assertEqual(row['registeredSince'], '2026-01-03T00:00:00Z')
+        self.assertNotEqual(row['registeredSince'], row['started'])
         d['tasks'][0]['status'] = 'paused'
         self.assertIsNone(operations.rows(d, [], 'p')[0]['runningSince'])
 
@@ -152,7 +157,7 @@ class ProjectionTests(unittest.TestCase):
                        event(3, 'control.policy', dict(cap=30, model=None, parallel=None))]
         row = operations.rows(d, [job()], 'p')[0]
         self.assertEqual([a['kind'] for a in row['alerts']], ['quota'])
-        self.assertEqual(row['status'], 'running')
+        self.assertEqual(row['status'], 'registered')
 
     def test_context_restrictions_and_resolution(self):
         for reason, kind in [('permission', 'permission'), ('limit', 'quota'),
@@ -215,11 +220,75 @@ class ProjectionTests(unittest.TestCase):
                        event(5, 'creation.stop', dict(uid='a'), source=source)]
         r = operations.rows(d, [], 'p')[0]
         self.assertEqual(r['owner'], NEXT)
-        self.assertEqual(r['status'], 'running')
+        self.assertEqual(r['status'], 'registered')
         d['events'].append(event(6, 'creation.partial', dict(uid='b'), source=source))
         self.assertEqual(operations.rows(d, [], 'p')[0]['status'], 'blocked')
         d['events'].append(event(7, 'creation.continued', dict(uid='b'), source=source))
-        self.assertEqual(operations.rows(d, [], 'p')[0]['status'], 'running')
+        self.assertEqual(operations.rows(d, [], 'p')[0]['status'], 'registered')
+
+    def test_repair_record_validates_identity_order_and_acceptance(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.execute('CREATE TABLE jobs(request_id TEXT, project_id TEXT, task_id TEXT, '
+                   'status TEXT, turn_id TEXT, result TEXT, created_at TEXT, updated_at TEXT)')
+        db.executemany('INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?)', [
+            ('old', 'p', 'root', 'failed', 't1', None, A, A),
+            ('repair', 'p', 'root', 'completed', 't2', 'result', '2026-01-02T00:00:00Z', B),
+            ('other', 'p', 'elsewhere', 'completed', 't3', 'result', '2026-01-02T00:00:00Z', B)])
+        events = [event(1, 'job.review', dict(job='repair', verdict='accepted')),
+                  event(2, 'job.review', dict(job='other', verdict='accepted'))]
+        def apply(path, command, validate):
+            validate(db)
+            return command
+        def record(old, repair):
+            return oversight.record(None, dict(project_id='p', task_id='root', kind='job.resolved',
+                request_id=str(uuid4()), revision=0, evidence=dict(job=old, repair=repair, reason='核对修复')))
+        with patch.object(oversight.store, 'read_events', return_value=events), \
+             patch.object(oversight.store, 'apply', side_effect=apply):
+            self.assertEqual(record('old', 'repair')['evidence']['repair'], 'repair')
+            for old, repair in [('old', 'other'), ('repair', 'old'), ('old', 'old')]:
+                with self.assertRaises(Exception):
+                    record(old, repair)
+            db.execute("UPDATE jobs SET created_at=? WHERE request_id='repair'", (A,))
+            with self.assertRaises(Exception):
+                record('old', 'repair')
+            db.execute("UPDATE jobs SET created_at=? WHERE request_id='repair'", ('2026-01-02T00:00:00Z',))
+            events.clear()
+            with self.assertRaises(Exception):
+                record('old', 'repair')
+            events.extend([event(1, 'job.review', dict(job='repair', verdict='accepted')),
+                           event(2, 'job.resolved', dict(job='old', repair='repair'))])
+            with self.assertRaises(Exception):
+                record('old', 'repair')
+
+    def test_unrelated_accepted_turn_does_not_resolve_failure(self):
+        d = data()
+        failed = job(status='failed')
+        later = job(rid='later', turn_id='later-turn', updated_at='2026-01-04T00:00:00Z')
+        d['events'] = [event(1, 'job.review', dict(job='later', verdict='accepted'))]
+        row = operations.rows(d, [failed, later], 'p')[0]
+        self.assertIn('execution', [a['kind'] for a in row['alerts']])
+        d['events'].append(event(2, 'job.resolved', dict(job='r', reason='核实修复')))
+        row = operations.rows(d, [failed, later], 'p')[0]
+        self.assertNotIn('execution', [a['kind'] for a in row['alerts']])
+
+    def test_blocked_review_requires_its_own_resolution(self):
+        d = data()
+        d['events'] = [event(1, 'job.review', dict(job='r', verdict='blocked')),
+                       event(2, 'job.review', dict(job='later', verdict='accepted'))]
+        work = [job(), job(rid='later', turn_id='other', updated_at='2026-01-04T00:00:00Z')]
+        self.assertIn('review', [a['kind'] for a in operations.rows(d, work, 'p')[0]['alerts']])
+        d['events'].append(event(3, 'job.resolved', dict(job='r', reason='核实修复')))
+        self.assertNotIn('review', [a['kind'] for a in operations.rows(d, work, 'p')[0]['alerts']])
+
+    def test_registered_and_host_execution_are_distinct(self):
+        d = data()
+        row = operations.rows(d, [], 'p')[0]
+        self.assertEqual(row['status'], 'registered')
+        self.assertEqual(operations.rows(d, [job(status='running')], 'p')[0]['status'], 'executing')
+        self.assertEqual(operations.rows(d, [job(status='unknown')], 'p')[0]['status'], 'unknown')
+        self.assertEqual(operations.rows(d, [job(status='queued')], 'p')[0]['status'], 'queued')
 
     def test_latest_thread_and_quota_signal(self):
         d = data()

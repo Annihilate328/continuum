@@ -11,7 +11,7 @@ PER_TURN = 30000
 MAX_PARALLEL = 2
 COSTS = ('used', 'input', 'output', 'cached')
 OPERATIONS = ('control.global', 'control.policy', 'control.model', 'approval.open',
-              'approval.receipt', 'job.review')
+              'approval.receipt', 'job.review', 'job.resolved')
 
 
 def require(test, message, code='blocked'):
@@ -94,6 +94,18 @@ def outcome(job, events):
                 resolved=bool(fact.get('resolved') or resolution))
 
 
+def repair_started_after(old, repair, events):
+    current=outcome(old,events)
+    evidence=current['review'] or current['finding']
+    failure=evidence['recorded_at'] if current['stage']=='blocked' and evidence else old['updated_at']
+    try:
+        before=datetime.fromisoformat(failure.replace('Z','+00:00'))
+        after=datetime.fromisoformat(repair['created_at'].replace('Z','+00:00'))
+        return before.tzinfo is not None and after.tzinfo is not None and after>before
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def task_stage(task, runs, events):
     # Closing the ledger, a terminal turn, and review of the deliverable are distinct.
     if any(j['status']=='unknown' for j in runs):
@@ -165,6 +177,11 @@ def record(path, cmd, *, source='本机人工登记'):
         fields('ref','reason','decision')
         require(type(value['ref']) is int and value['decision'] in ('confirmed','declined','withdrawn'),
                 '必须登记真实外部回执','invalid')
+    elif kind=='job.resolved':
+        fields('job','repair','reason')
+        require(tid and value['job']!=value['repair'],'请选择不同的原事项和修复回合','invalid')
+        store._text(value,'job')
+        store._text(value,'repair')
     elif kind=='job.review':
         fields('job','reason','verdict')
         require(tid and value['verdict'] in ('blocked','accepted'),'验收结论无效','invalid')
@@ -186,6 +203,21 @@ def record(path, cmd, *, source='本机人工登记'):
             require(opened and not opened['reply'],'请求不存在或已有回执','conflict')
             require(opened['kind']!='host.prompt','实时请求须在原通道中单次决定，不能登记外部回执。')
             prior=opened['id']
+        elif kind=='job.resolved':
+            require(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone(),
+                    '没有执行记录')
+            rows=db.execute('SELECT rowid AS position,* FROM jobs WHERE request_id IN (?,?) '
+                            'AND project_id=? AND task_id=?',(value['job'],value['repair'],pid,tid)).fetchall()
+            by_id={j['request_id']:j for j in rows}
+            old,repair=by_id.get(value['job']),by_id.get(value['repair'])
+            require(old and repair and repair['position']>old['position'] and repair_started_after(old,repair,events),
+                    '须有同任务后续修复回合')
+            prior=outcome(old,events)
+            require(not prior['resolved'] and (old['status']=='failed' or prior['stage']=='blocked'),
+                    '原事项已处理或无需解决','conflict')
+            require(repair['status']=='completed' and repair['turn_id']
+                    and outcome(repair,events)['stage']=='accepted','修复回合须已验收')
+            prior=0
         elif kind=='job.review':
             require(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone(),
                     '没有执行记录')

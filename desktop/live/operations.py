@@ -278,8 +278,11 @@ def rows(data, runs, pid, *, file_status=None):
                                requested=_model(j.get('model')), depends=[], inferred=True,
                                started=_time(j.get('created_at')), updated=_time(j.get('updated_at'))))
         usage, alerts = [], []
-        def alert(kind, title, detail, at, level='warn'):
-            alerts.append(dict(kind=kind, title=title, detail=detail, at=_time(at), level=level))
+        def alert(kind, title, detail, at, level='warn', *, job=None):
+            item = dict(kind=kind, title=title, detail=detail, at=_time(at), level=level)
+            if job:
+                item['job'] = job
+            alerts.append(item)
         obsolete_before = {}
         for item in history:
             if item.get('kind') == 'creation.superseded':
@@ -309,20 +312,14 @@ def rows(data, runs, pid, *, file_status=None):
             state = j.get('status')
             if state in ('failed', 'unknown'):
                 out = oversight.outcome(j, display_events)
-                repaired = state == 'failed' and any(
-                    later.get('task_id') == j.get('task_id')
-                    and (_time(later.get('updated_at')) or '') > (_time(j.get('updated_at')) or '')
-                    and later.get('status') == 'completed'
-                    and oversight.outcome(later, display_events)['stage'] == 'accepted'
-                    for later in work)
-                if not out['resolved'] and not repaired and rid not in obsolete_jobs:
+                if not out['resolved'] and rid not in obsolete_jobs:
                     signal = _signal(j.get('progress')) if state == 'failed' else None
                     if signal:
-                        alert(*signal, j.get('updated_at'), 'error')
+                        alert(*signal, j.get('updated_at'), 'error', job=rid)
                     else:
                         alert('execution', '执行状态待核对' if state == 'unknown' else '执行失败',
                               '宿主回执未确认，请核对后处理' if state == 'unknown' else '执行回合失败',
-                              j.get('updated_at'), 'error')
+                              j.get('updated_at'), 'error', job=rid)
         for e in approvals[tid]:
             if not e['reply'] and not e.get('resolved'):
                 body = e.get('evidence') or {}
@@ -372,15 +369,9 @@ def rows(data, runs, pid, *, file_status=None):
                     alert('blocked', '任务暂停或阻塞', '请核对恢复条件', e.get('recorded_at'))
             if kind in ('job.finding', 'job.review') and isinstance(b, dict) and (
                     b.get('status') == 'blocked' or b.get('verdict') == 'blocked'):
-                job = next((j for j in work if j.get('request_id') == b.get('job')), None)
-                repaired = job and any(
-                    j.get('task_id') == job.get('task_id') and
-                    (_time(j.get('updated_at')) or '') > (_time(job.get('updated_at')) or '') and
-                    j.get('status') == 'completed' and oversight.outcome(j, display_events)['stage'] == 'accepted'
-                    for j in work)
-                if (latest_reviews.get(b.get('job')) is e and not b.get('resolved') and not repaired
+                if (latest_reviews.get(b.get('job')) is e and not b.get('resolved')
                         and e['id'] >= obsolete_before.get(e.get('task_id'), 0)):
-                    alert('review', '成果检查受阻', '需要核对修复与复验', e.get('recorded_at'))
+                    alert('review', '成果检查受阻', '需要核对修复与复验', e.get('recorded_at'), job=b.get('job'))
         if t.get('status') in ('paused', 'blocked') and not any(a['kind'] == 'blocked' for a in alerts):
             alert('blocked', '任务暂停或阻塞', '请核对恢复条件', t.get('updated_at'))
         latest_handoff = {x['task']: x for x in transfers}
@@ -452,7 +443,23 @@ def rows(data, runs, pid, *, file_status=None):
             transition = latest_transition.get(tid, {})
             if transition.get('status') == 'running':
                 since = _time(transition.get('recorded_at'))
-        result.append(dict(id=tid, title=_text(t.get('title'), '任务'), status=status, runningSince=since,
+        if status == 'running':
+            status = 'registered'
+        repairs = []
+        for index, old in enumerate(work):
+            outcome = oversight.outcome(old, display_events)
+            if outcome['resolved'] or not (old.get('status') == 'failed' or outcome['stage'] == 'blocked'):
+                continue
+            choices = [dict(id=j['request_id'], label=_text(labels.get(j['request_id']), '修复回合') + ' · ' +
+                            _text(j['request_id'], limit=40)) for j in work[index+1:]
+                       if j['task_id'] == old['task_id'] and j.get('status') == 'completed' and j.get('turn_id')
+                       and oversight.outcome(j, display_events)['stage'] == 'accepted'
+                       and oversight.repair_started_after(old, j, display_events)]
+            if choices:
+                repairs.append(dict(job=old['request_id'], task=old['task_id'], choices=choices))
+        result.append(dict(id=tid, title=_text(t.get('title'), '任务'), status=status,
+                           registeredSince=since if status == 'registered' else None,
+                           runningSince=None if status == 'registered' else since,
                            started=_time(t.get('created_at')), updated=max(filter(None, timestamps), default=None),
-                           owner=_identity(owner), agents=agents, transfers=transfers, usage=usage, alerts=alerts))
+                           owner=_identity(owner), agents=agents, transfers=transfers, usage=usage, alerts=alerts, repairs=repairs))
     return sorted(result, key=lambda r: r['updated'] or '', reverse=True)

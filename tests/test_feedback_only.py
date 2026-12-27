@@ -51,6 +51,23 @@ class FeedbackOnlyTests(DispatchCase):
         self.assertEqual((view["owner"], view["guidance"]["reason"]), (self.sid, challenge))
         return view["guidance"]["reply_id"]
 
+    def test_worker_rereads_when_collect_crosses_snapshot(self):
+        self.enroll(feedback_only=True)
+        digest = self.post("query")
+        waiting = dispatch.feedback.waiting
+        crossed = False
+        def collect_between_reads(*args, **kwargs):
+            nonlocal crossed
+            if not crossed:
+                crossed = True
+                self.collect(digest)
+            return waiting(*args, **kwargs)
+        with patch.object(dispatch.feedback, "waiting", side_effect=collect_between_reads):
+            view = self.view()
+        self.assertEqual(view["seq"], 2)
+        self.assertTrue(view["paused"])
+        self.assertTrue(view["waiting"])
+
     def test_only_native_accepts_a_boolean_and_opt_out_preserves_direct_reporting(self):
         key = self.plan()
         msg = self.send(key)

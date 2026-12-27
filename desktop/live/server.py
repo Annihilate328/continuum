@@ -287,6 +287,19 @@ class Handler(BaseHTTPRequestHandler):
                 import project_trash
                 return self.reply(200,project_trash.command(self.server,cmd))
             if self.path == '/api/local':
+                if cmd.get('action') == 'resolve-job':
+                    if self.server.review_only or self.headers.get_all('X-Continuum-Workspace') != [maintenance.identity()['workspace']]:
+                        return self.reply(403, {'error':'请核实本机工作区后重试。'})
+                    if set(cmd) != {'action','project_id','task_id','job','repair','reason','request_id'}:
+                        raise ValueError()
+                    projects = store.snapshot(self.server.db)['projects']
+                    if not any(p['id'] == cmd['project_id'] and p['status'] != 'trashed' for p in projects):
+                        return self.reply(403, {'error':'仅可登记本机项目的修复。'})
+                    import oversight
+                    record = dict(project_id=cmd['project_id'], task_id=cmd['task_id'], kind='job.resolved',
+                                  request_id=cmd['request_id'], revision=0,
+                                  evidence={k:cmd[k] for k in ('job','repair','reason')})
+                    return self.reply(200, oversight.record(self.server.db, record))
                 if set(cmd)=={'action','page'} and cmd['action']=='leave' and type(cmd['page']) is str:
                     self.server.life.leave(cmd['page'])
                     return self.reply(200, {})

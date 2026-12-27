@@ -47,6 +47,8 @@
 2. 用 `--post` 从标准输入回传 `op`、当前 `epoch`、`id`、`token`、`seq` 和对应内容。`query` 附 `problem`、`tried`、`proposal`、`proof`，保留本轮等候裁决。`issue`、`submit`、`stopped` 按上表，省去 `worker`。宿主提供实际身份。有裁决的交付须将 `reply_to` 设为当前 `guidance.reply_id`。
 3. 主控按 `inbox` 所列编号与摘要，以 `collect` 加 `id` 和 `digest` 收录后再裁决。按 `questions` 查 `query`，权限内用 `guide` 加 `id`、`question_id`、`reason`、`proof` 回复。需人工决定走 `ask`。停写请求与问题交错时仍收录原问题，保留停写要求，继续查收停写回执。
 4. 接管后按层核实 `recheck`。有旧裁决时，用旧 `reply_id` 作为 `question_id` 重新裁决。没有旧裁决且确认原授权、版本、身份及回传通道仍适用时，以 `reconnect` 加 `id`、`token`、`worker`、`proof` 确认继续。均不触发新派发。旧代已排队的结果仅供验收。
+回读时若主控在任务快照与收件查询之间完成收录，工具会重新读取快照。连续变化时停止本次读取，核实当前序号后再继续。
+
 5. 执行者在约定节点回读并核实新主控、代次和裁决。收件不唤醒会话。每轮同一时间限一条待收回传。未确认时保留原序号及证据，在约定期限内等待或核查，不重复提交。主控失联或时间耗尽时保全成果，按已约定的停止与备用联络方式处理。
 
 启用 `feedback_only` 后，每次成功收录在 `run.receipts` 追加操作 `op`、序号 `seq`、投递代次 `epoch`、消息摘要 `digest` 和会话 `thread`。换主前可收录执行者的 `query`，留给接收方 `guide`。执行者核对新决定后再交付或提出下一个问题。已有裁决时，后续每条 `query` 和 `submit` 都用 `reply_to` 回应当前 `guidance.reply_id`。核实跨主控续办时，比对冻结前后的句柄、线程、轮次和派发次数，核对新决定、同代回执与原件。旧代投递在接管后收录仍属旧代。共享记录续办不能证明宿主已改挂原生子 Agent。
