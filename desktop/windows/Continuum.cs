@@ -254,9 +254,11 @@ internal sealed partial class Workbench : Form
             if (!Document(core.Source)) continue;
             ready = await core.ExecuteScriptAsync(
                 "document.querySelector('#title')?.textContent.trim() === '运行总览' && " +
-                "['monitor','meter','agents','timeline','watch','tokens','alerts'].every(" +
-                "p => !!document.querySelector('#opsNav [data-page=\"'+p+'\"]')) && " +
-                "!!document.querySelector('#home') && !!document.querySelector('#opsRoom') && " +
+                "Array.from(document.querySelectorAll('#opsNav button'), b => b.dataset.page).join(',') === " +
+                "'monitor,tokens,alerts' && !!document.querySelector('#home[data-page=home]') && " +
+                "Array.from(document.querySelectorAll('#pages button'), b => b.dataset.page).join(',') === " +
+                "'overview,task,team,run,versions,settings' && " +
+                "!!document.querySelector('#opsRoom[data-page=monitor] .op-kpi[data-page=agents]')?.offsetWidth && " +
                 "location.hash === '#monitor'");
             if (ready == "true") break;
         }

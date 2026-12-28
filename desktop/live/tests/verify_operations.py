@@ -44,6 +44,55 @@ def data():
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_same_task_different_steps_and_pending_retry(self):
+        d = data()
+        d['flows'] = [dict(project_id='p', task_id='root', nodes={
+            'plan': dict(task_id='root', jobs=['r'], model='requested'),
+            'review': dict(task_id='root', depends=['plan'], jobs=['old', 'retry'], model='next')})]
+        d['queue'] = [dict(project_id='p', task_id='root', request_id='retry', state='waiting')]
+        row = operations.rows(d, [job(thread_id=OWNER),job(rid='old', thread_id=LAST)], 'p')[0]
+        a,b = row['agents']
+        self.assertEqual((a['roleLabel'],b['roleLabel']),('规划','独立验收'))
+        self.assertNotEqual(a['nodeKey'],b['nodeKey'])
+        self.assertEqual(b['edges'],[a['nodeKey']])
+        self.assertEqual((b['status'],b['model'],b['thread'],b['requested']),('queued',None,None,'next'))
+        self.assertEqual(a['model'],'actual')
+
+    def test_owner_receipt_scope_and_file_role(self):
+        d = data()
+        source = '原对话 · 文件协作'
+        d['events'] = [
+            event(1,'dialogue.opened',dict(owner=NEXT,host={'model':'different'}),source=source),
+            event(2,'dialogue.accepted',dict(owner=OWNER),source=source),
+            event(3,'creation.start',dict(owner=OWNER,uid='a',host={'model':'current'}),source=source),
+            event(4,'creation.start',dict(owner=OWNER,uid='b',host={'model':'foreign'}),pid='else',source=source)]
+        r = operations.rows(d,[job(rid='create-a-test',thread_id=NEXT)],'p')[0]
+        self.assertEqual((r['ownerModel'],r['collaboration']),('current','文件协作'))
+        self.assertEqual(r['agents'][0]['roleLabel'],'测试')
+        d['events'].append(event(5,'dialogue.accepted',dict(owner=LAST),source=source))
+        self.assertIsNone(operations.rows(d,[],'p')[0]['ownerModel'])
+
+    def test_session_labels_separate_from_model_receipts(self):
+        import observer
+        d = data()
+        d['events'] = [event(1,'dialogue.native',dict(owner=OWNER,plan=native_team.decide(
+            dict(profile='analysis',reason='指标核实'))))]
+        row=operations.rows(d,[],'p')[0]
+        self.assertEqual(row['profileLabel'],'数据分析')
+        item=dict(id='p',ops=[row])
+        observer._attach_session_models(item,{('other','root','',OWNER,A):'foreign'})
+        self.assertIsNone(row['ownerSessionModel'])
+        observer._attach_session_models(item,{('p','root','',OWNER,A):'hint'})
+        self.assertEqual(row['ownerSessionModel'],'hint')
+        self.assertIsNone(row['ownerModel'])
+        self.assertIsNone(operations._model('not a model'))
+
+    def test_reused_thread_does_not_misattribute_model(self):
+        d = data()
+        d['tasks'][0]['assignments'] = [dict(id=k,thread_id=NEXT,status='accepted') for k in ('a','b')]
+        row = operations.rows(d,[job(thread_id=NEXT)],'p')[0]
+        self.assertEqual([a['model'] for a in row['agents']],[None,None])
+
     def test_empty_and_project_isolation(self):
         d = data()
         d['tasks'].append(task('other', 'root'))
@@ -142,6 +191,9 @@ class ProjectionTests(unittest.TestCase):
             event(4, 'approval.open', dict(agent='private raw prompt', reason='额度不足', ticket='secret')),
         ]
         row = operations.rows(d, [job(status='failed')], 'p')[0]
+        self.assertEqual(row['profileLabel'],'功能开发')
+        self.assertEqual(row['agents'][1]['roleLabel'],'独立测试')
+        self.assertEqual(row['agents'][1]['collaboration'],'原生协作')
         self.assertEqual(row['agents'][1]['depends'], [])
         self.assertTrue(row['agents'][1]['inferred'])
         self.assertIsNone(row['agents'][0]['model'])

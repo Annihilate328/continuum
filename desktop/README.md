@@ -10,7 +10,7 @@
 
 [Windows 窗口](windows/Continuum.cs) 使用 .NET Framework、WinForms 和 WebView2。Python 3.11+ 与 SQLite 负责同一查看服务。窗口只允许本机工作台和用户主动点击的 Codex 对话链接，禁用下载、弹窗和宿主对象。参考 [Microsoft WebView2 安全指南](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。窗口配置保存在本工作区的 `records/window`，不打包。桌面启动不注册后台服务，不自动审核、监测或派发。
 
-[本机构建](windows/build.py) 需要 Windows x64、.NET Framework 4.8 的 C# 编译器和已下载的 [WebView2 SDK 1.0.2903.40](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40)。在仓库根目录执行 `python -B desktop/windows/build.py <SDK包路径>`。构建器核对包摘要，将现有运行包与窗口程序、加载器和许可文件装入 `dist` 下按摘要命名的目录和 ZIP。Windows 程序和 Skill 各有自己的清单，分开交付。需要同源接入时，在新的可写目录中完整解压 Windows 包，再把同版本 Skill 包解压到该目录的 `skills/` 下。确认入口为 `skills/continuum/SKILL.md`，并直接指定该文件或按[项目级安装](../README.md#项目级安装)联接。该入口与同目录的桌面窗口共用一套记录。源码和解压目录的记录分别保管。
+[本机构建](windows/build.py) 需要 Windows x64、.NET Framework 4.8 的 C# 编译器和已下载的 [WebView2 SDK 1.0.2903.40](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40)。在仓库根目录执行 `python -B desktop/windows/build.py <SDK包路径>`。构建器核对包摘要，将现有运行包与窗口程序、加载器和许可文件装入 `dist` 下按摘要命名的目录和 ZIP。Windows 程序和 Skill 各有自己的清单。使用 [Windows 一体包](https://github.com/Annihilate328/continuum/releases/download/v1.3/Continuum-Windows-x64-1.3.zip) 时只需完整解压一次。自行构建时，先运行 `python -B tools/package.py`。以桌面 ZIP 和 `dist/continuum.zip` 为参数，依次运行 `desktop/windows/verify_candidate.py` 和 `desktop/windows/package_download.py`，后者还需提供一个全新的输出目录，生成一体包、单独的 Skill 包和 SHA-256 校验清单。确认入口为 `skills/continuum/SKILL.md`，并直接指定该文件或按[项目级安装](../README.md#项目级安装)联接。该入口与同目录的桌面窗口共用一套记录。源码和解压目录的记录分别保管。
 
 ## 查看与调控
 

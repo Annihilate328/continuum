@@ -1,0 +1,16 @@
+Continuum 1.3  |  Windows x64 一体包
+
+1. 完整解压到新的可写文件夹。不要直接在 ZIP 中运行，也不要覆盖旧版本。
+2. 确认已安装 Python 3.11 或更高版本（含 SQLite，可通过 PATH 找到）、
+   .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。
+3. 双击 Continuum.exe，点“我的项目”旁的 ＋ 添加项目文件夹。
+4. 在 Codex 打开该项目，指定本包 skills\continuum\SKILL.md 的完整路径并描述目标。
+   已将 Codex 的技能入口联接到这个目录时，可以直接输入 $continuum。
+
+本包已带同版 Skill，可以跳过 README.md 中单独解压 Skill 的步骤。
+控制台只显示登记到本目录的任务。把 Skill 另外复制到其他位置可能指向不同记录库。
+在项目中打开“Agent 协作”查看成员和模型。打开“运行监控”查看上下文、交接和派发状态。
+
+启动失败时，在解压目录的 PowerShell 中运行 .\start.cmd --check 检查环境。
+遇到端口占用请先核对旧版和在途任务。关闭窗口会保留查看服务。
+升级前先备份 records\live 和项目文件，详见 README.md 的“运行与备份”。

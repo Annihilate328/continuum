@@ -335,6 +335,7 @@ dialog input{display:block;width:100%;border-radius:8px;border:1px solid #bfcde0
 }
 @media(max-width:360px){
  header{padding-inline:10px;gap:4px}
+ #opsRoom[data-page=team] .op-canvas{margin-inline:-10px}
  .brand{width:36vw}
  #refresh{padding:5px}
  #totals button{padding-inline:1px;gap:3px}
@@ -347,15 +348,38 @@ dialog input{display:block;width:100%;border-radius:8px;border:1px solid #bfcde0
 #projects{max-height:calc(100% - 154px)}
 .project-group{min-width:0;flex:none}
 #projects #pages{margin:3px 0 12px 13px;border:0;border-left:1px solid var(--edge);padding:3px 0 3px 7px}
-#projects #pages button{padding:9px;gap:8px}
+#projects #pages button{padding:7px 9px;gap:8px}
 #projects .project-item[data-current=true]{background:#f6f7fa}
 #projects .project-item[data-current=true] button{color:var(--ink)}
+.project-tools h2{display:block;flex:1;min-width:0}
+#toggleProjects{width:100%;justify-content:space-between;padding:3px 7px 3px 0;min-height:28px;color:var(--muted)}
+#toggleProjects svg,.project-item [data-project]>svg:last-child{flex:none;transition:transform .15s ease}
+.project-item [data-project]>svg:last-child{margin-left:auto;color:#748197}
+#toggleProjects[aria-expanded=true] svg,.project-item [data-project][aria-expanded=true]>svg:last-child{transform:rotate(90deg)}
+@media(max-width:1080px){
+ .project-tools{gap:0}
+ #toggleProjects{padding:4px;gap:3px}
+}
+@media(max-width:780px){
+ #toggleProjects span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #toggleProjects{padding:5px}
+}
+@media(prefers-reduced-motion:reduce){
+ #toggleProjects svg,.project-item [data-project]>svg:last-child{transition:none}
+}
 .usage{font-variant-numeric:tabular-nums}
 #missing button{margin-left:6px}
 #pages{padding:16px 3px 3px;border-top:1px solid var(--edge);gap:5px}
 #pages button{padding:10px 12px;gap:11px;white-space:nowrap}
 #pages button[aria-current=true]{color:var(--accent);background:#fceaf0;font-weight:600}
 #pages small{margin-left:auto}
+#pages button[data-page=run]{position:relative}
+#overview .stats{margin-top:7px}
+#overview .stats b{font-size:20px}
+#overview .stats .tag{width:32px;height:32px;border-radius:9px}
+#overview .status{padding-block:14px}
+#overview + #git:not(:empty){margin-top:17px}
+#opsRoom[data-page=overview]{padding-bottom:0}
 #totals{align-self:flex-start;margin-bottom:12px}
 #dashboard{flex:1;min-height:0;padding:0 2px 5px;scrollbar-gutter:stable}
 #dashboard h2{font-size:16px}
@@ -431,6 +455,7 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
  #dashboard{overflow:visible}
  #pages button{flex:1;justify-content:center;padding:6px 0;font-size:13px}
  #pages small,#pages svg{display:none}
+ #pages button[data-page=team]{flex:1.3}
  .top{grid-template-columns:1fr}
  #dashboard section.panel{margin-top:12px}
  .hero{padding:16px 16px 0}
@@ -594,6 +619,10 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
  #attention .taskRow,#overview .taskRow{grid-template-columns:minmax(0,1fr) auto}
  .attentionItem,.attentionList>.bar{padding:11px 14px}
  .versionBadge{padding:2px 5px;font-size:11px}
+}
+@media(max-width:430px){
+ #pages{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px}
+ #pages button{min-height:29px;padding:4px 0}
 }
 
 .contextReport{border:1px solid var(--edge);background:#fafbfd;border-radius:12px;padding:14px 16px;margin:12px 0;overflow-wrap:anywhere}

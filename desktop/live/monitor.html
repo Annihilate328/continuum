@@ -30,12 +30,14 @@
     <aside id="rail">
       <nav id="opsNav" aria-label="运行监控"></nav>
       <button id="home" data-page="home" data-icon="home">项目管理</button>
-      <div class="bar"><h2>我的项目</h2>
+      <div class="bar project-tools"><h2><button id="toggleProjects" aria-expanded="true" aria-controls="projects pages" title="收起项目列表"><span>我的项目</span></button></h2>
         <button id="add" data-icon="plus" title="添加项目" aria-label="添加项目" disabled></button></div>
       <nav id="projects" aria-label="项目列表"></nav>
       <nav id="pages" aria-label="项目导航" hidden>
         <button data-page="overview" data-icon="panel">项目总览</button>
         <button data-page="task" data-icon="tasks">任务列表 <small id="total"></small></button>
+        <button data-page="team" data-icon="agents">Agent 协作</button>
+        <button data-page="run" data-icon="pulse">运行监控</button>
         <button data-page="versions" data-icon="history">Git 版本</button>
         <button data-page="settings" data-icon="settings">协作设置</button>
       </nav>
@@ -57,8 +59,8 @@
           </div>
           <div id="cards"></div><div id="attention"></div>
         </div>
-        <section id="git" aria-label="本地版本"></section>
         <div id="overview"></div>
+        <section id="git" aria-label="本地版本"></section>
         <section id="preferences" aria-label="协作设置" class="panel pad" hidden>
           <button id="models" data-icon="models">Agent 模型</button>
           <button id="editRepair" data-icon="sliders">纠错策略</button>

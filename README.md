@@ -10,11 +10,13 @@ Continuum 帮你在一条 Codex 对话里管理多位 Agent。你确定目标、
 
 ## 快速开始
 
-1. 在 Codex 打开你的项目，将 `skills/continuum/` 安装到项目的 `.agents/skills/continuum/`，或直接提供仓库中 `skills/continuum/SKILL.md` 的路径。
-2. 输入 `$continuum` 并描述目标、交付形式和限制。小任务直接核验，复杂任务按需分工。
-3. 需要查看任务时，Windows 用户可在完整仓库运行 `start.cmd`。需要 Python 3.11+；独立桌面包还需要 WebView2 Runtime。
+**[下载 Windows x64 一体包](https://github.com/Annihilate328/continuum/releases/download/v1.3/Continuum-Windows-x64-1.3.zip)**　·　[单独下载 Skill](https://github.com/Annihilate328/continuum/releases/download/v1.3/Continuum-Skill-1.3.zip)　·　[版本与校验文件](https://github.com/Annihilate328/continuum/releases/tag/v1.3)
 
-本分支为 1.3 开发与发布候选。升级前备份管理库，核对在途交接。真实连续 48 小时三次自动换聊验收尚未完成，详见[发布说明](docs/release-1.3.md)。
+1. Windows 用户只需下载一体包。准备好 Python 3.11+（含 SQLite，可从 PATH 找到）、.NET Framework 4.8 和 WebView2 Runtime。完整解压到新的可写目录，双击 `Continuum.exe`。
+2. 点 **我的项目** 旁的 **＋** 添加项目。在 Codex 打开同一个项目，指定解压目录下的 `skills/continuum/SKILL.md` 并描述目标。这样控制台和 Skill 使用同一份记录。已配置好入口时直接输入 `$continuum`。
+3. 只用 Skill 时，将单独包中的 `continuum/` 解压到项目的 `.agents/skills/` 下。这个包不带桌面窗口。
+
+升级前备份管理库，核对在途交接。真实连续 48 小时三次自动换聊验收尚未完成，详见[发布说明](docs/release-1.3.md)。
 
 ## 开始使用
 
@@ -78,16 +80,18 @@ Windows 控制台需要 Python 3.11 或更高版本和 SQLite。x64 桌面包另
 
 ### 进入项目
 
-点击项目卡片，左侧会展开这个项目的四个入口。点左上角标志或 **首页** 返回全部项目。
+点击项目卡片，左侧会展开这个项目的六个入口。再点同一项目可收起子菜单。点 **我的项目** 折叠或展开整个列表。点 **项目管理** 查看全部项目，点左上角标志回到运行总览。
 
 | 入口 | 可以做什么 |
 | --- | --- |
-| **项目总览** | 查看当前 Git 分支、工作区、任务统计和最近任务。点任务状态可进入对应列表 |
+| **项目总览** | 查看当前任务、未结束任务数、活跃 Agent、上下文占用、运行时长和最近活动 |
 | **任务列表** | 按状态、名称或编号查找任务。核对回合、测试、返工、交接和交付记录 |
+| **Agent 协作** | 直接查看角色、协作类型、模型和状态。缺少执行回执时按实际来源标注 |
+| **运行监控** | 切换无人值守、上下文和交接时间线。暂停项目派发只拦截该项目的新分工，已执行的回合仍可交回结果 |
 | **Git 版本** | 查看提交记录、分支和工作区。支持按分支读历史、复制完整提交号和预览文件改动 |
 | **协作设置** | 调整这个项目的 Agent 模型、纠错策略与上下文交接偏好 |
 
-![项目总览，左侧导航属于当前项目，右侧汇总 Git、工作区和最近任务](docs/images/monitor-overview.png)
+![项目总览中的当前任务、Agent 名单和最近活动](docs/images/monitor-overview.png)
 
 首页和项目总览中的 **需要关注** 可以直接打开对应任务。首页把宿主执行回合与原生登记中的分工分开统计。任务详情显示可核实的时间范围、累计耗时、重叠区间和用量完整性。受控返工有问题编号时，展开 **问题追溯** 查看被复验的稿次、原判断依据与新假设。详见[查看任务与项目](desktop/live/LOCAL.md#查看任务与项目)。
 
@@ -179,7 +183,7 @@ Node.js 是选配组件。打开本机项目的 **协作设置**，底部显示�
 使用 `$continuum` 时，先核对实际加载的 [SKILL.md](skills/continuum/SKILL.md) 路径与版本。要保留已有安装，可以直接指定新版文件的绝对路径。
 
 - **只用 Skill**　把便携包中的 `continuum/` 完整解压到目标项目的 `.agents/skills/` 下，确认入口为 `.agents/skills/continuum/SKILL.md`。
-- **与 Windows 程序联用**　在新的可写目录完整解压 Windows 包，再将同版本 Skill 包解压到该目录的 `skills/` 下。确认 `skills/continuum/SKILL.md` 与 `desktop/live/dialogue.py` 位于同一工作区。使用完整仓库时可直接用已有目录。
+- **与 Windows 程序联用**　一体包已含同版本 Skill，完整解压一次即可。自行构建的独立桌面包需另外将 Skill 解压到该目录的 `skills/` 下。确认 `skills/continuum/SKILL.md` 与 `desktop/live/dialogue.py` 位于同一工作区。使用完整仓库时可直接用已有目录。
 - **联接入口**　将目标项目的 `.agents/skills/continuum` 联接到可信安装中的 `skills/continuum`。跨项目使用时可改用用户目录下的同名入口。保留一个生效入口，升级前确认关联的工作区与管理库，各工作区的记录不会自动合并。
 
 安装不会打开监测、建聊或条件审批。需要跨会话继续时，先读[交接步骤](docs/skill-guide.md#跨会话交接)。需要自动换聊时，再看[配置与权限](docs/skill-guide.md#桌面自动换聊)。

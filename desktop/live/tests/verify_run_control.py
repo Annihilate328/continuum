@@ -74,6 +74,61 @@ class Control(unittest.TestCase):
             self.assertCountEqual(list(pool.map(attempt, range(2))), ['ok', 'conflict'])
         self.assertEqual(len(self.state()['history']), 1)
 
+    def project_command(self, action='pause'):
+        p = next(p for p in store.snapshot(self.path)['projects'] if p['id']=='one')
+        return self.command(action, p['version'], created_at=p['created_at'], global_revision=self.state()['revision'])
+
+    def test_project_gate_and_inflight(self):
+        scope = dict(project_id='one',task_id='task',assignment_id='A',source='test')
+        issue = dict(scope,action='assignment.create',title='worker',write_paths=[])
+        store.apply(self.path, issue)
+        move = dict(scope,action='assignment.transition',evidence='accepted',thread_id='registered')
+        store.apply(self.path,dict(move,status='active',expected_version=1))
+        paused = run_control.change_project(self.path, self.project_command())
+        self.assertEqual(paused['revision'], 2)
+        self.assertFalse(self.state()['paused'])
+        self.assertEqual(self.gate(),'项目暂停新派发')
+        with self.assertRaises(store.StoreError):
+            store.apply(self.path,dict(issue,assignment_id='B'))
+        store.apply(self.path,dict(move,status='returned',expected_version=2))
+        store.apply(self.path,dict(move,status='accepted',expected_version=3))
+        store.apply(self.path,dict(action='task.create',source='test',project_id='two',task_id='task',title='other'))
+        store.apply(self.path,dict(issue,project_id='two'))
+        before = self.project_command('resume')
+        held = run_control.change(self.path, self.command())
+        self.assertEqual(self.gate(),'全局暂停新派发')
+        for cmd in (before,self.project_command('resume')):
+            with self.assertRaises(store.StoreError):
+                run_control.change_project(self.path,cmd)
+        run_control.change(self.path,self.command('resume',held['revision']))
+        self.assertEqual(self.gate(),'项目暂停新派发')
+        with self.assertRaises(store.StoreError):
+            run_control.change_project(self.path,before)
+        run_control.change_project(self.path,self.project_command('resume'))
+        self.assertFalse(self.gate())
+        data = store.snapshot(self.path)
+        self.assertEqual([p['version'] for p in data['projects']], [3,1])
+        log = run_control.project_state(data['events'],data['projects'][0])['history']
+        self.assertEqual([h['paused'] for h in log],[True,False])
+        self.assertEqual(run_control.project_state(data['events'],data['projects'][1])['history'],[])
+
+    def test_project_concurrency_and_old_identity(self):
+        cmd = self.project_command()
+        for change in (dict(created_at='old'),dict(revision=True),dict(global_revision=False),dict(reason=' '),
+                       dict(project_id='absent'),dict(action='stop'),dict(reason='x'*1201),dict(global_revision=2)):
+            with self.assertRaises(store.StoreError):
+                run_control.change_project(self.path,dict(cmd,**change))
+        def attempt(_):
+            try:
+                run_control.change_project(self.path,cmd)
+                return 'ok'
+            except store.StoreError as exc:
+                return exc.code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(list(pool.map(attempt,range(2))),['ok','conflict'])
+        self.assertEqual(self.gate(),'项目暂停新派发')
+        self.assertEqual(len([e for e in store.snapshot(self.path)['events'] if e['kind']=='project.transition']),1)
+
     def test_project_pause_remains_independent(self):
         store.apply(self.path, dict(action='project.transition', project_id='one',
             status='paused', expected_version=1, source='test'))

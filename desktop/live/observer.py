@@ -1,6 +1,7 @@
 """Small read model for the viewer. No dispatch, project scans or host calls."""
 from collections import defaultdict
 from contextlib import closing
+import json
 import re
 import sqlite3
 
@@ -17,6 +18,7 @@ import project_links
 import retry_policy
 import store
 import work_profile
+import workspaces as ws
 
 
 def snapshot(path, *, links=False):
@@ -244,9 +246,54 @@ def _operations(project, data, runs, pid):
                              for key, value in view.items()}
 
 
+def _session_models(path):
+    """Optional local display hints. Never inspect conversations or query the host on refresh."""
+    if path != ws.ROOT / 'records/live/control.db':
+        return {}
+    try:
+        raw = ws.read(ws.directory(path.parent) / 'topology-models.json', optional=True)
+        if not raw:
+            return {}
+        entries = json.loads(raw)
+        if not isinstance(entries, list) or len(entries) > 4096:
+            return {}
+        result = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            key = tuple(item.get(k) for k in ('project', 'task', 'assignment', 'thread', 'created'))
+            model = operations._model(item.get('model'))
+            if model and all(isinstance(k, str) for k in key) and operations._identity(key[3]):
+                result[key] = model
+        return result
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _attach_session_models(item, models):
+    # Thread paths may repeat. Bind each hint to one project, task and registration time.
+    for row in item['ops']:
+        scope = (item['id'], row['id'])
+        if row['owner'] and not row['ownerModel']:
+            row['ownerSessionModel'] = models.get((*scope, '', row['owner'], row['started']))
+        for agent in row['agents']:
+            if agent['thread'] and not agent['model'] and agent['collaboration'] == '原生协作':
+                agent['sessionModel'] = models.get((*scope, agent['id'], agent['thread'], agent['started']))
+
+
+def _source_paused(db, linked, foreign):
+    # Read the external global flag, never another project's history or reasons.
+    hold = db.execute("""SELECT id,json_extract(evidence,'$.paused') FROM events
+        WHERE kind='control.global' ORDER BY id DESC LIMIT 1""").fetchone()
+    retained = linked['events'].settings.get('control.global', (0, 0))
+    paused = hold[1] if hold and hold[0] > retained[0] else retained[1]
+    return foreign['status'] == 'paused' or bool(paused)
+
+
 def operations_view(path):
     """One local snapshot and at most one read per linked project, with no host polling."""
     data, runs = snapshot(path, links=True)
+    session_models = _session_models(path)
     projects, trash = [], []
     for item in data['projects']:
         if item['status'] == 'trashed':
@@ -255,17 +302,13 @@ def operations_view(path):
         projects.append(item)
         if not item.get('linked'):
             _operations(item, data, runs, item['id'])
+            if session_models:
+                _attach_session_models(item, session_models)
             continue
         try:
             with project_links.source(path, item['root'], item['runtime'], item) as (db, foreign):
                 linked, work = project_links.records(db, foreign)
-                # A global hold can be recorded under a different project. Read only
-                # its version and boolean, never another project's reason or history.
-                hold = db.execute("""SELECT id,json_extract(evidence,'$.paused') FROM events
-                    WHERE kind='control.global' ORDER BY id DESC LIMIT 1""").fetchone()
-                retained = linked['events'].settings.get('control.global', (0, 0))
-                paused = hold[1] if hold and hold[0] > retained[0] else retained[1]
-                item['sourcePaused'] = foreign['status'] == 'paused' or bool(paused)
+                item['sourcePaused'] = _source_paused(db, linked, foreign)
             _operations(item, linked, work, foreign['id'])
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             item.update(unavailable=True, ops=[])
@@ -276,7 +319,7 @@ def operations_view(path):
                              repair=retry_policy.preferences(oversight._DisplayEvents(data['events']), None)))
 
 
-def read(path, pid=None, tid=None, *, home=False):
+def read(path, pid=None, tid=None, *, home=False, agents=False):
     data, runs = snapshot(path, links=True)
     events = oversight._DisplayEvents(data['events'])
     projects, trash = [], []
@@ -301,20 +344,33 @@ def read(path, pid=None, tid=None, *, home=False):
         return response
     if not projects:
         return response
-    project = next((p for p in projects if p['id'] == pid), projects[0])
+    project = next((p for p in projects if p['id'] == pid), None if agents else projects[0])
+    if not project:
+        return response
     response['project'] = project['id']
-    return _view(path, data, runs, response, project, tid)
+    return _view(path, data, runs, response, project, tid, agents=agents)
 
 
-def _view(path, data, runs, response, project, tid, *, summary=False):
+def _view(path, data, runs, response, project, tid, *, summary=False, agents=False):
+    def render(pid, data, runs):
+        # Use one snapshot for both navigation and topology, including linked projects.
+        if agents:
+            _operations(project, data, runs, pid)
+            if not project.get('linked'):
+                _attach_session_models(project, _session_models(path))
+                project['dispatch'] = run_control.project_state(data['events'], project)
+        return project_view(data, runs, response, pid, tid, summary=summary or agents)
+
     if project.get('linked'):
         try:
             with project_links.source(path, project['root'], project['runtime'], project) as (db, foreign):
                 data, runs = project_links.records(db, foreign)
-            return project_view(data, runs, response, foreign['id'], tid, summary=summary)
+                if agents:
+                    project['sourcePaused'] = _source_paused(db, data, foreign)
+            return render(foreign['id'], data, runs)
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
             return dict(response, linkError='请核对项目和程序目录，确认记录库可用后刷新。原记录仍在原位置。')
-    return project_view(data, runs, response, project['id'], tid, summary=summary)
+    return render(project['id'], data, runs)
 
 
 def context_view(history):

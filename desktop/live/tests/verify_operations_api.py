@@ -72,10 +72,29 @@ class Operations(unittest.TestCase):
             self.assertEqual(view['channels'], request(http, '/api/observe?home=1')[1]['channels'])
             self.assertFalse(self.db.exists())
             for query in ('operations=0', 'operations=', 'operations=1&project=x',
+                          'agents=1', 'agents=1&project=', 'agents=0&project=x', 'agents=1&task=x',
                           'operations=1&operations=1', 'home=1&operations=1',
                           'operations=1&task=x', 'operations', 'unknown=1'):
                 with self.subTest(query=query):
                     self.assertEqual(request(http, '/api/observe?' + query)[0], 400)
+
+    def test_project_agents_only(self):
+        self.create('one')
+        self.create('two')
+        with service(self.db) as http:
+            for selected in ('two','one','absent'):
+                status, view = request(http, '/api/observe?project='+selected+'&agents=1')
+                self.assertEqual(status, 200)
+                scoped = {p['id']:p['ops'] for p in view['projects'] if 'ops' in p}
+                if selected == 'absent':
+                    self.assertEqual(scoped, {})
+                    self.assertNotIn('project', view)
+                    continue
+                self.assertEqual(view['project'], selected)
+                self.assertIsNone(view['detail'])
+                self.assertEqual(list(scoped), [selected])
+                self.assertEqual(scoped[selected][0]['title'], selected)
+                self.assertEqual(view['tasks'][0]['title'], selected)
 
     def test_projects_and_stale_link(self):
         self.create('one')
@@ -97,6 +116,18 @@ class Operations(unittest.TestCase):
             self.assertEqual(projects['one']['ops'][0]['title'], 'one')
             self.assertEqual(projects['two']['ops'][0]['title'], 'two')
             self.assertEqual(projects[link]['ops'], [])
+            def scoped_link():
+                status, detail = request(http, '/api/observe?project='+link+'&agents=1')
+                self.assertEqual(status, 200)
+                self.assertEqual(detail['project'], link)
+                self.assertFalse(any('ops' in p for p in detail['projects'] if p['id'] != link))
+                return detail
+            self.assertNotIn('linkError', scoped_link())
+            linked_view=next(p for p in scoped_link()['projects'] if p['id']==link)
+            self.assertNotIn('dispatch',linked_view)
+            cmd=dict(action='pause',project_id=link,revision=1,global_revision=0,
+                     created_at=linked_view['created_at'],reason='read only')
+            self.assertEqual(request(http,'/api/project-control',cmd,auth(http))[0],409)
             # Global holds can be recorded under a project not present in this viewer.
             other = self.tmp / 'other'
             other.mkdir()
@@ -112,9 +143,14 @@ class Operations(unittest.TestCase):
                 self.assertEqual(status, 200)
                 entry = next(p for p in view['projects'] if p['id'] == link)
                 self.assertEqual(entry['sourcePaused'], action == 'pause')
+                selected=scoped_link()
+                self.assertEqual(next(p for p in selected['projects'] if p['id']==link)['sourcePaused'],action=='pause')
+                self.assertNotIn('foreign hold reason',json.dumps(selected))
                 self.assertFalse(view['control']['paused'])
                 self.assertNotIn('foreign hold reason', json.dumps(view))
             foreign_root.rename(self.tmp / 'moved')
+            self.assertNotIn('linkError',request(http, '/api/observe?project=two&agents=1')[1])
+            self.assertTrue(scoped_link()['linkError'])
             status, view = request(http, '/api/observe?operations=1')
             self.assertEqual(status, 200)
             linked = next(p for p in view['projects'] if p['id'] == link)
@@ -122,6 +158,33 @@ class Operations(unittest.TestCase):
             self.assertEqual(linked['ops'], [])
             cmd = dict(action='pause', project_id=link, revision=0, reason='test')
             self.assertNotEqual(request(http, '/api/run-control', cmd, auth(http))[0], 200)
+
+    def test_project_controls_and_identity(self):
+        self.create('one')
+        self.create('two')
+        route='/api/project-control'
+        with service(self.db) as http:
+            headers=auth(http)
+            def panel(pid):
+                status, result = request(http, '/api/observe?panel=1&project='+pid)
+                self.assertEqual(status,200)
+                self.assertEqual([p['id'] for p in result['projects'] if 'dispatch' in p],[pid])
+                return next(p for p in result['projects'] if p['id']==pid)
+            p=panel('one')
+            cmd=dict(action='pause',project_id='one',revision=p['dispatch']['revision'],
+                     global_revision=p['dispatch']['globalRevision'],created_at=p['created_at'],reason='project pause')
+            for missing in ('Origin','X-Continuum','X-Continuum-Workspace'):
+                self.assertEqual(request(http,route,cmd,{k:v for k,v in headers.items() if k!=missing})[0],403)
+            self.assertEqual(request(http,route,cmd,dict(headers,**{'X-Continuum-Workspace':'old'}))[0],403)
+            self.assertNotEqual(request(http,'/api/run-control',cmd,headers)[0],200)
+            self.assertEqual(request(http,route,cmd,headers)[0],200)
+            self.assertEqual(request(http,route,cmd,headers)[0],409)
+            self.assertEqual(panel('one')['dispatch']['history'][0]['reason'],'project pause')
+            self.assertFalse(panel('two')['dispatch']['paused'])
+            self.assertFalse(panel('two')['dispatch']['globalPaused'])
+            self.assertFalse(panel('two')['dispatch']['history'])
+        with service(self.db,review=True) as http:
+            self.assertEqual(request(http,route,dict(cmd,action='resume',revision=2),auth(http))[0],403)
 
     def test_control_headers_conflict_and_review(self):
         self.create('one')

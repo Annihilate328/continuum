@@ -1,11 +1,14 @@
 """Exercise all seven operations pages against a disposable viewer in real Edge."""
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
+from time import sleep
 import json
 import os
 import subprocess
 import tempfile
 
 import ops_demo
+import oversight
 from verify_context_view import viewer, origin
 
 BROWSER = r"""
@@ -22,7 +25,10 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     if (process.env.CONTINUUM_SHOTS) await page.screenshot({path:path.join(process.env.CONTINUUM_SHOTS,id+'.png')});
   };
   const nav=async id=>{
-    await $('#opsNav [data-page="'+id+'"]').click();
+    if (['agents','watch','meter','timeline'].includes(id)) {
+      await nav('monitor');
+      await room.locator('[data-page="'+id+'"]').first().click();
+    } else await $('#opsNav [data-page="'+id+'"]').click();
     await $('#opsRoom[data-page="'+id+'"]:visible').waitFor();
     await page.waitForFunction(hash=>location.hash==='#'+hash,id);
   };
@@ -45,10 +51,12 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     await fresh.close();
     await page.goto(process.argv[1]);
     await $('#opsRoom[data-page="monitor"] .op-kpi').first().waitFor();
-    assert.equal(await $('#opsNav button').count(),7);
+    assert.deepEqual(await $('#opsNav button').evaluateAll(items=>items.map(b=>b.dataset.page)),['monitor','tokens','alerts']);
+    assert.equal(await $('#opsNav [data-page=agents]').count(),0);
     assert.equal(await $('#demoBadge').isVisible(),true);
     assert.equal(await $('.op-project[data-op-project]').count(),3);
     await check('63.4%'); await check('43,200'); await shot('monitor');
+    assert.equal(await $('.op-kpi[data-page=agents] strong').innerText(),'2');
     await select('project','DEMO-P-1');
     assert.equal(await $('.op-project[data-op-project]').count(),1);
     await nav('meter');
@@ -57,6 +65,17 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     await check('78.1%'); await shot('meter');
     await nav('agents');
     assert.equal(await $('.op-node').count(),5);
+    const cards=$('.op-node');
+    assert.deepEqual(await cards.locator('.node-heading b').allTextContents(),['主控','执行','独立测试','独立测试','执行']);
+    for (const card of await cards.all()) {
+      assert.ok(await card.locator('.op-pill').isVisible());
+      assert.match(await card.innerText(),/协作类型/);
+      assert.ok(await card.locator('.node-model').innerText());
+    }
+    assert.match(await cards.first().innerText(),/原生协作 · 功能开发/);
+    assert.match(await cards.last().innerText(),/独立线程/);
+    assert.match(await cards.last().innerText(),/执行模型/);
+    assert.equal(await cards.first().locator('.node-model').innerText(),'未上报');
     assert.equal(await $('.op-canvas>svg>g>path').count(),8);
     await $('.op-node').nth(3).click();
     await check('前置分工'); await shot('agents');
@@ -84,15 +103,15 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     const follower=await browser.newPage();
     await follower.goto(process.argv[1]+'/#watch');
     await follower.locator('#opSwitch').waitFor({timeout:4000});
-    for (const label of ['暂停派发','恢复派发']) {
+    for (const label of ['暂停全局派发','恢复全局派发']) {
       assert.ok((await $('#opSwitch').textContent()).includes(label));
       await $('#opSwitch').click(); await $('#opConfirm').click();
       await $('#error:visible').waitFor();
       await $('#opReason').fill('隔离复核 · '+label);
       await $('#opConfirm').click(); await $('#modal').waitFor({state:'hidden'});
       await room.getByText('隔离复核 · '+label,{exact:true}).waitFor();
-      if (label==='暂停派发') {
-        await follower.getByRole('button',{name:'恢复派发'}).waitFor({timeout:12000});
+      if (label==='暂停全局派发') {
+        await follower.getByRole('button',{name:'恢复全局派发'}).waitFor({timeout:12000});
         await follower.close();
       }
     }
@@ -103,16 +122,166 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     await $('#brand').click(); await $('#opsRoom[data-page="monitor"]:visible').waitFor();
     await $('[data-op-project="DEMO-P-1"]').click(); await $('#overview:visible').waitFor();
     await page.goBack(); await $('#opsRoom[data-page="monitor"]:visible').waitFor();
+    const projectTab=async id=>{
+      const b=$('.op-monitor [data-op-tab="'+id+'"]');
+      await b.click();
+      await $('.op-monitor [data-op-tab="'+id+'"][aria-pressed=true]').waitFor();
+      assert.equal(await $('#opsToolbar').isVisible(),false);
+      assert.equal(await $('#opSwitch').count(),0);
+    };
+    const setHold=async (button,reason)=>{
+      await $(button).click();
+      await $('#opReason').fill(reason);
+      await $('#opConfirm').click();
+      await $('#modal').waitFor({state:'hidden'});
+    };
+    await $('[data-op-project="DEMO-P-1"]').click();
+    await $('.op-brief [data-op-tab=watch]').click();
+    await $('#projectSwitch').click(); await $('#opConfirm').click();
+    await $('#error:visible').waitFor();
+    await $('#close').click();
+    await setHold('#projectSwitch','隔离模拟暂停项目一');
+    await room.getByText('隔离模拟暂停项目一',{exact:true}).waitFor();
+    await check('执行中');
+    await $('button[data-project=DEMO-P-2]').click();
+    await $('#pages [data-page=run]').click();
+    await $('#projectSwitch').waitFor();
+    assert.match(await $('#projectSwitch').innerText(),/暂停项目派发/);
+    assert.doesNotMatch(await room.innerText(),/隔离模拟暂停项目一/);
+    await nav('monitor');
+    await setHold('#opSwitch','临时暂停全局');
+    await $('button[data-project=DEMO-P-1]').click();
+    await $('#pages [data-page=run]').click();
+    await $('#projectSwitch:disabled').waitFor();
+    await check('全局和项目均已暂停');
+    await nav('monitor');
+    await setHold('#opSwitch','临时恢复全局');
+    await $('button[data-project=DEMO-P-1]').click();
+    await $('#pages [data-page=run]').click();
+    await $('#projectSwitch:enabled').waitFor();
+    assert.match(await $('#projectSwitch').innerText(),/恢复项目派发/);
+    await setHold('#projectSwitch','隔离模拟恢复项目一');
+    await room.getByText('隔离模拟恢复项目一',{exact:true}).waitFor();
+    await nav('monitor');
     for (const width of [1290,1081,940,780,390,320]) {
       await page.setViewportSize({width,height:800});
       for (const id of ['monitor','meter','agents','timeline','tokens','alerts','watch']) {
         await nav(id);
+        if (id==='agents') {
+          assert.ok(await cards.count());
+          assert.equal(await cards.evaluateAll(items=>items.every(n=>
+            n.scrollHeight<=n.clientHeight+1 && n.scrollWidth<=n.clientWidth+1)),true,'card overflow '+width);
+        }
         if (id==='monitor' && width===390) await shot('mobile');
         await widths(id+'@'+width);
       }
     }
+    const enterTeam=async pid=>{
+      await $('#pages [data-page=team]').click();
+      await $('#opsRoom[data-page=team]:visible').waitFor();
+      await page.waitForFunction(pid=>location.hash.startsWith('#team?p='+pid),pid);
+      assert.equal(await $('#opsToolbar').isVisible(),false);
+      assert.equal(await $('#pages [aria-current=true]').getAttribute('data-page'),'team');
+      assert.equal(await $('button[data-project="'+pid+'"]').getAttribute('aria-current'),'true');
+      assert.equal(await $('[data-op-field=teamTask] option').count(),2);
+    };
+    for (const width of [1290,1081,940,780,390,320]) {
+      await page.setViewportSize({width,height:830});
+      const project=$('button[data-project="DEMO-P-1"]'), tree=$('#toggleProjects'), pages=$('#pages');
+      await project.click();
+      await $('#overview:visible').waitFor();
+      assert.deepEqual(await pages.locator('button').evaluateAll(items=>items.map(b=>b.dataset.page)),
+        ['overview','task','team','run','versions','settings']);
+      assert.equal(await $('.op-brief button').count(),4);
+      assert.equal(await $('.op-brief [data-page=team] strong').innerText(),'2');
+      await check('最近活动'); await check('63.4%'); await check('执行模型');
+      await widths('overview@'+width);
+      if(width===1290 || width===390) await shot('summary-'+width);
+      await $('.op-brief [data-op-tab=meter]').click();
+      await $('.op-monitor [aria-pressed=true][data-op-tab=meter]').waitFor();
+      await check('63.4%'); assert.doesNotMatch(await room.innerText(),/78.1%/);
+      await widths('meter@'+width);
+      await projectTab('timeline');
+      await check('86.3%'); await widths('timeline@'+width);
+      if(width===1290) {
+        await page.reload();
+        await $('.op-monitor [data-op-tab=timeline][aria-pressed=true]').waitFor();
+        await page.goBack();
+        await $('.op-monitor [data-op-tab=meter][aria-pressed=true]').waitFor();
+      }
+      await projectTab('watch');
+      await check('暂停项目派发'); await widths('watch@'+width);
+      assert.ok(await $('.op-console>div').evaluate(el=>el.clientWidth>=165),'narrow dispatch description '+width);
+      if(width===1290 || width===320) await shot('run-'+width);
+      await pages.locator('[data-page=task]').click();
+      await $('#detail[data-task="DEMO-T-1"]').waitFor();
+      const before=page.url();
+      await project.click();
+      assert.equal(await project.getAttribute('aria-expanded'),'false');
+      assert.equal(await pages.isVisible(),false);
+      await $('#refresh').click();
+      await page.waitForTimeout(250);
+      assert.equal(await pages.isVisible(),false);
+      await project.press('Enter');
+      assert.equal(await pages.isVisible(),true);
+      await tree.click();
+      assert.equal(await tree.getAttribute('aria-expanded'),'false');
+      assert.equal(await $('#projects').isVisible(),false);
+      assert.equal(await pages.isVisible(),false);
+      assert.equal(await $('#add').isVisible(),true);
+      await tree.press('Space');
+      assert.equal(await pages.isVisible(),true);
+      assert.equal(page.url(),before);
+      await enterTeam('DEMO-P-1');
+      assert.ok(page.url().endsWith('&t=DEMO-T-1'));
+      assert.equal(await cards.count(),5);
+      await widths('team@'+width);
+      assert.ok(await cards.first().evaluate(n=>n.getBoundingClientRect().right<=n.closest('.op-canvas').getBoundingClientRect().right),'lead card clipped '+width);
+      await cards.nth(2).click();
+      await $('#refresh').click();
+      await $('button[data-op-node][aria-pressed=true]').filter({hasText:'已退回'}).waitFor();
+      await $('#opsRoom [data-op-open]').click();
+      await $('#detail[data-task=DEMO-T-1]').waitFor();
+      await page.goBack();
+      await $('#opsRoom[data-page=team]:visible').waitFor();
+      assert.equal(await $('[data-op-field=teamTask]').inputValue(),'DEMO-T-1');
+      await project.click();
+      await $('button[data-project="DEMO-P-2"]').click();
+      await $('#overview:visible').waitFor();
+      assert.equal(await pages.isVisible(),true);
+      await enterTeam('DEMO-P-2');
+      assert.equal(await $('[data-op-field=teamTask]').inputValue(),'');
+      assert.match(await $('[data-op-field=teamTask] option:checked').innerText(),/自动跟随 · 核对重复记录规则/);
+      assert.equal(await $('[data-op-open=DEMO-T-1]').count(),0);
+      assert.ok(page.url().endsWith('#team?p=DEMO-P-2'));
+      if (width===1290) await shot('team');
+      if (width===320) await shot('team-small');
+    }
+    // Signal the Python fixture only. Let ordinary foreground polling drive every UI update.
+    const change=step=>require('node:fs').writeFileSync(path.join(process.argv[3],step),'');
+    await page.setViewportSize({width:1290,height:840});
+    change('start-work');
+    await $('[data-op-open=DEMO-T-4]').waitFor({timeout:10000});
+    const live=cards.filter({hasText:'验收新分工'});
+    await live.filter({hasText:'在岗'}).waitFor();
+    await live.click();
+    change('finish-work');
+    await live.filter({hasText:'已验收'}).waitFor({timeout:10000});
+    assert.equal(await live.getAttribute('aria-pressed'),'true');
+    await select('teamTask','DEMO-T-2');
+    await $('[data-op-open=DEMO-T-2]').waitFor();
+    await page.reload();
+    await $('[data-op-open=DEMO-T-2]').waitFor();
+    change('new-work');
+    await $('[data-op-field=teamTask] option[value=DEMO-T-5]').waitFor({state:'attached',timeout:10000});
+    assert.equal(await $('[data-op-open=DEMO-T-2]').count(),1);
+    await select('teamTask','');
+    await $('[data-op-open=DEMO-T-5]').waitFor();
+    await page.goto(process.argv[1]+'/#team?p=absent');
+    await $('#missing:visible').waitFor();
+    assert.equal(await $('.op-node:visible').count(),0);
     assert.deepEqual(failures,[]);
-    console.log('Seven operations pages, actions, filters, history and 42 layout checks passed');
+    console.log('72 layouts, scoped tabs, global and project controls, live roster, pinning and history passed');
   } catch(e) {
     await shot('error');
     console.error(e.stack,failures);
@@ -184,10 +353,30 @@ def repair_fixture(db):
         cols = list(row)
         conn.execute('INSERT INTO jobs ('+','.join(cols)+') VALUES ('+','.join('?' for _ in cols)+')',
                      [row[k] for k in cols])
-    ops_demo.oversight.record(db, dict(project_id='DEMO-P-3', task_id='DEMO-T-3',
+    oversight.record(db, dict(project_id='DEMO-P-3', task_id='DEMO-T-3',
         request_id=str(uuid4()), revision=0, kind='job.review',
         evidence=dict(job=repair, verdict='accepted', reason='隔离修复回合已验收')))
     return dict(old=old, other=other, repair=repair)
+
+def team_activity(db, step):
+    from unittest.mock import patch
+    team = ops_demo.native_team
+    tid = 'DEMO-T-5' if step == 'new-work' else 'DEMO-T-4'
+    owner = ops_demo.ident(tid + ':owner')
+    scope = dict(project_id='DEMO-P-2', task_id=tid, source=team.SOURCE)
+    member = dict(assignment_id='new-test', thread_id=ops_demo.ident(tid + ':member'))
+    with ops_demo.jobs._transaction(db, write=True) as conn, patch.object(team, 'actor', return_value=(owner,None)):
+        if step == 'finish-work':
+            team.change(conn,scope,owner,dict(member,action='agent.finish',expected_version=2,
+                status='accepted',basis='演示二',report='验证新分工',evidence='验收完成'),False)
+            return
+        apply = ops_demo.store.apply_in
+        apply(conn,dict(scope,action='task.create',title='轮询任务 '+tid))
+        apply(conn,dict(scope,action='event.record',kind='dialogue.native',
+            evidence=dict(owner=owner,plan=team.decide(dict(profile='development',reason='验收变化')))))
+        apply(conn,dict(scope,action='task.transition',status='running',expected_version=1))
+        team.change(conn,scope,owner,dict(member,action='agent.start',role='test',title='验收新分工'),False)
+
 
 def main():
     with tempfile.TemporaryDirectory() as temp:
@@ -199,8 +388,16 @@ def main():
         fresh.parent.mkdir()
         fresh.touch()
         with viewer(db) as port, viewer(fresh) as fresh_port:
-            result = subprocess.run(['node', '-e', BROWSER, origin(port), origin(fresh_port)],
-                                    env=os.environ, timeout=110)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                run = pool.submit(subprocess.run, ['node','-e',BROWSER,origin(port),origin(fresh_port),str(root)],
+                                  env=os.environ,timeout=145)
+                for step in ('start-work','finish-work','new-work'):
+                    while not run.done() and not (root/step).exists():
+                        sleep(.05)
+                    if run.done():
+                        break
+                    team_activity(db, step)
+                result = run.result()
             assert fresh.stat().st_size == 0
             if result.returncode:
                 raise SystemExit(result.returncode)

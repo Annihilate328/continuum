@@ -20,6 +20,7 @@ const ControlRoom = (() => {
   };
   const glyph = (key,size=18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
   const statuses = {active:'在岗',running:'运行中',registered:'已登记进行中',executing:'执行中',pending:'待处理',queued:'排队中',
+    issued:'已分工',returned:'已交回',stopped:'已停止',starting:'启动中',interrupted:'已中断',
     handoff:'待接管',completed:'已完成',approval:'待审批',blocked:'受阻',paused:'已暂停',unknown:'待核对',
     cancelled:'已取消',accepted:'已验收',failed:'失败',planned:'已规划',submitted:'已提交',open:'已登记',
     assigned:'已分配',created:'已创建',succeeded:'已完成',rejected:'已退回',idle:'空闲',unavailable:'不可读',
@@ -51,9 +52,9 @@ const ControlRoom = (() => {
       : ['approval','paused','handoff','waiting'].includes(status) ? 'gold' : ['accepted','completed','succeeded'].includes(status) ? 'blue' : 'gray';
     return `<span class="op-pill ${tone}">${esc(statuses[status] || statusText[status] || status || '未知')}</span>`;
   };
-  function select(field,label,items) {
+  function select(field,label,items,current=filters[field]) {
     return `<select data-op-field="${field}" aria-label="${label}">${items.map(([value,text]) =>
-      `<option value="${esc(value)}"${value===filters[field]?' selected':''}>${esc(text)}</option>`).join('')}</select>`;
+      `<option value="${esc(value)}"${value===current?' selected':''}>${esc(text)}</option>`).join('')}</select>`;
   }
   function span(start,end) {
     const seconds = Math.floor(((end ? Date.parse(end) : now())-Date.parse(start))/1000);
@@ -68,8 +69,8 @@ const ControlRoom = (() => {
       <rect x="0" y="1" width="100" height="6" rx="3" fill="#e9edf3"/><rect x="0" y="1" width="${n}" height="6" rx="3" fill="currentColor"/>
       ${mark?`<path d="M${norm(threshold)} 0v8" stroke="#495165" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`:''}</svg>`;
   }
-  function snapshot(s) {
-    const projects = s.projects.filter(p=>!filters.project || p.id===filters.project);
+  function snapshot(s, scoped=false) {
+    const projects = s.projects.filter(p=>scoped ? p.id===s.project : !filters.project || p.id===filters.project);
     const rows = projects.flatMap(p=>p.ops.map(t=>({...t,p})))
       .sort((a,b)=>Number(active(b))-Number(active(a)) || (Date.parse(b.updated)||0)-(Date.parse(a.updated)||0));
     const transfers = rows.flatMap(t=>t.transfers.map((item,index)=>({...item,t,
@@ -122,17 +123,17 @@ const ControlRoom = (() => {
     return `<button class="op-project" data-op-project="${esc(p.id)}"><span><strong>${esc(p.name)}</strong>
         <small>${p.linked?'只读 · ':''}${esc(t?.title || (p.unavailable?'无法读取':'暂无任务'))}</small></span>${pill(status)}
       <span class="op-mini">${gauge(pct,last?.threshold,meterTone(t,pct,last?.threshold))}${last?`<b>${pct.toFixed(1)}%</b>`:''}</span>
-      <span>${p.unavailable?'—':rows.reduce((n,r)=>n+r.agents.filter(a=>a.role!=='turn' && active(a)).length,0)}</span>${glyph('next',15)}</button>`;
+      <span>${p.unavailable?'—':rows.reduce((n,r)=>n+r.agents.filter(active).length,0)}</span>${glyph('next',15)}</button>`;
   }
   function dashboard({projects,rows,transfers,usage,alerts,s}) {
-    const live = rows.filter(active), agents=rows.flatMap(t=>t.agents).filter(a=>a.role!=='turn'), count=agents.filter(active).length;
+    const live = rows.filter(active), agents=rows.flatMap(t=>t.agents), count=agents.filter(active).length;
     const moves = transfers.filter(x=>x.stage==='accepted').length;
     const values = aggregate(usage,'model');
     const message = !projects.length ? empty('还没有项目。添加本机项目或只读关联，开始查看任务进展。'+jump('home','项目管理')) : '';
-    return (s.paused?`<div class="op-note">已暂停本机新派发${jump('watch','查看控制记录')}</div>`:'')+
+    return globalControls(s,true)+
       `<div class="op-metrics">${metric('projects','blue','监控项目',projects.length,projects.filter(p=>p.linked).length+' 个只读关联','home')}
       ${metric('pulse','mint','运行任务',live.length,'共 '+rows.length+' 个任务','watch')}
-      ${metric('agents','violet','活跃子 Agent',count,'已登记 '+agents.length+' 个分工','agents')}
+      ${metric('agents','violet','活跃 Agent',count,'不含主控 · 共 '+agents.length+' 个节点','agents')}
       ${metric('timeline','rose','主控接管',moves,'累计 '+transfers.length+' 条交接记录','timeline')}</div>`+
       `<div class="op-grid">${box('项目运行状态',message || `<div class="op-project op-label"><span>项目 / 当前任务</span><span>状态</span><span>最近上下文</span><span>在岗</span><span></span></div>`+
         projects.map(p=>projectRow(p,rows.filter(t=>t.p===p))).join(''),jump('meter','查看上下文'))}
@@ -147,8 +148,7 @@ const ControlRoom = (() => {
     return `<div class="op-pair">${rows.map(t=>{
       const {context:c,lastReading:r,transfer:h}=t.monitoring, pref=t.p.contextPolicy;
       const threshold=r?.threshold ?? pref.at, n=percent(r);
-      const old = r && (c?.action==='unavailable' || (c && (!c.window || c.at!==r.at)) || (r.owner && t.owner && r.owner!==t.owner) ||
-        (h && Date.parse(h.at)>Date.parse(r.at)));
+      const old = isHistorical(t);
       const left = r && Number.isFinite(threshold) ? Math.ceil(r.window*threshold/100)-r.used : null;
       const goal = pref.mode==='auto'?'自动换聊':'交接确认';
       const message = !r ? '暂无有效读数' : old || closed(t) ? '历史读数' : pref.mode==='off' ? '监测已关闭'
@@ -178,65 +178,223 @@ const ControlRoom = (() => {
       layers.push(ready);
       for (const n of ready) pending.delete(n);
     }
-    const height=24+Math.max(...layers.map(col=>col.length))*110;
+    const lines=Math.max(...list.map(n=>Math.ceil(n.displayModel.length/14)));
+    const w=266, h=142+19*(lines-1), pitch=h+16;
+    const height=20+Math.max(...layers.map(col=>col.length))*pitch;
     layers.forEach((col,i)=>col.forEach((n,j)=>{
-      n.x=18+240*i; n.y=(height-col.length*110)/2+110*j+10;
+      n.x=16+(w+54)*i; n.y=(height-col.length*pitch)/2+pitch*j+8;
+      if (n===list[0]) n.y=Math.min(n.y,18+pitch);
     }));
     const wires=[];
     for (const n of list.slice(1)) {
       const parents=n.depends.length?n.depends.map(id=>byId.get(id)).filter(Boolean):[list[0]];
       for (const p of parents) if (p.x<n.x) {
-        const x=p.x+184, y=p.y+42, end=n.y+42;
+        const x=p.x+w, y=p.y+h/2, end=n.y+h/2;
         wires.push(`<path d="M${x} ${y} C${x+30} ${y} ${n.x-30} ${end} ${n.x-4} ${end}"/><path d="M${n.x-10} ${end-4}l6 4-6 4"/>`);
       }
     }
-    return {width:layers.length*240-20,height,wires:wires.join('')};
+    return {width:layers.length*(w+54)-22,height,w,h,wires:wires.join('')};
   }
-  function agents({rows}) {
-    if (!rows.length) return empty('暂无可查看的任务。');
-    const t=rows.find(r=>key(r)===filters.task) || rows.find(r=>r.agents.length) || rows[0];
-    filters.task=key(t);
-    const lead = {id:'',title:'主控',thread:t.owner,status:t.status,depends:[],started:t.started,updated:t.updated};
-    const list=[lead,...t.agents.map(a=>({...a}))], chosen=list.find(n=>n.id===filters.node) || lead;
+  function modelInfo(n) {
+    const value=n.model || n.sessionModel || n.requested;
+    const source=n.model?'执行模型':n.sessionModel?'会话模型':!n.requested?'模型':
+      n.role==='execution'?'预设模型':n.role==='turn'?'请求模型':'登记模型';
+    return {source,displayModel:value && Object.hasOwn(models,value)?models[value]:value || '未上报'};
+  }
+  function topologyNode(n,lead,selected,g) {
+    const hint=[n.title,n.thread].filter(Boolean).join(' · ');
+    const caption=n.title===n.roleLabel || n.title==='执行回合' ? short(n.thread) : n.title;
+    return `<foreignObject x="${n.x}" y="${n.y}" width="${g.w}" height="${g.h}">
+      <button class="op-node" data-op-node="${esc(n.id)}" aria-pressed="${selected}" title="${esc(hint)}">
+        <span class="node-heading"><b><i aria-hidden="true">${glyph(lead?'agents':'person',16)}</i>${esc(n.roleLabel)}</b>${pill(n.status)}</span>
+        <span class="node-name">${esc(caption)}</span>
+        <span class="node-field"><span>协作类型</span><strong>${esc(n.mode)}</strong></span>
+        <span class="node-field"><span>${n.source}</span><strong class="node-model">${esc(n.displayModel)}</strong></span>
+      </button></foreignObject>`;
+  }
+  // In a project, follow current work until the user explicitly pins a task.
+  // Keep the cross-project monitor's selection independent.
+  let topology='';
+  function ranked(rows) {
+    const rank=t=>active(t) || t.agents.some(active) ? 2 :
+      ['registered','queued','starting','handoff','approval'].includes(t.status) ? 1 : closed(t) ? -1 : 0;
+    return [...rows].sort((a,b)=>rank(b)-rank(a) || (Date.parse(b.updated)||0)-(Date.parse(a.updated)||0));
+  }
+  function team(s) {
+    const p=choice(s);
+    return agents({rows:ranked((p?.ops || []).map(t=>({...t,p}))), scoped:true, pinned:s.teamTask});
+  }
+  function agents({rows,scoped,pinned}) {
+    if (!rows.length) {
+      topology='';
+      return empty(scoped?'本项目暂无任务。开始协作后，分工和状态会自动显示在这里。':'暂无可查看的任务。');
+    }
+    const t=scoped ? rows.find(r=>r.id===pinned) || rows[0] :
+      rows.find(r=>key(r)===filters.task) || rows.find(r=>r.agents.length) || rows[0];
+    if (!scoped) filters.task=key(t);
+    const identity=JSON.stringify([!!scoped,t.p.id,t.id]);
+    if (topology!==identity) filters.node='';
+    topology=identity;
+    const lead = {id:'',roleLabel:'主控',title:t.title,thread:t.owner,status:t.status,depends:[],
+      model:t.ownerModel,sessionModel:t.ownerSessionModel,collaboration:t.collaboration,started:t.started,updated:t.updated};
+    const list=[lead,...t.agents.map(a=>({...a,id:a.nodeKey||a.id,depends:a.edges||a.depends}))];
+    for (const n of list) {
+      Object.assign(n,modelInfo(n));
+      n.mode=[n.collaboration,t.profileLabel].filter(Boolean).join(' · ') || '任务协作';
+      n.roleLabel ||= n.role==='turn'?'独立执行':'执行';
+    }
+    const chosen=list.find(n=>n.id===filters.node) || lead;
+    filters.node=chosen.id;
     const graph=layout(list);
     const diagram=`<div class="op-canvas" tabindex="0" aria-label="主控及任务依赖图，选择节点查看详情">
       <svg width="${graph.width}" height="${graph.height}" xmlns="http://www.w3.org/2000/svg">
       <g stroke="#96a6bf" fill="none" stroke-width="1.6">${graph.wires}</g>
-      ${list.map(n=>`<foreignObject x="${n.x}" y="${n.y}" width="184" height="84">
-        <button class="op-node" data-op-node="${esc(n.id)}" aria-pressed="${n===chosen}" title="${esc(n.title)}">
-        <b>${glyph(n===lead?'agents':'person',16)}<span>${esc(n.title)}</span></b>
-        <span>${pill(n.status)}<code>${esc(short(n.thread))}</code></span></button></foreignObject>`).join('')}</svg></div>`;
+      ${list.map(n=>topologyNode(n,n===lead,n===chosen,graph)).join('')}</svg></div>`;
     const deps=chosen.depends.map(id=>list.find(n=>n.id===id)?.title || '未识别的分工');
-    const detail=`<div class="op-content"><div class="op-row"><b>${esc(chosen.title)}</b>${pill(chosen.status)}</div>
+    const detail=`<div class="op-content"><div class="op-row"><b>${esc([...new Set([chosen.roleLabel,chosen.title])].join(' · '))}</b>${pill(chosen.status)}</div>
       <dl class="op-facts"><dt>对话标识</dt><dd>${esc(chosen.thread || '未登记')}</dd>
-      <dt>模型</dt><dd>${esc(chosen.model || (chosen.requested?'登记偏好 · '+chosen.requested:'未收到宿主回执'))}</dd>
+      <dt>${chosen.source}</dt><dd>${esc(chosen.displayModel)}${chosen.requested && chosen.model && chosen.requested!==chosen.model?'（请求 '+esc(chosen.requested)+'）':''}</dd>
       <dt>前置分工</dt><dd>${esc(deps.join('、') || (chosen.inferred?'未登记':'无'))}</dd>
       <dt>最近进展</dt><dd>${stamp(chosen.updated)}</dd></dl></div>`;
-    return `<div class="op-options">${select('task','协作任务',rows.map(r=>[key(r),r.p.name+' · '+r.title]))}${open(t)}</div>`+
-      box('协作拓扑',diagram+detail,`<small>${t.agents.filter(n=>n.role!=='turn').length} 个分工 · ${t.agents.filter(n=>n.role==='turn').length} 个独立执行线程</small>`)+
-      '<p class="op-foot">从主控引出的连线表示任务归属，分工之间仅显示已登记的依赖。点击节点查看详情，主控状态沿用任务状态。</p>';
+    const picker=scoped ? select('teamTask','协作任务',[
+      ['','自动跟随 · '+rows[0].title],
+      ...rows.map(r=>[r.id,(statuses[r.status] || statusText[r.status] || '任务')+' · '+r.title])
+    ],pinned || '') : select('task','协作任务',rows.map(r=>[key(r),r.p.name+' · '+r.title]));
+    const counts=`${t.agents.filter(n=>n.role!=='turn').length} 个分工 · ${t.agents.filter(n=>n.role==='turn').length} 个独立执行线程`;
+    return `<div class="op-options">${picker}${open(t)}</div>`+
+      box('协作拓扑',diagram+detail,`<small>${scoped?'活跃 '+t.agents.filter(active).length+' · ':''}${counts}</small>`)+
+      '<p class="op-foot">主控状态随任务更新。执行模型来自宿主回执，会话模型来自已核对的会话信息。登记、预设与请求模型仅供参考。</p>';
   }
   function timeline({transfers}) {
     return box('主控变更',transfers.map(x=>event(x)).join('') || empty('尚无交接记录。'),
       `<small>共 ${transfers.length} 条 · 最新在前</small>`);
   }
-  function watch({s,rows,alerts}) {
-    const {paused,history}=s.control;
+  const runTabs={watch:'无人值守',meter:'上下文',timeline:'交接时间线'};
+  function projectPage(s,section) {
+    const p=choice(s);
+    if (!p || s.linkError || !p.ops) return '';
+    if (section==='team') return team(s);
+    const data=snapshot(s,true);
+    if (section==='overview') return projectSummary(data,p);
+    const tab=s.runTab, tabs=Object.entries(runTabs).map(([id,label])=>
+      `<button data-op-tab="${id}" aria-pressed="${id===tab}">${glyph(id,16)}${label}</button>`).join('');
+    return `<div class="op-options op-monitor"><nav class="op-tabs" aria-label="项目运行监控">${tabs}</nav>
+      ${tab==='meter'?jump('settings','协作设置'):''}</div>`+
+      (tab==='timeline'?timeline(data):tab==='meter'?meter(data):watch(data,p));
+  }
+  function isHistorical(t) {
+    const {context:c,lastReading:r,transfer:h}=t.monitoring;
+    return r && (closed(t) || t.status==='paused' || c?.action==='unavailable' ||
+      (c && (!c.window || c.at!==r.at)) || (r.owner && t.owner && r.owner!==t.owner) ||
+      (h && Date.parse(h.at)>Date.parse(r.at)));
+  }
+  function clock(start) {
+    const elapsed=Date.now()-Date.parse(start);
+    if (!Number.isFinite(elapsed) || elapsed<0) return '—';
+    const sec=Math.floor(elapsed/1000);
+    return [Math.floor(sec/3600),Math.floor(sec/60)%60,sec%60].map(n=>String(n).padStart(2,'0')).join(':');
+  }
+  function dispatchLabel(p) {
+    if (p.linked) return p.sourcePaused?'原库已暂停 · 只读':'关联项目 · 只读';
+    if (!p.dispatch) return '派发状态未知';
+    if (p.dispatch.globalPaused) return p.dispatch.paused?'全局和项目均已暂停':'全局已暂停';
+    return p.dispatch.paused?'项目已暂停':'项目派发开放';
+  }
+  function projectSummary({rows,s,transfers},p) {
+    const ordered=ranked(rows), t=ordered[0], ongoing=ordered.filter(r=>!closed(r));
+    const roster=ordered.flatMap(t=>t.agents), count=roster.filter(active).length;
+    const r=reading(t), pct=percent(r);
+    const running=ordered.filter(row=>row.runningSince).sort((a,b)=>Date.parse(a.runningSince)-Date.parse(b.runningSince));
+    const time=running.length?clock(running[0].runningSince):'—';
+    const tile=(symbol,tone,label,value,detail,target)=>
+      `<button class="op-kpi" ${target}><span><small>${label}</small><strong>${esc(value)}</strong></span>
+       <i class="op-icon ${tone}">${glyph(symbol,20)}</i><small>${esc(detail)}</small></button>`;
+    const blocked=p.sourcePaused || p.dispatch?.globalPaused || p.dispatch?.paused;
+    const metrics=`<div class="op-metrics op-brief">
+      ${tile('projects','blue','未结束任务',ongoing.length,'共 '+rows.length+' 个任务','data-group="all"')}
+      ${tile('agents','violet','活跃 Agent',count,'不含主控 · 共 '+roster.length+' 个节点','data-page="team"')}
+      ${tile('meter',r?meterTone(t,pct,r.threshold):'gray','上下文',r?pct.toFixed(1)+'%':'—',r?(isHistorical(t)?'历史读数':'最近有效读数'):'暂无有效读数','data-op-tab="meter"')}
+      ${tile('pulse',blocked?'gold':'mint','运行时长',time,running.length?'当前最长运行回合':'暂无运行回执','data-op-tab="watch"')}</div>`;
+    const status=`<button class="op-dispatch ${blocked?'gold':p.linked?'gray':'mint'}" data-op-tab="watch">
+      <span class="op-pill">${dispatchLabel(p)}</span>${glyph('next',14)}</button>`;
+    if (!t) return metrics+box('当前任务',empty('暂无任务。任务登记后，协作进展会显示在这里。'),status);
+    const current=s.tasks.find(a=>a.id===t.id);
+    const focus=box(ongoing.length?'当前任务':'最近任务',
+      `<div class="op-row"><b class="op-subject">${esc(t.title)}</b>${pill(t.status)}</div>
+      <div class="op-row op-subline"><small>${esc(current?.attention || current?.working || t.profileLabel || t.collaboration)} · 更新于 ${stamp(t.updated)}</small>${open(t)}</div>`,
+      status,'op-focus');
+    const nodes=[{roleLabel:'主控',model:t.ownerModel,sessionModel:t.ownerSessionModel,status:t.status},
+      ...[...t.agents].sort((a,b)=>Number(active(b))-Number(active(a)) || (Date.parse(b.updated)||0)-(Date.parse(a.updated)||0)).slice(0,4)];
+    const members=nodes.map(n=>{
+      const m=modelInfo(n);
+      return `<div class="op-member"><span>${esc(n.roleLabel || '执行')}</span>
+        <span><small>${m.source}</small>${esc(m.displayModel)}</span>${pill(n.status)}</div>`;
+    }).join('');
+    const activity=ordered.flatMap(row=>[
+      {at:row.updated,title:row.title,label:statuses[row.status] || statusText[row.status] || '任务更新',row},
+      ...row.agents.map(n=>({at:n.updated,title:n.title,label:(n.roleLabel || '执行')+' · '+(statuses[n.status] || '更新'),row}))
+    ]).concat(transfers.map(x=>({at:x.at,title:x.t.title,label:stages[x.stage] || '主控交接',row:x.t})))
+      .filter(a=>a.at).sort(newest).slice(0,4);
+    const events=activity.map(a=>`<button class="op-activity" data-op-open="${esc(a.row.id)}" data-pid="${esc(p.id)}">
+      <span>${esc(a.label)}</span><time>${stamp(a.at)}</time><strong title="${esc(a.title)}">${esc(a.title)}</strong></button>`).join('');
+    return metrics+focus+`<div class="op-pair">${box('Agent 协作',members,jump('team','查看拓扑'))}
+      ${box('最近活动',events || empty('暂无活动'),jump('task','任务列表'))}</div>`;
+  }
+  function projectControls(s,p) {
+    const d=p.dispatch, held=d?.globalPaused || d?.paused || p.sourcePaused;
+    const note=p.linked?'此项目为只读关联，请在原记录库控制派发。':
+      d?.globalPaused?'全局暂停优先。请在运行总览恢复全局派发，项目单独暂停的状态会保留。':
+      '仅影响当前项目的新派发。已运行的回合可继续，已暂停的任务需单独恢复。';
+    const button=!d || p.linked || !s.canControl ? '' :
+      `<button class="primary" id="projectSwitch" ${d.paused && d.globalPaused?'disabled':''}>
+      ${glyph(d.paused?'play':'pause',16)}${d.paused?'恢复项目派发':'暂停项目派发'}</button>`;
+    return `<div class="op-console"><i class="op-icon ${held?'gold':p.linked?'gray':'mint'}">${glyph(held?'pause':'pulse',22)}</i>
+      <div><strong>${esc(p.name)} · ${dispatchLabel(p)}</strong><p>${note}</p></div>${button}</div>`;
+  }
+  function controlProject(s,p) {
+    const d=p?.dispatch;
+    if (!s.canControl || !d || p.linked || (d.paused && d.globalPaused)) return;
+    const label=d.paused?'恢复项目派发':'暂停项目派发';
+    modal(label,`<p>${s.demo?'演示数据 · ':''}本次只影响 <strong>${esc(p.name)}</strong>。</p>
+      <p>${d.paused?'恢复新派发资格。已暂停的任务和待核实的授权仍需单独处理。':'阻止该项目开始新分工，已运行的回合可以继续交回结果。'}</p>
+      <label class="field">操作原因<input id="opReason" maxlength="1200" autocomplete="off" placeholder="填写原因，留作项目记录"></label>
+      <div class="actions"><button id="opConfirm" class="primary">确认${label}</button></div>`);
+    $('opReason').focus();
+    $('opConfirm').onclick=()=>act(async()=>{
+      const reason=$('opReason').value.trim();
+      if (!reason) throw Error('请填写本次操作的原因。');
+      if (section!=='run' || state.project!==p.id || state.runTab!=='watch') throw Error('请在原项目重新确认。');
+      await request('project-control',{action:d.paused?'resume':'pause',project_id:p.id,created_at:p.created_at,
+        revision:d.revision,global_revision:d.globalRevision,reason});
+      $('modal').close();
+      await refresh();
+      notify(p.name+' · 已'+label);
+    });
+  }
+  function globalControls(s,compact=false) {
+    const {paused}=s.control;
     const enabled=s.canControl && s.projects.some(p=>!p.linked && ['active','paused'].includes(p.status));
-    const action=paused?'恢复派发':'暂停派发';
+    const action=paused?'恢复全局派发':'暂停全局派发';
     const note=s.demo?'演示操作只写入样例记录。':'';
-    const head=`<div class="op-console"><i class="op-icon ${paused?'gold':'mint'}">${glyph(paused?'pause':'pulse',24)}</i>
+    return `<div class="op-console ${compact?'op-global':''}"><i class="op-icon ${paused?'gold':'mint'}">${glyph(paused?'pause':'pulse',21)}</i>
       <div><strong>本机全局派发 · ${paused?'已暂停':'开放中'}</strong>
-      <p>${note}影响全部本机项目的新派发。不终止在途回合，不改变关联项目和单独暂停的状态。待接管任务可能需要重新核实授权。</p></div>
-      <button class="primary" id="opSwitch" ${enabled?'':'disabled'}>${glyph(paused?'play':'pause',16)}${action}</button></div>`;
+      <p>${note}作用于全部本机项目，保留各项目的暂停状态。</p></div>
+      ${compact?jump('watch','全局记录'):''}
+      <button id="opSwitch" ${enabled?'':'disabled'}>${glyph(paused?'play':'pause',16)}${action}</button></div>`;
+  }
+  function watch({s,rows,alerts},p=null) {
+    const history=p ? p.dispatch?.history || [] : s.control.history;
+    const head=p ? projectControls(s,p) : globalControls(s);
     const jobs=rows.filter(t=>!closed(t)).map(t=>`<div class="op-item"><div><strong>${esc(t.title)}</strong>
       <small>${esc(t.p.name)} · 最近记录 ${stamp(t.updated)}</small></div>
       <div class="op-end">${pill(t.status)}<small>${t.runningSince?'本次运行 '+span(t.runningSince):t.registeredSince?'登记后 '+span(t.registeredSince):'已历时 '+span(t.started)}</small></div>${open(t)}</div>`).join('');
     const log=history.slice().reverse().map(h=>`<div class="op-item"><div><strong>${h.paused?'暂停派发':'恢复派发'}</strong>
-      <small>${esc(h.reason)}</small></div><time>${stamp(h.at)}</time></div>`).join('');
-    return head+box('未结束任务',jobs || empty('没有未结束的任务'),'<small>宿主运行与登记状态分别显示，任务历时包含等待</small>')+
-      `<div class="op-pair">${box('全局操作记录',log || empty('暂无人工暂停或恢复记录'))}
-      ${box('异常记录',alerts.map(a=>issue(a,true)).join('') || empty('暂无异常'),jump('alerts','异常中心'))}</div>`;
+      <small>${esc(h.reason || '未记录原因')}</small></div><time>${stamp(h.at)}</time></div>`).join('');
+    const detail=rows.filter(t=>!closed(t));
+    const info=p?`<small>运行中 ${detail.filter(active).length} · 活跃 Agent ${detail.flatMap(t=>t.agents).filter(active).length} · 待审批 ${detail.filter(t=>t.status==='approval').length} · 异常 ${alerts.length}</small>`:'<small>宿主运行与登记状态分别显示，任务历时包含等待</small>';
+    return head+box('未结束任务',jobs || empty('没有未结束的任务'),info)+
+      `<div class="op-pair">${box(p?'项目派发记录':'全局操作记录',log || empty(p?.linked?'派发记录请在原记录库查看。':'暂无人工暂停或恢复记录'))}
+      ${box('异常记录',alerts.map(a=>issue(a,!p)).join('') || empty('暂无异常'),p?'':jump('alerts','异常中心'))}</div>`;
   }
   function sum(items,field) {
     const known=items.map(i=>i[field]).filter(Number.isSafeInteger);
@@ -278,30 +436,32 @@ const ControlRoom = (() => {
   }
 
   function render(section,s) {
-    const enabled=has(section);
+    const enabled=has(section), scoped=['team','overview','run'].includes(section);
     $('demoBadge').hidden=!s.demo;
-    $('opsToolbar').hidden=$('opsRoom').hidden=!enabled;
+    $('opsToolbar').hidden=!enabled;
+    $('opsRoom').hidden=!enabled && !scoped;
     if (enabled && !s.projects.some(p=>p.id===filters.project)) filters.project='';
     const data=enabled?snapshot(s):null;
-    update('opsNav',Object.entries(names).map(([id,label])=>`<button data-page="${id}" aria-current="${id===section}">
+    update('opsNav',Object.entries(names).filter(([id])=>['monitor','tokens','alerts'].includes(id)).map(([id,label])=>`<button data-page="${id}" aria-current="${id===section || (id==='monitor' && ['meter','agents','watch','timeline'].includes(section))}">
       ${glyph(id)}${label}${id==='alerts' && data?.alerts.length?'<em>'+data.alerts.length+'</em>':''}</button>`).join(''));
-    if (!enabled) return;
-    update('opsToolbar',select('project','监控项目',[['','全部项目'],...s.projects.map(p=>[p.id,p.name])]));
+    if (!enabled && !scoped) return;
+    update('opsToolbar',scoped?'':select('project','监控项目',[['','全部项目'],...s.projects.map(p=>[p.id,p.name])]));
     const room=$('opsRoom'), previous=room.dataset.page, focus=document.activeElement;
     const restore=previous===section && room.contains(focus)?focus:null;
-    const canvas=room.querySelector('.op-canvas');
-    const html=({monitor:dashboard,meter,agents,timeline,watch,tokens,alerts})[section](data);
+    const canvas=room.querySelector('.op-canvas'), prevKey=topology;
+    const x=canvas?.scrollLeft, y=canvas?.scrollTop;
+    const html=scoped ? projectPage(s,section) : ({monitor:dashboard,meter,agents,timeline,watch,tokens,alerts})[section](data);
     update('opsRoom',html);
     room.dataset.page=section;
     if (previous!==section) {
       const current=$('opsNav').querySelector('[aria-current=true]');
       if (current && compactRail.matches) $('opsNav').scrollLeft=current.offsetLeft-$('opsNav').offsetLeft;
     }
-    if (canvas && !canvas.isConnected && section==='agents') {
+    if (canvas && !canvas.isConnected && prevKey===topology && (section==='agents' || scoped)) {
       const next=room.querySelector('.op-canvas');
-      if (next) next.scrollTo(canvas.scrollLeft,canvas.scrollTop);
+      if (next) next.scrollTo(x,y);
     }
-    if (restore && !restore.isConnected) {
+    if (restore && !restore.isConnected && (!restore.hasAttribute('data-op-node') || prevKey===topology)) {
       const attr=[...restore.attributes].find(a=>a.name.startsWith('data-op-'));
       if (attr) [...room.querySelectorAll('['+attr.name+']')].find(b=>b.getAttribute(attr.name)===attr.value)?.focus({preventScroll:true});
       else if (restore.id) $(restore.id)?.focus({preventScroll:true});
@@ -311,7 +471,7 @@ const ControlRoom = (() => {
     const {revision,paused}=s.control;
     const p=s.projects.find(p=>!p.linked && ['active','paused'].includes(p.status));
     if (!s.canControl || !p) return;
-    const label=paused?'恢复派发':'暂停派发';
+    const label=paused?'恢复全局派发':'暂停全局派发';
     modal(label,`<p>${s.demo?'演示数据 · ':''}本次操作作用于全部本机项目。${paused?'仅解除全局暂停，不会启动回合或恢复单独暂停的项目。':'阻止新派发，正在执行的回合将继续。'}</p><p>暂停和恢复都会更新控制版本。已有交接可能保持停写，恢复后请在原任务核实授权和接管状态。</p>
       <label class="field">操作原因<input id="opReason" maxlength="1200" placeholder="填写原因，留作操作记录" autocomplete="off"></label>
       <div class="actions"><button id="opConfirm" class="primary">确认${label}</button></div>`);
@@ -346,9 +506,13 @@ const ControlRoom = (() => {
     });
   }
   function handle(b,section,s) {
-    if (!has(section)) return false;
+    if (!has(section) && !['team','overview','run'].includes(section)) return false;
     const d=b.dataset;
-    if (d.opResolve) resolveJob(s,d.opResolveProject,d.opResolveRoot,d.opResolve);
+    if (d.opTab && s.project) {
+      if (section!=='run' || s.runTab!==d.opTab) refresh(s.project,null,false,'run',true,{runTab:d.opTab});
+    }
+    else if (b.id==='projectSwitch' && section==='run') controlProject(s,choice(s));
+    else if (d.opResolve) resolveJob(s,d.opResolveProject,d.opResolveRoot,d.opResolve);
     else if (b.id==='opSwitch') control(s);
     else if (d.opOpen) openTask(d.pid,d.opOpen,false,{group:'all'});
     else if (d.opProject) refresh(d.opProject,null,true,'overview',true);
@@ -361,6 +525,9 @@ const ControlRoom = (() => {
   }
   document.addEventListener('change',e=>{
     const field=e.target.dataset.opField;
+    if (field==='teamTask' && section==='team') {
+      return refresh(state.project,e.target.value || null,false,'team',true);
+    }
     if (!field || !Object.hasOwn(filters,field) || !has(section)) return;
     filters[field]=e.target.value;
     if (field==='project') filters.task='';

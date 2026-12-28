@@ -566,7 +566,7 @@ $('landing').onclick = e => {
   if (jump) openTask(jump,task,false,{group:'all'});
 };
 
-const pageNames = {...ControlRoom.names,home:'项目管理',overview:'项目总览',task:'任务列表',versions:'Git 版本',settings:'协作设置'};
+const pageNames = {...ControlRoom.names,home:'项目管理',overview:'项目总览',task:'任务列表',team:'Agent 协作',run:'运行监控',versions:'Git 版本',settings:'协作设置'};
 let gitView = {};
 function gitOptions(params) {
   const tab = params.get('tab');
@@ -652,7 +652,6 @@ function displaySection(force) {
   $('path').hidden = home || room;
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
-  $('pages').hidden = !p;
   document.title = [pageNames[section],p?.name,'Continuum 1.3'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
@@ -683,16 +682,30 @@ function displaySection(force) {
 }
 
 const compactRail = matchMedia('(max-width:1080px)');
+// Navigation and disclosure are independent. A poll must not undo a user's collapse.
+let projectsFolded = false, foldedProject = null;
+const projectToggle = $('toggleProjects');
+projectToggle.insertAdjacentHTML('beforeend',icon('right',15));
 function placePages(nav) {
+  $('projects').hidden = projectsFolded;
+  projectToggle.setAttribute('aria-expanded',String(!projectsFolded));
+  projectToggle.title = projectsFolded ? '展开项目列表' : '收起项目列表';
   const current = $('projects').querySelector('[data-current=true]');
+  nav.hidden = !current || projectsFolded || foldedProject === state?.project;
   const parent = current && !compactRail.matches ? current.parentNode : $('rail');
   if (parent !== nav.parentNode) parent.insertBefore(nav, parent === $('rail') ? $('rail').querySelector('.spacer') : null);
   if (current) {
     const button = current.querySelector('[data-project]');
     button.setAttribute('aria-controls','pages');
+    button.setAttribute('aria-expanded',String(!nav.hidden));
     nav.setAttribute('aria-label',button.textContent.trim()+' 项目导航');
   }
 }
+projectToggle.onclick = () => {
+  closeOptions();
+  projectsFolded = !projectsFolded;
+  placePages($('pages'));
+};
 compactRail.addEventListener('change', () => placePages($('pages')));
 
 function render(force) {
@@ -709,8 +722,8 @@ function render(force) {
   update('owner',threadLink(state.owner,'当前主对话'));
   const pages = $('pages');
   update('projects', state.projects.map(p => `<div class="project-group"><div class="project-item" data-current="${p === project}">
-    <button data-project="${esc(p.id)}" aria-current="${p === project}" title="${esc(p.root)}">
-      ${icon(p.linked ? 'database' : 'folder',17)}<span>${esc(p.name)}${p.status === 'paused' ? ' · 暂停' : ''}</span></button>
+    <button data-project="${esc(p.id)}" aria-current="${p === project}" aria-expanded="false" title="${esc(p.root)}">
+      ${icon(p.linked ? 'database' : 'folder',17)}<span>${esc(p.name)}${p.status === 'paused' ? ' · 暂停' : ''}</span>${icon('right',14)}</button>
     <button class="more" data-settings="${esc(p.id)}" aria-label="${esc(p.name)} 项目设置" title="项目设置" aria-haspopup="menu" aria-expanded="false">${icon('more',18)}</button>
     </div></div>`).join(''));
   placePages(pages);
@@ -776,22 +789,30 @@ async function nodeStatus(probe = false) {
   }
 }
 
-async function refresh(project=state?.project, task=state?.detail?.id, force=false, nextPage=section, push=false, saved=null) {
+async function refresh(project=state?.project, task=state?.teamTask ?? state?.detail?.id, force=false, nextPage=section, push=false, saved=null) {
   if (stopped) return;
   const id = ++revision, previousTask = state?.detail?.id;
   clearTimeout(timer);
   if (push) remember();
   const params = new URLSearchParams();
+  if (nextPage==='team' && !project) nextPage='agents';
+  if (nextPage==='run' && !project) nextPage='monitor';
   if (ControlRoom.has(nextPage)) { project=null; params.set('operations','1'); }
   else if (nextPage==='home') { project=null; params.set('home','1'); }
   else if (project) params.set('project',project);
   if (task && nextPage==='task') params.set('task',task);
+  if (nextPage==='team') params.set('agents','1');
+  if (project && (nextPage==='overview' || nextPage==='run')) params.set('panel','1');
   try {
     const next = await request('observe?'+params);
     if (id !== revision) return;
     if (state?.workspace && next.workspace !== state.workspace) throw Error('查看服务已更换工作区，请核实原入口。');
     const switched = state?.project !== next.project, changed = switched || state?.nonce !== next.nonce;
-    const entered = changed || section !== nextPage;
+    if (nextPage==='run') {
+      const tab=saved?.runTab ?? (switched ? null : state?.runTab);
+      next.runTab=['meter','timeline'].includes(tab) ? tab : 'watch';
+    }
+    const entered = changed || section !== nextPage || state?.runTab !== next.runTab;
     const absent = (project && project !== next.project) || (nextPage==='task' && task && !next.linkError && task !== next.detail?.id);
     const previousMissing = missing;
     missing = absent ? `没有找到指定的项目或任务（${[project,task].filter(Boolean).join(' / ')}）。` : '';
@@ -821,8 +842,16 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
       $('find').value = saved?.find || '';
       $('list').scrollTop = 0;
     }
-    if (switched) lastTask = null;
+    if (switched) {
+      lastTask = null;
+      foldedProject = null;
+      if (next.project) projectsFolded = false;
+    }
     if (nextPage==='task') lastTask = next.linkError ? task : next.detail?.id;
+    if (nextPage==='team') {
+      const rows=choice(next)?.ops || [];
+      next.teamTask=task && (next.linkError || rows.some(row=>row.id===task)) ? task : null;
+    }
     if (nextPage==='versions' && (entered || saved?.git)) {
       gitView=saved?.git || {tab:'history'};
       $('dashboard').scrollTop=0;
@@ -847,6 +876,8 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
     const selection = new URLSearchParams();
     if (next.project) selection.set('p', next.project);
     if (section==='task' && lastTask) selection.set('t',lastTask);
+    if (section==='team' && next.teamTask) selection.set('t',next.teamTask);
+    if (section==='run' && next.runTab!=='watch') selection.set('tab',next.runTab);
     if (section==='versions') {
       if (gitView.tab!=='history') selection.set('tab',gitView.tab);
       if (gitView.ref) selection.set('ref',gitView.ref);
@@ -859,8 +890,9 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
     lastSync = new Date().toLocaleTimeString('zh-CN',{hour12:false});
     $('sync').textContent = '本机 · '+lastSync;
     $('sync').classList.toggle('online', !state.paused);
-    $('notice').hidden = !!state.ledger && !state.paused;
-    $('notice').textContent = state.paused ? '已暂停新分工。已有记录仍可查看。' : !state.ledger ? '查看服务版本过旧，请在空闲时更新。' : '';
+    const globalHold=state.paused && !choice()?.linked;
+    $('notice').hidden = !!state.ledger && (!globalHold || ['monitor','run','watch'].includes(section));
+    $('notice').textContent = globalHold ? '本机全局派发已暂停，已有任务仍可查看。' : !state.ledger ? '查看服务版本过旧，请在空闲时更新。' : '';
     if (changed || absent || next.linkError) { gitRead = null; $('git').replaceChildren(); }
     if (!missing && !next.linkError && !$('git').hidden) refreshGit(next.project,changed || force,section==='versions',section==='versions'?gitView:{});
   } catch (error) {
@@ -874,7 +906,8 @@ async function refresh(project=state?.project, task=state?.detail?.id, force=fal
     $('addHome').disabled = $('add').disabled = $('stop').disabled = $('bin').disabled = true;
     $('preferences').inert = true;
   } finally {
-    if (id === revision && !stopped) timer = setTimeout(() => missing || state?.linkError ? refresh(project,task) : refresh(), document.hidden ? 60000 : 6000);
+    if (id === revision && !stopped) timer = setTimeout(() => missing || state?.linkError ? refresh(project,task) : refresh(),
+      document.hidden ? 60000 : ['team','run','overview'].includes(section) ? 3000 : 6000);
   }
 }
 
@@ -1315,7 +1348,12 @@ $('projects').onclick = event => {
   const opt = event.target.closest('[data-settings]');
   if (opt) return projectOptions(opt);
   const btn = event.target.closest('[data-project]');
-  if (btn) refresh(btn.dataset.project,null,true,'overview',true);
+  if (!btn) return;
+  if (btn.dataset.project === state?.project) {
+    closeOptions();
+    foldedProject = foldedProject === state.project ? null : state.project;
+    placePages($('pages'));
+  } else refresh(btn.dataset.project,null,true,'overview',true);
 };
 document.addEventListener('pointerdown', e => {
   if (!$('options').contains(e.target) && !trigger?.contains(e.target)) closeOptions();
@@ -1451,7 +1489,9 @@ window.addEventListener('pagehide', () => {
 function fromLink() {
   const [name,query] = location.hash.slice(1).split('?');
   const params = new URLSearchParams(query);
-  return refresh(params.get('p'),params.get('t'),true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'monitor',false,name==='versions'?{...history.state,git:gitOptions(params)}:history.state);
+  const saved=name==='versions'?{...history.state,git:gitOptions(params)}:
+    name==='run'?{...history.state,runTab:params.get('tab') || 'watch'}:history.state;
+  return refresh(params.get('p'),params.get('t'),true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'monitor',false,saved);
 }
 window.addEventListener('hashchange', fromLink);
 document.addEventListener('click', e => {
@@ -1463,7 +1503,8 @@ document.addEventListener('click', e => {
   if (page==='home') { homeFilter='all'; $('projectSearch').value=''; return refresh(null,null,false,'home',true); }
   if (page) {
     if (page !== section || missing) {
-      refresh(state.project, page==='task' ? lastTask : null,false,page,true);
+      const target=page==='task' ? lastTask : page==='team' && section==='task' ? state.detail?.id || null : null;
+      refresh(state.project,target,false,page,true);
     }
     return;
   }

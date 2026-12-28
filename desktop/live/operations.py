@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 import re
 
+import creation_contract
 import native_team
 import oversight
 
@@ -41,9 +42,43 @@ def _identity(value):
 
 
 def _model(value):
-    if isinstance(value, str) and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9._-]{0,79}', value):
+    if (isinstance(value, str) and re.fullmatch(r'[a-zA-Z][a-zA-Z0-9._-]{0,79}', value)
+            and not value.lower().startswith('sk-') and not re.fullmatch('[a-fA-F0-9]{40,}', value)):
         return value
     return None
+
+
+def _proof(job):
+    receipt = (job.get('receipts') or {}).get('thread')
+    return _model(receipt.get('model')) if isinstance(receipt, dict) else None
+
+
+def _collaboration(history, tid, owner, has_flow):
+    """Only use a host receipt for the current owner of this root task."""
+    kind = '工作流' if has_flow else '任务协作'
+    profile = model = None
+    file_roles = {}
+    for event in history:
+        body = event.get('evidence')
+        if event.get('task_id') != tid or not isinstance(body, dict):
+            continue
+        if event.get('source') == native_team.SOURCE and event['kind'] in ('dialogue.native', 'dialogue.extend'):
+            kind = '原生协作'
+            plan = body.get('plan') if event['kind'] == 'dialogue.native' else body
+            key = plan.get('profile') if isinstance(plan, dict) else None
+            if isinstance(key, str) and key in native_team.PROFILES:
+                profile = native_team.PROFILES[key][0]
+        if event.get('source') != '原对话 · 文件协作':
+            continue
+        if event['kind'] == 'creation.start' and isinstance(body.get('uid'), str):
+            for role in (*creation_contract.ROLES, 'audit'):
+                file_roles[creation_contract.role_id(body['uid'], role)] = role
+        if event['kind'] in ('creation.start', 'dialogue.opened', 'dialogue.accepted'):
+            kind = '文件协作'
+            host = body.get('host')
+            if owner and body.get('owner') == owner and isinstance(host, dict):
+                model = _model(host.get('model'))
+    return kind, profile, model, file_roles
 
 
 def _reason(body):
@@ -224,57 +259,79 @@ def rows(data, runs, pid, *, file_status=None):
             continue
         history, work = histories[tid], by_task[tid]
         owner, transfers = _transfer(history, tid)
+        group_flows = [f for f in flows if rootof(f['task_id']) == tid]
+        collaboration, profile, owner_model, file_roles = _collaboration(history, tid, owner, bool(group_flows))
         agents = []
         for member in members[tid]:
             assignments = member.get('assignments', ())
             local_history = [e for e in history if e.get('task_id') == member['id']]
             team = native_team.state(local_history, assignments)
             roles = {a['id']: a['role'] for a in team['agents']} if team else {}
+            thread_counts = Counter(a.get('thread_id') for a in assignments)
             for a in assignments:
                 role = roles.get(a['id'], 'work')
-                matching = [j for j in work if a.get('thread_id') and j.get('thread_id') == a['thread_id']]
+                matching = [j for j in work if _identity(a.get('thread_id')) and j.get('thread_id') == a['thread_id']
+                            and j.get('task_id') == member['id']]
                 for j in matching:
                     labels.setdefault(j.get('request_id'), a.get('title'))
-                proof = matching[-1].get('receipts', {}).get('thread', {}) if matching else {}
+                unique = thread_counts[a.get('thread_id')] == 1
+                latest = max(matching, key=lambda j: _time(j.get('updated_at')) or '', default={}) if unique else {}
                 agents.append(dict(id=a['id'], title=_text(a.get('title'), '分工'),
+                                   nodeKey=f"assignment:{member['id']}:{a['id']}",
+                                   collaboration='原生协作' if team else '登记分工',
+                                   roleLabel=native_team.ROLES[role] if a['id'] in roles else '执行',
                                    thread=_identity(a.get('thread_id')), role=role, status=a.get('status'),
-                                   model=_model(proof.get('model')) if isinstance(proof, dict) else None,
+                                   model=_proof(latest),
                                    requested=_model(a.get('model')),
                                    # Native registration has no explicit version-bound
                                    # dependency receipt. Do not infer from later work.
                                    depends=[], inferred=True,
                                    started=_time(a.get('created_at')), updated=_time(a.get('updated_at'))))
-        for flow in flows:
-            if rootof(flow['task_id']) != tid:
-                continue
+        # Plan and review can share the root task id. Edges reference steps, never task ids.
+        flow_requests = set()
+        for index, flow in enumerate(group_flows):
+            keys = {k: f'flow:{index}:{i}' for i, k in enumerate(flow.get('nodes', {}))}
             for key, node in flow.get('nodes', {}).items():
                 ids = node.get('jobs', ())
+                flow_requests.update(ids)
                 # A planned node is still visible when it has no execution yet.
                 deps = [nodes[(flow['task_id'], dep)]['task_id'] for dep in node.get('depends', ())
                         if (flow['task_id'], dep) in nodes]
-                related = [j for j in work if j.get('request_id') in ids]
-                last = related[-1] if related else {}
+                current = ids[-1] if ids else None
+                last = next((j for j in reversed(work) if current and j.get('request_id') == current), {})
+                waiting = current and any(q.get('request_id') == current and q.get('state') == 'waiting' for q in queue)
                 agents.append(dict(id=node['task_id'], title=_text(node.get('title'), '分工'),
+                                   nodeKey=keys[key], edges=[keys[d] for d in node.get('depends', ()) if d in keys],
+                                   roleLabel={'plan':'规划', 'review':'独立验收'}.get(key, '执行'),
+                                   collaboration='工作流',
                                    thread=_identity(last.get('thread_id')), role='execution',
-                                   status=last.get('status') or 'planned',
-                                   model=_model(last.get('receipts', {}).get('thread', {}).get('model')),
-                                   requested=_model(node.get('model')), depends=deps, inferred=False,
+                                   status=last.get('status') or ('queued' if waiting else 'planned'),
+                                   model=_proof(last),
+                                   requested=_model(last.get('model')) or _model(node.get('model')), depends=deps, inferred=False,
                                    started=_time(last.get('created_at')), updated=_time(last.get('updated_at'))))
         represented = {a['thread'] for a in agents if a.get('thread')}
         latest_threads = {}
         for j in work:
+            if j.get('request_id') in flow_requests:
+                continue
             thread = _identity(j.get('thread_id'))
             if thread and (thread not in latest_threads or
                            (_time(j.get('updated_at')) or '') >=
                            (_time(latest_threads[thread].get('updated_at')) or '')):
                 latest_threads[thread] = j
         for thread, j in latest_threads.items():
+            if thread == owner:
+                owner_model = _proof(j) or owner_model
+                continue
             if thread in represented:
                 continue
             represented.add(thread)
-            proof = j.get('receipts', {}).get('thread', {})
+            role = file_roles.get(j.get('request_id'))
             agents.append(dict(id=thread, title='执行回合', thread=thread, role='turn',
-                               status=j.get('status'), model=_model(proof.get('model')),
+                               nodeKey='turn:'+thread, collaboration='文件协作' if role else '独立线程',
+                               roleLabel={'plan':'规划', 'build':'制作', 'test':'测试', 'review':'独立验收',
+                                          'audit':'独立诊断'}.get(role, '执行'),
+                               status=j.get('status'), model=_proof(j),
                                requested=_model(j.get('model')), depends=[], inferred=True,
                                started=_time(j.get('created_at')), updated=_time(j.get('updated_at'))))
         usage, alerts = [], []
@@ -458,6 +515,7 @@ def rows(data, runs, pid, *, file_status=None):
             if choices:
                 repairs.append(dict(job=old['request_id'], task=old['task_id'], choices=choices))
         result.append(dict(id=tid, title=_text(t.get('title'), '任务'), status=status,
+                           collaboration=collaboration, profileLabel=profile, ownerModel=owner_model,
                            registeredSince=since if status == 'registered' else None,
                            runningSince=None if status == 'registered' else since,
                            started=_time(t.get('created_at')), updated=max(filter(None, timestamps), default=None),

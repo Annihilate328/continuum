@@ -131,10 +131,12 @@ class Handler(BaseHTTPRequestHandler):
                 params = dict(pairs)
                 home = params == {'home':'1'}
                 room = params == {'operations':'1'}
-                if len(pairs) != len(params) or (not home and not room and params.keys() - {'project', 'task'}):
+                agents = bool(params.get('project')) and any(set(params)=={'project',key} and params[key]=='1'
+                                                             for key in ('agents','panel'))
+                if len(pairs) != len(params) or (not home and not room and not agents and params.keys() - {'project', 'task'}):
                     return self.reply(400, {})
                 view = (observer.operations_view(self.server.db) if room else
-                        observer.read(self.server.db, params.get('project'), params.get('task'), home=home))
+                        observer.read(self.server.db, params.get('project'), params.get('task'), home=home, agents=agents))
                 view['demo'] = self.server.demo
                 view['canControl'] = not self.server.review_only
                 return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only or self.server.demo,
@@ -253,7 +255,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = self.post_body()
             if status:
                 return self.reply(status, {})
-            if self.path not in ('/api/run-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches'):
+            if self.path not in ('/api/run-control', '/api/project-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches'):
                 return self.reply(404, {})
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(415, {})
@@ -262,11 +264,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             if self.server.review_only and self.path != '/api/local':
                 return self.reply(403, {'error': '当前只允许查看记录。'})
-            if self.path == '/api/run-control':
+            if self.path in ('/api/run-control', '/api/project-control'):
                 if self.headers.get_all('X-Continuum-Workspace') != [maintenance.identity()['workspace']]:
                     return self.reply(403, {'error':'请核实工作区后重试。'})
                 with self.server.gate:
-                    return self.reply(200, run_control.change(self.server.db, cmd))
+                    change = run_control.change_project if self.path == '/api/project-control' else run_control.change
+                    return self.reply(200, change(self.server.db, cmd))
             if self.server.demo and not (self.path == '/api/local' and cmd.get('action') in ('leave','stop')):
                 return self.reply(403, {'error':'演示窗口仅允许模拟暂停与恢复。'})
             if self.path == '/api/git/branches':
