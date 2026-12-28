@@ -197,6 +197,7 @@ internal sealed partial class Workbench : Form
     private RegisteredWaitHandle activation;
     private bool started;
     private bool connected;
+    private FormWindowState lastState = FormWindowState.Maximized;
     private const string Changed = "查看服务已停止或工作区已变化。请关闭窗口，核实原入口后重新打开。";
 
     internal Workbench(EventWaitHandle signal)
@@ -208,6 +209,8 @@ internal sealed partial class Workbench : Form
         StartPosition = FormStartPosition.CenterScreen;
         Size = new Size(1240, 840);
         MinimumSize = new Size(480, 480);
+        Resize += delegate { if (WindowState != FormWindowState.Minimized) lastState = WindowState; };
+        WindowState = FormWindowState.Maximized;
         BackColor = Color.White;
         Controls.Add(browser);
         Controls.Add(status);
@@ -224,7 +227,7 @@ internal sealed partial class Workbench : Form
     {
         try {
             BeginInvoke((Action)async delegate {
-                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                if (WindowState == FormWindowState.Minimized) WindowState = lastState;
                 Show(); BringToFront(); Activate();
                 if (connected && !await Task.Run(() => Desktop.Available()) && !IsDisposed)
                     status.Text = Changed;

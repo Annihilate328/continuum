@@ -10,6 +10,7 @@ internal sealed partial class Workbench
 {
     private async Task Verify(CoreWebView2 core)
     {
+        if (WindowState != FormWindowState.Maximized) throw new Exception("Window did not start maximized.");
         string route = Environment.GetEnvironmentVariable("CONTINUUM_TEST_ROUTE");
         if (Desktop.Port == 18769 || !route.StartsWith("#task?")) throw new Exception("错误的测试目标。");
         core.Navigate(Desktop.Address + route);
