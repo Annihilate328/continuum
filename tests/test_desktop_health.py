@@ -2,7 +2,6 @@
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 from datetime import datetime
-import json
 from pathlib import Path
 import sys
 import unittest
@@ -16,7 +15,6 @@ else:
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import console_soak as health
-import console_soak_report
 app = legacy.app
 
 
