@@ -20,11 +20,11 @@ if "%~1"=="" pause
 exit /b 1
 :found
 if "%~1"=="" (
-  "%runtime%" -E -s -B -X utf8 "%~dp0launch.py" --window
+  "%runtime%" -E -s -B -X utf8 "%~dp0launch.py" --check
   goto finished
 )
 "%runtime%" -E -s -B -X utf8 "%~dp0launch.py" %*
 :finished
 set "code=%errorlevel%"
-if not "%code%"=="0" if "%~1"=="" pause
+if "%~1"=="" pause
 exit /b %code%

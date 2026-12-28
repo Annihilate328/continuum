@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 import re
 import threading
-import time
 
 import store
 
@@ -68,34 +67,6 @@ class Lifecycle:
         self.lock = threading.Lock()
         self.writes = 0
         self.stopping = False
-        self.pages = {}
-        self.opening = 0
-
-    def visit(self, page, hidden=False):
-        if not page or not re.fullmatch('[a-f0-9-]{36}', page):
-            return
-        with self.lock:
-            self.opening = 0
-            self.pages[page] = time.monotonic() + (85 if hidden else 12)
-            self._prune()
-
-    def _prune(self):
-        now = time.monotonic()
-        self.pages = {key: until for key, until in list(self.pages.items())[-128:] if until > now}
-
-    def open_page(self):
-        with self.lock:
-            self._prune()
-            return bool(self.pages or self.opening > time.monotonic())
-
-    def arrive(self):
-        with self.lock:
-            self.opening = time.monotonic() + 12
-
-    def leave(self, page):
-        with self.lock:
-            self.pages.pop(page, None)
-
     def begin(self):
         with self.lock:
             if self.stopping:

@@ -110,7 +110,7 @@ internal static class Desktop
 #if VERIFY
         File.WriteAllText(Path.Combine(Root, "failed.txt"), reason, Encoding.UTF8);
 #else
-        MessageBox.Show(reason + "\n\n可在程序目录运行 start.cmd --check 诊断，或双击 start.cmd 使用浏览器入口。",
+        MessageBox.Show(reason + "\n\n可在程序目录运行 start.cmd --check 诊断。",
             "Continuum · 无法打开工作台", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 #endif
     }

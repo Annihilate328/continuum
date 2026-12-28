@@ -67,8 +67,6 @@ class Handler(BaseHTTPRequestHandler):
                 and all(v.lower()=='keep-alive' for v in self.headers.get_all('Connection',[]))):
             self.send_header('Connection', 'close')
         self.send_header('Cache-Control', 'no-store')
-        if self.path == '/api/identity':
-            self.send_header('X-Continuum-Page','open' if self.server.life.open_page() else 'absent')
         self.send_header('X-Content-Type-Options', 'nosniff')
         policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
         if self.path == '/':
@@ -113,16 +111,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(503,{'error':'请检查本机维护记录和管理目录。'})
         if self.path in FILES:
             name, mime = FILES[self.path]
-            if self.path == '/' and self.headers.get('Sec-Fetch-Mode') == 'navigate':
-                self.server.life.arrive()
             try:
                 return self.reply(200, (HERE / name).read_bytes(), mime)
             except OSError:
                 return self.reply(404, {})
         route, _, query = self.path.partition('?')
         if route == '/api/observe':
-            self.server.life.visit(self.headers.get('X-Continuum-Page'),
-                                   self.headers.get('X-Continuum-Hidden') == '1')
             try:
                 pairs = parse_qsl(query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
             except ValueError:
@@ -270,7 +264,7 @@ class Handler(BaseHTTPRequestHandler):
                 with self.server.gate:
                     change = run_control.change_project if self.path == '/api/project-control' else run_control.change
                     return self.reply(200, change(self.server.db, cmd))
-            if self.server.demo and not (self.path == '/api/local' and cmd.get('action') in ('leave','stop')):
+            if self.server.demo and not (self.path == '/api/local' and cmd.get('action') == 'stop'):
                 return self.reply(403, {'error':'演示窗口仅允许模拟暂停与恢复。'})
             if self.path == '/api/git/branches':
                 import git_targets
@@ -303,9 +297,6 @@ class Handler(BaseHTTPRequestHandler):
                                   request_id=cmd['request_id'], revision=0,
                                   evidence={k:cmd[k] for k in ('job','repair','reason')})
                     return self.reply(200, oversight.record(self.server.db, record))
-                if set(cmd)=={'action','page'} and cmd['action']=='leave' and type(cmd['page']) is str:
-                    self.server.life.leave(cmd['page'])
-                    return self.reply(200, {})
                 if cmd=={'action':'stop','confirm':'idle-only'}:
                     self.server.life.stop(self.server)
                     try:

@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import http.client
 import json
-import os
 from pathlib import Path
 import socket
 import subprocess
@@ -21,7 +20,6 @@ import maintenance
 import server
 import workspaces as ws
 
-ADDRESS='http://127.0.0.1:18769/'
 PORT=18769
 
 
@@ -43,7 +41,7 @@ def inspect_endpoint(port=PORT, *, timeout=3):
         conn.request('GET','/api/identity')
         response=conn.getresponse()
         if response.status==200 and json.loads(response.read(4096))==maintenance.identity():
-            return 'same',response.getheader('X-Continuum-Page')!='absent'
+            return 'same',False
         return 'occupied',False
     except (http.client.HTTPException,ValueError,RecursionError):
         return 'occupied',False
@@ -61,15 +59,15 @@ def start_background(isolated_port=None):
     """A child of this explicit launch only. No login, autostart or installation."""
     print('正在启动本机查看服务，请稍候…',flush=True)
     options = ['--isolated-port', str(isolated_port)] if isolated_port else []
-    process=subprocess.Popen([sys.executable,'-I','-B','-X','utf8',str(Path(__file__).resolve()),'--no-browser',*options],
+    process=subprocess.Popen([sys.executable,'-I','-B','-X','utf8',str(Path(__file__).resolve()),'--serve',*options],
         cwd=ws.ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     until=time.monotonic()+30
     while time.monotonic()<until:
         time.sleep(.15)
-        state,opened=inspect_endpoint(isolated_port or PORT, timeout=1)
+        state,_=inspect_endpoint(isolated_port or PORT, timeout=1)
         if state=='same':
-            return opened
+            return
         if state=='occupied' or process.poll() is not None:
             break
     raise ValueError('还不能确认本机服务已就绪。请运行 start.cmd --check 核对状态，勿重复下达任务。')
@@ -112,62 +110,31 @@ def check():
         print('新工作区。登记项目后创建管理记录。')
 
 
-def browse(url):
-    if sys.platform=='win32':
-        try:
-            os.startfile(url)
-            # Keep the launcher reservation until the browser starts loading.
-            for _ in range(20):
-                time.sleep(.1)
-                if inspect_endpoint(timeout=.3)[1]:
-                    break
-        except OSError as exc:
-            raise ValueError('系统没有打开浏览器。服务已启动，请在浏览器打开 '+url) from exc
-
-
-def reserve_window():
-    """A Windows kernel handle only, released on process exit even after a crash."""
-    import ctypes
-    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
-    create=kernel.CreateMutexW
-    create.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_wchar_p]
-    create.restype=ctypes.c_void_p
-    ctypes.set_last_error(0)
-    handle=create(None,False,'Local\\Continuum-Open-'+maintenance.identity()['workspace'])
-    if not handle:
-        raise ValueError('无法核对启动窗口，请先运行 start.cmd --check。')
-    return ctypes.get_last_error()!=183
-
-
 def main():
     cli=argparse.ArgumentParser(description='Continuum 本机工作区')
     mode=cli.add_mutually_exclusive_group()
     mode.add_argument('--check',action='store_true',help='只检查程序、数据库和端口，不启动服务')
     mode.add_argument('--desktop',action='store_true',help='为独立窗口核验并复用本机服务')
     cli.add_argument('--isolated-port',type=int,help=argparse.SUPPRESS)
-    mode.add_argument('--window',action='store_true',help='在 Windows 上单独启动本机服务，打开或复用控制台')
+    mode.add_argument('--serve',action='store_true',help=argparse.SUPPRESS)
     mode.add_argument('--backup',action='store_true',help='停服备份，未变化时复用最近核验的副本')
     mode.add_argument('--backup-new',action='store_true',help='即使内容相同也另存独立备份')
     mode.add_argument('--recover-copy',nargs=2,metavar=('ID','SHA256'),help='核验并恢复独立副本')
     mode.add_argument('--restore-missing',nargs=2,metavar=('ID','SHA256'),help='仅恢复至没有数据库和执行配置的空白目录')
-    cli.add_argument('--no-browser',action='store_true',help='不打开浏览器')
     args=cli.parse_args()
     if args.isolated_port is not None:
         if (args.isolated_port == PORT or not 1024 < args.isolated_port <= 65535
                 or server.DB.with_name('access.json').exists()
                 or not (ws.ROOT / '.desktop-probe').is_file()
                 or (ws.ROOT / '.desktop-probe').read_text('utf8') != str(ws.ROOT)
-                or args.window or args.check or args.backup or args.backup_new or args.restore_missing or args.recover_copy
-                or not (args.desktop or args.no_browser)):
+                or args.check or args.backup or args.backup_new or args.restore_missing or args.recover_copy
+                or not (args.desktop or args.serve)):
             raise ValueError('仅可使用独立的无执行配置测试副本。')
-    if args.window and sys.platform=='win32' and not args.no_browser and not reserve_window():
-        print('正在打开这个工作区，请稍候。')
-        return
     if args.recover_copy:
         print(maintenance.recover(*args.recover_copy)['target'])
         return
     port = args.isolated_port or PORT
-    state,opened=inspect_endpoint(port)
+    state,_=inspect_endpoint(port)
     reason={'occupied':'端口 18769 上是其他工作区、旧版本或其他服务。请先核对原窗口，未启动第二个服务。',
             'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
     if args.desktop:
@@ -186,7 +153,7 @@ def main():
             if key in ('git', 'node', 'codex'):
                 print(label+' · '+text)
         print('本次检查未执行 Git 或 Codex。请在原对话提出任务，查看页只用于核对进度与调控。')
-        print(dict(same='当前工作区已在运行 · '+ADDRESS,free='本机服务可启动。',**reason)[state])
+        print(dict(same='当前工作区已在运行。',free='本机服务可启动。',**reason)[state])
         return 2 if state in reason else 0
     if args.backup or args.backup_new or args.restore_missing:
         if state!='free':
@@ -198,28 +165,16 @@ def main():
         else:
             print(maintenance.recover(*args.restore_missing,missing=True)['target'])
         return
+    if not args.serve:
+        check()
+        print('请双击 Continuum.exe 打开桌面工作台。')
+        return
     if state=='same':
-        print('此工作区已在运行。'+('请切换到原页面。' if opened else '')+' '+ADDRESS)
-        if not args.no_browser and not opened:
-            browse(ADDRESS)
-        elif opened and args.window and not args.no_browser and sys.platform=='win32':
-            # Give Explorer users a visible cue when a browser already owns the page.
-            print('如果页面已经关闭，请稍后重试。',flush=True)
-            time.sleep(1.6)
         return
     if state!='free':
         raise ValueError(reason[state])
     check()
-    if args.window and sys.platform=='win32':
-        opened=start_background()
-        print(ADDRESS,flush=True)
-        if not opened and not args.no_browser:
-            browse(ADDRESS)
-        return
-    print('关闭浏览器不会停止服务。空闲时可用「停止查看服务」，或在此按 Ctrl+C。',flush=True)
-    server.run_local(on_ready=None if args.no_browser else browse,
-                     isolated=bool(args.isolated_port), port=port)
-
+    server.run_local(isolated=bool(args.isolated_port), port=port)
 
 if __name__=='__main__':
     try:

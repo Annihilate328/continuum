@@ -35,7 +35,6 @@ async function copy(value, title) {
     $('copyValue').select();
   }
 }
-const page = crypto.randomUUID();
 const modes = {off:'关闭', notice:'仅提醒', ask:'交接前确认', auto:'授权内自动交接'};
 const threadLink = (id, title) => !state?.demo && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
   ? `<a href="codex://threads/${id}" title="${id}">${title} ↗</a>` : '';
@@ -50,8 +49,8 @@ const elapsed = job => {
 let offline = false, state, revision = 0, timer, gitRead, shown = '', busy = false, stopped = false;
 
 async function request(path, body, options = {}) {
-  if (body && body.action !== 'leave' && (offline || stopped)) throw Error('请先刷新并核实本机连接。');
-  const headers = {'X-Continuum-Page': page, 'X-Continuum-Hidden': document.hidden ? '1' : '0'};
+  if (body && (offline || stopped)) throw Error('请先刷新并核实本机连接。');
+  const headers = {};
   if (state) headers['X-Continuum'] = state.nonce;
   const linked = new URLSearchParams(location.hash.split('?')[1]).get('w');
   const workspace = state?.workspace || history.state?.workspace || linked;
@@ -1455,7 +1454,7 @@ $('close').onclick = () => { if (!busy) $('modal').close(); };
 $('models').onclick = () => settings();
 $('editRepair').onclick = () => repairSettings(state);
 $('stop').onclick = () => {
-  modal('停止查看服务', '<p>仅在空闲时停止。不会取消正在进行的工作。再次打开可运行 start.cmd。</p>' +
+  modal('停止查看服务', '<p>仅在空闲时停止。不会取消正在进行的工作。再次打开请运行 Continuum.exe。</p>' +
     '<div class="actions"><button id="stopNow">确认停止</button></div>');
   $('stopNow').onclick = () => act(async () => {
     await request('local', {action:'stop',confirm:'idle-only'});
@@ -1464,7 +1463,7 @@ $('stop').onclick = () => {
     clearTimeout(timer);
     $('modal').close();
     $('notice').hidden = false;
-    $('notice').textContent = '查看服务已停止。请关闭窗口后重新打开应用或运行 start.cmd。当前页仅保留上次结果。';
+    $('notice').textContent = '查看服务已停止。请关闭窗口后重新打开 Continuum.exe。当前页仅保留上次结果。';
     $('sync').textContent = '服务已停止';
     $('sync').classList.remove('online');
     document.querySelectorAll('input,select').forEach(field => { field.disabled = true; });
@@ -1484,7 +1483,6 @@ $('bin').onclick = () => {
 document.addEventListener('visibilitychange', () => missing || state?.linkError ? fromLink() : refresh());
 window.addEventListener('pagehide', () => {
   clearTimeout(timer);
-  if (state && !stopped) request('local', {action:'leave',page}, {keepalive:true}).catch(() => {});
 });
 function fromLink() {
   const [name,query] = location.hash.slice(1).split('?');

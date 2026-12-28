@@ -113,7 +113,7 @@ def verify():
         source = target / '验收输入'
         source.mkdir()
         local(initial,'import launch;launch.check()')
-        diagnostics = local(initial, "import launch; launch.main()", '--check', '--no-browser')
+        diagnostics = local(initial, "import launch; launch.main()", '--check')
         assert '原对话' in diagnostics and '本机维护中' not in diagnostics
         assert 'JavaScript 预设检查' in diagnostics
         # Unpacked recipients must be able to reproduce this file, too.
