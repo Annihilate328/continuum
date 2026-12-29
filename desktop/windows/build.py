@@ -1,7 +1,5 @@
 """Assemble a local x64 Windows candidate from an explicitly supplied WebView2 SDK."""
 import argparse
-import base64
-import struct
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -15,7 +13,6 @@ from zipfile import ZipFile, ZIP_DEFLATED
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent / 'live'))
-import brand_assets
 import portable
 
 SDK = '1.0.2903.40'
@@ -45,12 +42,9 @@ def assemble(sdk, output, *, probe=False):
                '/r:Microsoft.Web.WebView2.WinForms.dll', str(HERE / 'Continuum.cs')]
     if probe:
         options += ['/define:VERIFY', str(HERE / 'WindowProbe.cs')]
-    # Package the existing Windows mark without converting the source artwork.
-    with TemporaryDirectory() as temp:
-        icon = Path(temp) / 'Continuum.ico'
-        png = base64.b64decode(brand_assets.FOLDER_ICON)
-        icon.write_bytes(struct.pack('<HHHBBBBHHII', 0, 1, 1, 48, 48, 0, 0, 1, 32, len(png), 22) + png)
-        subprocess.run([csc, *options, '/win32icon:' + str(icon)], cwd=output, check=True, timeout=60)
+    # Multi-resolution export of docs/images/continuum-mark.svg for Windows Shell and WinForms.
+    icon = HERE / 'Continuum.ico'
+    subprocess.run([csc, *options, '/win32icon:' + str(icon)], cwd=output, check=True, timeout=60)
     files = list(portable.payloads()) + list(COMPONENTS.values()) + ['Continuum.exe']
     checks = {name:sha256((output / name).read_bytes()).hexdigest() for name in sorted(files)}
     manifest = 'WINDOWS-SHA256.json'
