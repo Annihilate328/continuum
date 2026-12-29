@@ -54,7 +54,7 @@ window.MonitorGraph = (() => {
     const names = keys => keys.map(k => esc(nodes[k].title)).join('、') || '无';
     const next = Object.keys(nodes).filter(k => nodes[k].depends.includes(key));
     modal(node.title, (job ? `<div class="row">${pill(job.verdict || job.status)}
-      <time>${date(job.updated)} · ${elapsed(job)}</time></div>${jobLine(job,true)}
+      <time>${date(job.updated)} · ${elapsed(job)}</time></div>${jobLine(job)}
       <p class="copy">${esc(node.finding || job.summary || job.progress)}</p>` :
       `<p>${node.effort ? '主控模型' : '预设模型'} ${modelReport(node.model,node.effort)}</p>`)
       + (node.objective ? `<details><summary>工作要求</summary><p class="copy">${esc(node.objective)}</p></details>` : '')

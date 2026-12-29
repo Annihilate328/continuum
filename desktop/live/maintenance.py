@@ -21,7 +21,7 @@ from oversight import require
 
 
 HERE = Path(__file__).resolve().parent
-DB = ws.ROOT / 'records/live/control.db'
+DB = ws.DATA/'live/control.db'
 SCHEMA = 'continuum-local-backup-1'
 MAX_DB = 1024 * 1024 * 1024
 
@@ -32,7 +32,7 @@ def stamp():
 
 def identity():
     # No project paths, account information, database content, or action credentials.
-    return dict(service='Continuum', api=14, workspace=ws.digest(os.path.normcase(str(ws.ROOT)).encode('utf-8')))
+    return dict(service='Continuum', api=15, version='1.4', workspace=ws.digest(os.path.normcase(str(ws.ROOT)).encode('utf-8')))
 
 
 def _ordinary(path):
@@ -58,7 +58,7 @@ def _read(path, *, frozen=False):
 def _check(db, *, thorough=False):
     db.execute('PRAGMA query_only=ON')
     sql='PRAGMA integrity_check' if thorough else 'PRAGMA quick_check'
-    require(db.execute('PRAGMA user_version').fetchone()[0]==1 and db.execute(sql).fetchall()==[('ok',)]
+    require(db.execute('PRAGMA user_version').fetchone()[0]==1 and [tuple(row) for row in db.execute(sql)]==[('ok',)]
             and not db.execute('PRAGMA foreign_key_check').fetchone(),
             '管理库结构或完整性需要核对，未继续。')
     fields=('events','tasks','projects','workflows','jobs')
@@ -188,7 +188,7 @@ def recover(ident, digest, *, missing=False):
     require(_hash(destination)==digest, '已有副本或文件发生变化。未覆盖已有文件。','conflict')
     with closing(_read(destination,frozen=True)) as db:
         require(_check(db,thorough=True)==meta['counts'], '恢复后的数据与备份不符。')
-    return dict(**meta,target=destination.relative_to(ws.ROOT).as_posix(),checked=stamp())
+    return dict(**meta,target=destination.relative_to(ws.DATA.parent).as_posix(),checked=stamp())
 
 
 def _list():
@@ -229,14 +229,14 @@ def _in_path(executables):
     for value in os.get_exec_path():
         folder=Path(value.strip('"'))
         if (not folder.is_absolute() or '.private' in str(folder).casefold()
-                or folder.is_relative_to(ws.ROOT)
+                or folder.is_relative_to(ws.DATA.parent)
                 or os.name=='nt' and not re.fullmatch('[a-zA-Z]:',folder.drive)):
             continue
         for name in executables:
             try:
                 exe=folder/name
                 if (exe.is_file() and not exe.is_symlink() and
-                        not exe.resolve().is_relative_to(ws.ROOT) and os.access(exe,os.X_OK)):
+                        not exe.resolve().is_relative_to(ws.DATA.parent) and os.access(exe,os.X_OK)):
                     return True
             except (OSError, ValueError):
                 continue

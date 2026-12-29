@@ -91,7 +91,27 @@ class ProjectionTests(unittest.TestCase):
         d = data()
         d['tasks'][0]['assignments'] = [dict(id=k,thread_id=NEXT,status='accepted') for k in ('a','b')]
         row = operations.rows(d,[job(thread_id=NEXT)],'p')[0]
-        self.assertEqual([a['model'] for a in row['agents']],[None,None])
+        first,second,turn = row['agents']
+        self.assertEqual([first['model'],second['model']],[None,None])
+        self.assertEqual((turn['role'],turn['model']),('turn','actual'))
+
+    def test_earlier_turn_is_not_a_receipt_for_a_later_assignment(self):
+        d = data()
+        d['tasks'][0]['assignments'] = [dict(id='a',thread_id=NEXT,status='accepted',
+            created_at='2026-01-02T00:00:00Z',model='declared')]
+        assignment,turn = operations.rows(d,[job(thread_id=NEXT)],'p')[0]['agents']
+        self.assertEqual((assignment['model'],assignment['requested']),(None,'declared'))
+        self.assertEqual((turn['thread'],turn['role'],turn['model']),(NEXT,'turn','actual'))
+
+    def test_session_hints_ignore_conflicts(self):
+        import json
+        import observer
+        entry = dict(project='p',task='t',assignment='a',thread=NEXT,created=A,model='first')
+        items = [entry,dict(entry,model='second'),entry,dict(entry,assignment='b'),dict(entry,assignment='b')]
+        path = observer.ws.DATA/'live/control.db'
+        with patch.object(observer.ws,'directory',return_value=path.parent), \
+             patch.object(observer.ws,'read',return_value=json.dumps(items)):
+            self.assertEqual(observer._session_models(path),{('p','t','b',NEXT,A):'first'})
 
     def test_empty_and_project_isolation(self):
         d = data()
@@ -100,11 +120,11 @@ class ProjectionTests(unittest.TestCase):
         result = operations.rows(d, [job(pid='other')], 'p')
         self.assertEqual(len(result), 1)
         self.assertIsNone(result[0]['owner'])
-        self.assertEqual(result[0]['usage'], [])
+        self.assertNotIn('usage', result[0])
         self.assertEqual(operations.rows(d, [], 'missing'), [])
         self.assertEqual(operations.rows(d, [], None), [])
 
-    def test_flow_dependencies_and_usage(self):
+    def test_flow_dependencies_without_usage(self):
         d = data()
         d['tasks'].extend([task('p', 'a'), task('p', 'b')])
         d['flows'] = [dict(project_id='p', task_id='root', nodes={
@@ -113,30 +133,14 @@ class ProjectionTests(unittest.TestCase):
         r = operations.rows(d, [job(tid='a')], 'p')
         self.assertEqual(len(r), 1)
         self.assertEqual(r[0]['agents'][1]['depends'], ['a'])
-        u = r[0]['usage'][0]
-        self.assertEqual((u['input'], u['output'], u['cached'], u['total']), (20, 10, 70, 30))
-        self.assertEqual((u['model'], u['requested']), ('actual', 'requested'))
+        self.assertNotIn('usage',r[0])
         self.assertEqual(r[0]['started'], '2026-01-01T00:00:00Z')
-
-    def test_duplicate_partial_and_context_not_consumption(self):
-        d = data()
-        j = job(context=dict(last=999, window=1000), status='unknown')
-        u = operations.rows(d, [j], 'p')[0]['usage'][0]
-        self.assertTrue(all(u[k] is None for k in ('input', 'output', 'cached', 'total')))
-        duplicate = operations.rows(d, [job(), job(rid='other')], 'p')[0]['usage']
-        self.assertEqual(len(duplicate), 1)
-        self.assertTrue(duplicate[0]['hasTurn'])
-        self.assertEqual(duplicate[0]['total'], 30)
-        j = job(used=None, input_tokens=None, output_tokens=None, cached=None,
-                context=dict(last=999, window=1000))
-        self.assertIsNone(operations.rows(d, [j], 'p')[0]['usage'][0]['total'])
-        self.assertFalse(operations.rows(d, [job(turn_id=None)], 'p')[0]['usage'][0]['hasTurn'])
 
     def test_ambiguous_turn_and_superseded_review(self):
         d = data()
         d['tasks'].append(task('p', 'second'))
         r = operations.rows(d, [job(), job(rid='other', tid='second')], 'p')
-        self.assertTrue(all(u['total'] is None for t in r for u in t['usage']))
+        self.assertTrue(all('usage' not in t for t in r))
         d['events'] = [event(1, 'job.finding', dict(job='r', status='blocked')),
                        event(2, 'creation.superseded', dict(uid='a', next_uid='b'))]
         r = operations.rows(d, [job()], 'p')
@@ -202,6 +206,89 @@ class ProjectionTests(unittest.TestCase):
         self.assertNotIn('private raw prompt', str(row))
         self.assertNotIn('secret', str(row))
 
+    def test_conversation_tree_has_separate_delegation_dependency_and_retest(self):
+        d = data()
+        plan = native_team.decide(dict(required=[dict(role='结果核对',kind='check')], reason='独立检查'))
+        d['events'] = [event(1,'dialogue.native',dict(owner=OWNER,origin=LAST,plan=plan))]
+        def log(action, aid, payload, status):
+            d['events'].append(dict(event(len(d['events'])+1,action,payload),
+                                    assignment_id=aid,status=status))
+        def start(aid, thread, role, kind, parent=None, depends=None, retry_of=None):
+            d['tasks'][0]['assignments'].append(dict(id=aid,title=aid,thread_id=thread,model=None,
+                status='accepted',version=4,write_paths=[],created_at=A,updated_at=B))
+            log('assignment.create',aid,dict(role=role,kind=kind,owner=OWNER,parent=parent,
+                depends=depends or [],retry_of=retry_of),'issued')
+            log('assignment.transition',aid,'private notes','active')
+        def finish(aid, outcome='accepted'):
+            log('assignment.transition',aid,dict(basis='private basis',report='private report'),'returned')
+            log('assignment.transition',aid,'private decision',outcome)
+            next(a for a in d['tasks'][0]['assignments'] if a['id']==aid)['status']=outcome
+        start('a','/root/a','协调','work')
+        start('b','/root/a/b','资料整理','work','a')
+        start('c','/root/a/b/c','复算','work','b')
+        finish('c')
+        finish('b')
+        finish('a')
+        start('d',NEXT,'结果核对','check',depends=['a','b'])
+        finish('d','rejected')
+        start('e',NEXT,'结果核对','check',depends=['a'],retry_of='d')
+        finish('e')
+        row, = operations.rows(d,[],'p')
+        self.assertTrue(row['acceptance']['ready'])
+        self.assertEqual(row['acceptance']['labels'],['结果核对'])
+        self.assertEqual(row['profileLabel'],'自主分工')
+        nodes={n['thread']:n for n in row['relations']['nodes']}
+        self.assertEqual(len(nodes),6)
+        for src, dst, kind in ((LAST,OWNER,'origin'), (OWNER,'/root/a','delegate'),
+                               ('/root/a','/root/a/b','delegate'),('/root/a/b','/root/a/b/c','delegate'),
+                               (OWNER,NEXT,'delegate')):
+            self.assertEqual(nodes[dst]['parents'],[dict(id=nodes[src]['id'],kind=kind)])
+        a,b,c,initial,retest=row['agents']
+        self.assertEqual(b['parentKey'],a['nodeKey'])
+        self.assertEqual(b['edges'],[])
+        self.assertEqual(initial['edges'],[a['nodeKey'],b['nodeKey']])
+        self.assertEqual(retest['retryOf'],initial['nodeKey'])
+        self.assertEqual(nodes[NEXT]['rounds'],[initial['nodeKey'],retest['nodeKey']])
+        self.assertEqual(nodes[NEXT]['id'],retest['dialogueKey'])
+        events=row['relations']['events']
+        self.assertEqual([e['kind'] for e in events[-6:]],['交回结果','退回','重新派发','开始执行','交回结果','验收通过'])
+        self.assertNotIn('private',str(row))
+
+    def test_missing_and_stale_relation_evidence_stays_unknown(self):
+        d=data()
+        plan=native_team.decide(dict(profile='development',reason='开发'))
+        d['tasks'][0]['assignments']=[dict(id=k,thread_id=path,status='accepted',write_paths=[],version=4)
+            for k,path in [('a','/root/a'),('b','/root/a/b'),('c','/root/a/b/c')]]
+        d['events']=[event(1,'dialogue.native',dict(owner=OWNER,plan=plan)),
+            dict(event(2,'assignment.create',dict(role='work')),assignment_id='a'),
+            dict(event(3,'assignment.create',dict(role='work',owner=OWNER,parent='a',depends=['c'])),assignment_id='b'),
+            dict(event(4,'assignment.create',dict(role='test',owner=NEXT,parent=None,retry_of='b')),assignment_id='c')]
+        row,=operations.rows(d,[],'p')
+        self.assertTrue(all(not n['parents'] for n in row['relations']['nodes']))
+        self.assertTrue(all(n['inferred'] and not n['edges'] and not n['retryOf'] for n in row['agents']))
+        self.assertNotIn('relations',operations.rows(data(),[],'p')[0])
+
+    def test_path_reuse_after_handoff_and_frozen_controller(self):
+        d=data()
+        plan=native_team.decide(dict(profile='development',reason='开发'))
+        d['tasks'][0]['assignments']=[dict(id=k,thread_id='/root/test',status='accepted',
+                    write_paths=[],version=4) for k in ('a','b')]
+        def register(num,aid,owner):
+            return dict(event(num,'assignment.create',dict(role='test',owner=owner,parent=None)),
+                        assignment_id=aid)
+        d['events']=[event(1,'dialogue.native',dict(owner=OWNER,plan=plan)),
+            register(2,'a',OWNER),event(3,'native.frozen',dict(owner=OWNER))]
+        row,=operations.rows(d,[],'p')
+        self.assertFalse(any(n['kind']=='lead' for n in row['relations']['nodes']))
+        d['events'].extend([event(4,'native.accepted',dict(owner=NEXT,source=OWNER)),register(5,'b',NEXT)])
+        row,=operations.rows(d,[],'p')
+        current,previous,*agents=row['relations']['nodes']
+        self.assertEqual((current['thread'],current['kind']),(NEXT,'lead'))
+        self.assertEqual(current['parents'],[dict(id=previous['id'],kind='handoff')])
+        self.assertEqual(len(agents),2)
+        self.assertEqual([n['parents'][0]['id'] for n in agents],[previous['id'],current['id']])
+        self.assertNotEqual(*[a['dialogueKey'] for a in row['agents']])
+
     def test_approval_receipt_and_quota(self):
         d = data()
         d['events'] = [event(1, 'approval.open', dict(agent='x', reason='确认')),
@@ -260,7 +347,7 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(r['owner'], OWNER)
         self.assertEqual(len(r['agents']), 1)
         self.assertEqual(r['agents'][0]['role'], 'turn')
-        self.assertTrue(all(u['hasTurn'] for u in r['usage']))
+        self.assertNotIn('usage',r)
 
     def test_rework_preserves_owner_and_current_file_state(self):
         d = data()

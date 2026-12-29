@@ -11,7 +11,9 @@ from pathlib import Path
 from oversight import require
 
 ROOT=Path(__file__).resolve().parents[2]
-SCRATCH=ROOT/'records/live/work'
+MANAGED = ROOT.name.casefold() == 'continuum.app'
+DATA = (ROOT.parent if MANAGED else ROOT) / 'records'
+SCRATCH = DATA / 'live/work'
 PROBE='desktop/live/jobs.py'
 MAX_BYTES=1024*1024
 
@@ -33,13 +35,52 @@ def safe(path,*,directory=False,limit=MAX_BYTES):
     return info
 
 
+def check_binding():
+    # An inactive slot or a copy without its original data must never open a new ledger.
+    marker = ROOT / '.binding'
+    if not MANAGED and not os.path.lexists(marker):
+        return
+    try:
+        if not MANAGED or os.path.lexists(ROOT / 'records'):
+            raise ValueError
+        safe(DATA, directory=True)
+        safe(marker, limit=2048)
+        safe(DATA / '.binding', limit=2048)
+        value = marker.read_bytes()
+        if (value != (DATA / '.binding').read_bytes()
+                or not re.fullmatch(rb'[0-9a-f]{32}', value)):
+            raise ValueError
+        safe(DATA / 'live', directory=True)
+        safe(DATA / 'live/control.db', limit=1024**3)
+        for ext in ('-wal','-shm','-journal'):
+            side = DATA / ('live/control.db'+ext)
+            if os.path.lexists(side):
+                info = side.lstat()
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or getattr(info,'st_file_attributes',0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                    raise ValueError
+    except (ValueError, OSError):
+        raise SystemExit('程序与数据目录不匹配。请核对 Continuum.app 和同级 records，勿单独移动程序。')
+
+
+check_binding()
+
+
 def project_root(value):
     """A local grant may name one sibling project. Never traverse a junction or UNC share."""
     root=Path(value)
-    require(root==ROOT or root.parent==ROOT.parent and root.is_absolute() and
+    require(root==ROOT or not MANAGED and root.parent==ROOT.parent and root.is_absolute() and
             re.fullmatch('[A-Za-z0-9_][A-Za-z0-9_-]{0,99}',root.name),'请核对独立开发项目目录')
     safe(root,directory=True)
     require(root.resolve()==root,'项目实际目录与登记不符')
+    return root
+
+
+def external_project(root):
+    # In managed mode the whole installation (including retained slots) is private to the program.
+    if MANAGED:
+        require(not root.is_relative_to(DATA.parent) and not DATA.parent.is_relative_to(root),
+                '请在分离安装根和记录目录之外选择独立项目。')
     return root
 
 
@@ -48,7 +89,11 @@ def root_of(flow):
 
 
 def directory(path,*,create=False,root=ROOT):
-    root=project_root(root)
+    if root == ROOT and MANAGED and path.is_relative_to(DATA):
+        root = DATA
+        safe(root, directory=True)
+    else:
+        root = project_root(root)
     require(path.is_absolute() and path.is_relative_to(root) and '..' not in path.parts,
             '目录不在本机工程内')
     parent=root

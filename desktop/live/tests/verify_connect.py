@@ -76,7 +76,9 @@ def verify(tmp):
     part = dict(assignment_id=str(uuid4()), thread_id=str(uuid4()))
     create = dict(part, action='agent.start', role='review', title=goal)
     call(record, create, who=str(uuid4()), fail=True)
-    assigned = call(record, create)
+    assigned = call(record+['--brief'], create)
+    assert assigned['team']['brief'] and assigned['team']['agents'][0]['id']==part['assignment_id']
+    assert assigned['team']['pending'] and 'plans' not in assigned['team']
     assert assigned['status'] == 'active'
     close = dict(action='task.transition', status='completed', expected_version=2, evidence=goal)
     call(record, close, fail=True)
@@ -101,6 +103,28 @@ def verify(tmp):
     call(lookup + ['--request-id', str(uuid4())], payload, fail=True)
     assert len(store.snapshot(db)['tasks']) == 2 and not list(other.iterdir())
     assert {p.name for p in project.iterdir()} == {'dialogue.py', 'store.py'}
+
+    # Dynamic roles, origin attribution and compact replies from the installed script.
+    origin = str(uuid4())
+    dynamic = dict(goal=goal, origin=origin, reason='offline',
+                   required=[dict(role='撰写', kind='work'), '校订'])
+    begin = [tool, 'connect', other, '--request-id', str(uuid4())]
+    task = call(begin, dynamic)
+    assert task['origin'] == origin and task['plan']['required'] == ['撰写', '校订']
+    assert call(begin, dynamic)['reused']
+    call(begin, dict(dynamic, origin=str(uuid4())), fail=True)
+    command = [program, '--record', '--project', other, '--task', task['task'], '--brief']
+    for index, name in enumerate(('撰写', '校订')):
+        part = dict(assignment_id=str(index), thread_id=str(uuid4()))
+        depends = ['0'] if index else []
+        receipt = call(command, dict(action='agent.start', role=name, title=name, depends=depends, **part))
+        member, = receipt['team']['agents']
+        assert member['owner'] == owner and member['parent'] is None and member['depends'] == depends
+        assert member['kind'] == ('check' if index else 'work')
+        done = call(command, dict(action='agent.finish', expected_version=receipt['version'], **part,
+                                  status='accepted', report=goal, evidence=goal, basis=rid))
+        assert len(done['team']['agents']) == 1 and done['team']['origin'] == origin
+    assert done['team']['ready'] and call(command, dict(close, basis=rid))['status'] == 'completed'
 
 
 if __name__ == '__main__':

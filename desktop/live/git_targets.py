@@ -11,7 +11,7 @@ import remote_display
 import store
 import workspaces as ws
 
-ROOT = ws.ROOT / 'records/live/git-targets'
+ROOT = ws.DATA/'live/git-targets'
 LABEL = re.compile(r'[A-Za-z][A-Za-z0-9_-]{0,39}')
 
 

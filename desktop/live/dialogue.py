@@ -37,7 +37,7 @@ import store
 import work_profile
 import workspaces as ws
 
-DB = ws.ROOT / 'records/live/control.db'
+DB = ws.DATA/'live/control.db'
 TOOLS = {
     'make_files': 'Delegate the complete files to the maker. Give filenames, a brief (including any proposed solution) '
                   'and only essential requirements. '
@@ -225,7 +225,7 @@ def connection_events(db, pid=None):
 
 def connection(path):
     """One local snapshot. No host connection or enumeration of the target directory."""
-    root = Path(local_folder.folder(path))
+    root = ws.external_project(Path(local_folder.folder(path)))
     project, tasks, events = None, [], store.Events()
     if ledger_exists():
         with closing(store._connect(DB, readonly=True)) as db:
@@ -279,21 +279,24 @@ def record_native(root, tid, request, *, request_id=None):
     """Log an existing conversation's work, never launch, impersonate host proof or adopt old tasks."""
     owner, server_project = native_team.actor()
     require(owner and str(UUID(owner)) == owner, '缺少原对话标识。')
-    root = Path(local_folder.folder(root))
+    root = ws.external_project(Path(local_folder.folder(root)))
     source = native_team.SOURCE
     fields = {'task.create': {'goal'}, 'task.transition': {'status', 'expected_version', 'evidence'},
               'assignment.create': {'assignment_id', 'title', 'thread_id', 'model', 'reasoning', 'write_paths'},
               'assignment.transition': {'assignment_id', 'thread_id', 'status', 'expected_version', 'evidence'}}
     fields.update({'agent.start': {'assignment_id','thread_id','role','title'},
                    'agent.finish': {'assignment_id','thread_id','status','expected_version','basis','report','evidence'},
-                   'task.extend': {'profile','reason','expected_version'}})
+                   'task.extend': {'reason','expected_version'}})
     action = request.get('action')
     if action == 'agent.start':
-        fields[action].update({'model','reasoning','write_paths'}.intersection(request))
+        fields[action].update({'model','reasoning','write_paths','kind','parent','depends','retry_of'}
+                              .intersection(request))
     if action == 'task.transition' and 'basis' in request:
         fields[action].add('basis')
-    if action == 'task.create' and ('profile' in request or 'reason' in request):
-        fields[action].update(('profile', 'reason'))
+    if action in ('task.create', 'task.extend'):
+        fields[action].update({'profile','reason','required'}.intersection(request))
+    if action == 'task.create' and 'origin' in request:
+        fields[action].add('origin')
     require(isinstance(action, str) and action in fields and set(request) == fields[action] | {'action'}
             and (action == 'task.create') == (not tid), '请按原对话实际状态登记。')
     if not tid:
@@ -301,6 +304,10 @@ def record_native(root, tid, request, *, request_id=None):
         require(len(goal) <= 1200, '请简明登记目标。')
         goal.encode('utf8')
         plan = native_team.decide(request)
+        origin = None
+        if 'origin' in request:
+            origin = store._text(request, 'origin')
+            require(str(UUID(origin)) == origin and origin != str(UUID(int=0)), '请核对来源对话 UUID。')
     else:
         require(ledger_exists(), '任务不存在。')
     ws.directory(DB.parent, create=True)
@@ -340,15 +347,21 @@ def record_native(root, tid, request, *, request_id=None):
                 store.apply_in(db, dict(create, request_id=key))
                 if prior:
                     row = store._require(db, 'tasks', project_id=pid, id=prior['task_id'])
-                    saved = native_record(db, pid, row['id'], owner).get('plan')
-                    require(saved == plan or saved is None and 'profile' not in request,
-                            '原登记的分工判断不同，请核对原任务。')
+                    original = native_record(db, pid, row['id'], owner)
+                    saved = original.get('plan')
+                    require(original.get('origin') == origin and
+                            (saved == plan or saved is None and not {'profile','required'}.intersection(request)),
+                            '原登记的分工判断或来源不同，请核对原任务。')
                     return dict(project=pid, task=row['id'], id=row['id'], version=row['version'],
-                                status=row['status'], reused=True, **native_team.instruction(saved, resumed=row['status']))
+                                status=row['status'], reused=True, **({'origin': origin} if origin else {}),
+                                **native_team.instruction(saved, resumed=row['status']))
             else:
                 require(not global_hold(connection_events(db))['paused'], '全局已暂停，未登记新任务。')
                 store.apply_in(db, create)
             native = dict(owner=owner, plan=plan)
+            if origin:
+                require(origin != owner, '来源对话与主控相同时无需另填来源。')
+                native['origin'] = origin
             if server_project:
                 native['server_project'] = server_project
             store.apply_in(db, dict(scope, action='event.record', kind='dialogue.native', evidence=native))
@@ -359,6 +372,8 @@ def record_native(root, tid, request, *, request_id=None):
             native_record(db, pid, tid, owner)
             result = native_team.change(db, scope, owner, request, global_hold(connection_events(db))['paused'])
             extra = dict(team=native_team.read(db, pid, tid))
+        if not tid and origin:
+            extra['origin'] = origin
         if request_id is not None:
             extra.update(project=pid, reused=False)
         return dict(task=scope['task_id'], id=result['id'], version=result['version'], status=result['status'], **extra)
@@ -952,7 +967,7 @@ class Session:
 
 def latest_source(root, owner):
     """Only the last verified save tied to this project and originating conversation."""
-    root = Path(local_folder.folder(root))
+    root = ws.external_project(Path(local_folder.folder(root)))
     require(owner and str(UUID(owner)) == owner, '请核对原对话标识。')
     data = store.snapshot(DB)
     pid = next((p['id'] for p in data['projects'] if Path(p['root']) == root and p['status'] == 'active'), None)
@@ -1080,6 +1095,7 @@ def main():
     parser.add_argument('--request-id', help='原生任务的固定 UUID，仅与 --connect 同用')
     mode.add_argument('--record', action='store_true', help='只登记当前对话的原生任务和分工进度，不派发')
     mode.add_argument('--stop', action='store_true', help='由原对话停止未交付的后续分工，不取消已发出的回合')
+    parser.add_argument('--brief', action='store_true', help='登记分工时只回传当前成员与验收状态')
     parser.add_argument('--task', help='原对话接续的任务编号')
     parser.add_argument('--turns', type=lambda s: s if s == 'policy' else int(s), help='获准子回合上限，或 policy 使用已配置预算')
     parser.add_argument('--repair', type=files.parse, help='仅本次生效的纠错设置，JSON 对象')
@@ -1097,6 +1113,7 @@ def main():
     parser.add_argument('--pin-defaults', action='store_true', help='按明确指定的默认分工锁定本轮模型')
     parser.add_argument('--model', action='append', default=[], help='按明确指定的角色=模型锁定本轮，例如 build=gpt-6.2-sol')
     opt = parser.parse_args()
+    require(not opt.brief or opt.record, '简报只用于原生登记。')
     require(opt.request_id is None or opt.connect, '原生任务请求标识仅用于接入。')
     watch = opt.observe_context or opt.handoff_once is not None
     require(not opt.confirmed or opt.handoff_once is not None, '请核对本次交接许可。')
@@ -1117,8 +1134,8 @@ def main():
         raw = sys.stdin.buffer.read(65537)
         require(len(raw) <= 65536, '登记内容过长。')
         request = files.parse(raw.decode('utf-8-sig'))
-        require(type(request) is dict and set(request) in ({'goal'}, {'goal','profile','reason'}),
-                '请提供目标，分工分类和依据须同时提供。')
+        require(type(request) is dict and 'goal' in request and
+                set(request) <= {'goal','profile','required','reason','origin'}, '请核对目标、分工与来源字段。')
         return observed(record_native(opt.project, None, dict(action='task.create', **request), request_id=opt.request_id))
     require(opt.repair is None or (opt.current or opt.new or opt.follow_up) and not opt.task,
             '只能在开始新任务时指定单次策略。')
@@ -1186,7 +1203,13 @@ def main():
             require(not watch, '接管不能同时申请采样或再次换聊。')
             action = native_relay.resume if request['action'] == 'relay.accept' else native_relay.release
             return action(opt.project, opt.task, request)
-        return observed(record_native(opt.project, opt.task, request))
+        result = observed(record_native(opt.project, opt.task, request))
+        team = result.get('team')
+        if opt.brief and team and request.get('action') in ('agent.start','agent.finish'):
+            team['agents'] = [a for a in team['agents'] if a['id']==result['id']]
+            team['brief'] = True
+            team.pop('plans', None)
+        return result
     if opt.stop:
         require(opt.task and set(request) == {'reason'} and not any(
             (opt.turns, opt.source, opt.save, opt.fix, opt.pin_defaults, opt.model)), '请指定待停止的任务和原因。')

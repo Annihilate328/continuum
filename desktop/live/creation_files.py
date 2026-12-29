@@ -154,7 +154,7 @@ def verify_manifest(rows, manifest):
 
 
 def directory(value, expected=None, *, empty=True):
-    root = Path(local_folder.folder(value))
+    root = ws.external_project(Path(local_folder.folder(value)))
     require(not root.is_relative_to(ws.ROOT) and not ws.ROOT.is_relative_to(root),
             '请选择控制台程序目录之外的独立空文件夹。')
     info = root.stat()

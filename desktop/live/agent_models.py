@@ -78,7 +78,7 @@ def apply_preference(db, cmd):
     chosen = validate(cmd[key])
     current = selection(store.read_events(db), pid, kind)
     require(cmd['revision'] == current['revision'], '偏好已变化，请刷新后重选。', 'conflict')
-    if chosen == current[key]:
+    if chosen == current[key] and (key != 'context' or current['revision']):
         return current
     event = store.apply_in(db, dict(action='event.record', project_id=pid, kind=kind,
                                    source=SOURCE, evidence={key: chosen}))['event']

@@ -187,13 +187,27 @@ def reserve(path, command, *, admit):
         return _public(_get_job(db, request_id)), True
 
 
+# The sender, exclusive recovery and the read-only continuity report must
+# agree. Missing legacy delivery rows and contradictory receipts fail closed.
+UNSENT = """
+    d.reserved_at=j.created_at AND d.sending_at IS NULL AND j.turn_id IS NULL
+    AND j.result IS NULL AND j.used IS NULL AND j.cached IS NULL
+    AND j.input_tokens IS NULL AND j.output_tokens IS NULL
+    AND NOT EXISTS (SELECT 1 FROM job_receipts r WHERE r.request_id=j.request_id
+                    AND r.kind IN ('started','finished'))
+"""
+
+
 def mark_sending(path, request_id, thread_id):
     """Claim the only send attempt. Persist this before touching the pipe."""
     with _transaction(path, write=True) as db:
         row = _get_job(db, request_id)
-        if not row or row['status']!='starting' or row['thread_id']!=thread_id or row['turn_id']:
+        if not row or not thread_id or row['status']!='starting' or row['thread_id']!=thread_id:
             raise StoreError('conflict','下达记录已变化，禁止发送')
         _is_schedulable(db,row['project_id'],row['task_id'],row['expected_version'])
+        if not db.execute(f"""SELECT 1 FROM jobs j JOIN job_delivery d USING(request_id)
+                              WHERE j.request_id=? AND {UNSENT}""", (request_id,)).fetchone():
+            raise StoreError('conflict','发送记录不完整或已有回执，禁止重发')
         updated = db.execute("""UPDATE job_delivery SET sending_at=?
                                 WHERE request_id=? AND sending_at IS NULL""",(_now(),request_id))
         if updated.rowcount!=1:
@@ -206,13 +220,12 @@ def recover(path):
         return
     with _transaction(path, write=True) as db:
         install(db)
-        entries=db.execute("""SELECT j.request_id,j.status,j.turn_id,d.reserved_at,d.sending_at
+        entries=db.execute(f"""SELECT j.request_id,j.status,({UNSENT}) AS unsent
                               FROM jobs j LEFT JOIN job_delivery d USING(request_id)
                               WHERE j.status IN ('queued','starting','running')""").fetchall()
         for j in entries:
             # Legacy entries without a delivery record cannot prove non-delivery.
-            unsent=(j['reserved_at'] is not None and j['sending_at'] is None and
-                    j['status'] in ('queued','starting') and j['turn_id'] is None)
+            unsent = j['unsent'] and j['status'] in ('queued', 'starting')
             message=('服务在发送前停止，未发送回合。' if unsent else
                      '服务中断，尚未确认回合状态。未自动重发。')
             db.execute("UPDATE jobs SET status=?,progress=?,updated_at=? WHERE request_id=?",

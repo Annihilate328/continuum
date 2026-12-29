@@ -77,7 +77,7 @@ def main():
                 raise ValueError('桌面包回读失败。')
         raw = stream.getvalue()
         digest = sha256(raw).hexdigest()
-        target = dist / ('Continuum-1.3-x64-' + digest[:12])
+        target = dist / ('Continuum-1.4-x64-' + digest[:12])
         archive_path = target.with_name(target.name + '.zip')
         with archive_path.open('xb') as out:
             out.write(raw)

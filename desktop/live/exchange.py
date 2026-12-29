@@ -88,7 +88,7 @@ if __name__=='__main__':
     parser.add_argument('sender')
     parser.add_argument('receiver')
     args=parser.parse_args()
-    db=ws.ROOT/'records/live/control.db'
+    db=ws.DATA/'live/control.db'
     local=SimpleNamespace(db=db,access=json.loads(ws.read(db.with_name('access.json'))))
     for kind,path in publish_pair(local,args.sender,args.receiver).items():
         print(kind,path,ws.digest(ws.read(path)))

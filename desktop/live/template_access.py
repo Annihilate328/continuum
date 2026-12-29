@@ -16,7 +16,7 @@ EXPIRY=300
 
 
 def trusted(dbfile,access):
-    return bool(access and dbfile.resolve()==ws.ROOT/'records/live/control.db' and
+    return bool(access and dbfile.resolve()==ws.DATA/'live/control.db' and
                 Path(access.get('root',''))==ws.ROOT)
 
 

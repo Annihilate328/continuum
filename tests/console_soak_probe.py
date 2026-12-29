@@ -33,7 +33,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _validate(view, *, ledger, workspace, nonce, ident):
     """Validate the synthetic fixture; never return payload text or identifiers."""
     issues = set()
-    counts = dict(projects=0, agents=0, transfers=0, tokens=0, alerts=0)
+    counts = dict(projects=0, agents=0, transfers=0, alerts=0)
     try:
         if (view.get("workspace") != workspace or view.get("nonce") != nonce
                 or view.get("ledger") != str(ledger) or view.get("demo") is not True
@@ -42,9 +42,9 @@ def _validate(view, *, ledger, workspace, nonce, ident):
         projects = view["projects"]
         counts["projects"] = len(projects)
         expected = {
-            "DEMO-P-1": ("产品文档中心", "执行", "auto", 634, "executing", [18000, 3100, 7200]),
-            "DEMO-P-2": ("数据质量巡检", "完成", "ask", 712, "completed", [12500, 2400, 4100]),
-            "DEMO-P-3": ("桌面客户端", "诊断", "notice", 781, "approval", [6400, 800, 1200]),
+            "DEMO-P-1": ("产品文档中心", "执行", "auto", 634, "executing"),
+            "DEMO-P-2": ("数据质量巡检", "完成", "ask", 712, "completed"),
+            "DEMO-P-3": ("桌面客户端", "诊断", "notice", 781, "approval"),
         }
         seen = set()
         all_threads = set()
@@ -55,7 +55,7 @@ def _validate(view, *, ledger, workspace, nonce, ident):
                 issues.add("projects")
                 continue
             seen.add(pid)
-            name, label, mode, used, status, usage = expected[pid]
+            name, label, mode, used, status = expected[pid]
             if project["name"] != name or project.get("linked") or project.get("unavailable"):
                 issues.add("projects")
             if project.get("contextPolicy") != dict(mode=mode, warn=75, at=80):
@@ -115,20 +115,8 @@ def _validate(view, *, ledger, workspace, nonce, ident):
                     issues.add("transfer")
             elif transfers:
                 issues.add("transfer")
-            rows = op["usage"]
-            if len(rows) != 1:
-                issues.add("tokens")
-            else:
-                row = rows[0]
-                total = row.get("total")
-                if ([row.get(k) for k in ("input", "output", "cached")] != usage
-                        or total != usage[0] + usage[1] or not row.get("hasTurn")
-                        or row.get("id") != ident("job:" + str(int(pid[-1])-1))
-                        or row.get("model") != ("gpt-6.3-astra" if pid == "DEMO-P-1" else "gpt-6.2-sol")
-                        or row.get("thread") != next((a.get("thread") for a in agents if a.get("role") == "turn"), None)):
-                    issues.add("tokens")
-                if type(total) is int and total >= 0:
-                    counts["tokens"] += total
+            if "usage" in op:
+                issues.add("shape")
             alerts = op["alerts"]
             counts["alerts"] += len(alerts)
             if [a.get("kind") for a in alerts] != (["execution", "approval", "blocked", "review"] if pid == "DEMO-P-3" else []):
@@ -171,7 +159,7 @@ def probe():
                     def sample():
                         start = time.perf_counter_ns()
                         size = 0
-                        counts = dict(projects=0, agents=0, transfers=0, tokens=0, alerts=0)
+                        counts = dict(projects=0, agents=0, transfers=0, alerts=0)
                         try:
                             body = _request(service.server_port)
                             size = len(body)

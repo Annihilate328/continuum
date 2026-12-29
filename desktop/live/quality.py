@@ -24,7 +24,7 @@ LIMIT = 800
 
 
 def _directory(dbpath):
-    folder = ws.ROOT / 'records/live'
+    folder = ws.DATA/'live'
     require(Path(dbpath) == folder / 'control.db', '仅可核对此工作区的本机备份')
     return ws.directory(folder)
 
@@ -251,7 +251,7 @@ def restore(server, cmd):
             target = base / ('workspace-'+str(number)+'-'+digest[:12])
             workspace_package.install(base, target, files)
             record = dict(version=number, sha256=digest, count=len(files), mode='workspace',
-                          target=target.relative_to(ws.ROOT).as_posix(), program=metadata['program_sha256'],
+                          target=target.relative_to(ws.DATA.parent).as_posix(), program=metadata['program_sha256'],
                           source=metadata['source_sha256'])
             event = store.apply_in(db,dict(project_id=row['project_id'],task_id=row['task_id'],
                                       action='event.record',kind='quality.workspace',source=RESTORE,
@@ -272,7 +272,7 @@ def restore(server, cmd):
             require(not target.exists(), '目标副本已被创建，请重新核对。','conflict')
             temporary.rename(target)
         _match(target,files)
-        relative = (target/'desktop/live').relative_to(ws.ROOT).as_posix()
+        relative = (target/'desktop/live').relative_to(ws.DATA.parent).as_posix()
         record = dict(version=number, sha256=digest, count=len(files), target=relative)
         event = store.apply_in(db,dict(project_id=row['project_id'],task_id=row['task_id'],
                                   action='event.record',kind='quality.restore',source=RESTORE,

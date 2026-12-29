@@ -139,7 +139,7 @@ def verify(program, skill, tmp):
         assert [t['stage'] for t in finished['transfers']]==['frozen','accepted']
         assert not any(a['kind']=='transfer' for a in finished['alerts'])
         assert finished['transfers'][-1]['source']==owner
-        assert not finished['usage'] and len(finished['agents'])==2
+        assert 'usage' not in finished and len(finished['agents'])==2
         assert all(secret not in json.dumps([pending,finished]) for secret in (code,grant['ticket']))
         data=state()
         assert not data['jobs'] and sum(e['status']=='completed' for e in data['events'])==1

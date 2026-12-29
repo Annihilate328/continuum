@@ -29,7 +29,7 @@ def install(db):
 
 def grants(dbfile,access,data=None):
     """Local grants are provisioned outside the web server. Invalid scopes fail closed."""
-    if not access or dbfile.resolve()!=ws.ROOT/'records/live/control.db':
+    if not access or dbfile.resolve()!=ws.DATA/'live/control.db':
         return {}
     # Never open a second reader inside a dispatch transaction. A pending
     # writer can be waiting on this reader and prevent other readers entering.

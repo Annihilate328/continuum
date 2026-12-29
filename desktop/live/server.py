@@ -8,6 +8,7 @@ import threading
 from contextlib import closing
 import dispatch_queue
 import local_service
+import native_watch
 import brand_assets
 import git_workspace
 import maintenance
@@ -30,7 +31,7 @@ import local_folder
 import project_links
 
 HERE = Path(__file__).resolve().parent
-DB = HERE.parents[1] / 'records/live/control.db'
+DB = workspaces.DATA / 'live/control.db'
 FILES = {
     '/': ('monitor.html', 'text/html'),
     '/icons.js': ('../icons.js', 'text/javascript'),
@@ -54,7 +55,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, status, value, mime='application/json'):
+    def reply(self, status, value, mime='application/json', *, revision=None):
         body = value if isinstance(value, bytes) else json.dumps(value).encode()
         self.send_response(status)
         self.send_header('Content-Type', mime + '; charset=utf-8')
@@ -66,6 +67,8 @@ class Handler(BaseHTTPRequestHandler):
                 and not any(k in self.headers for k in ('Transfer-Encoding', 'Content-Length', 'Expect'))
                 and all(v.lower()=='keep-alive' for v in self.headers.get_all('Connection',[]))):
             self.send_header('Connection', 'close')
+        if revision:
+            self.send_header('X-Continuum-View', revision)
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
         policy = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
@@ -129,12 +132,28 @@ class Handler(BaseHTTPRequestHandler):
                                                              for key in ('agents','panel'))
                 if len(pairs) != len(params) or (not home and not room and not agents and params.keys() - {'project', 'task'}):
                     return self.reply(400, {})
+                monitor = self.server.native_monitor if (params.get('agents')=='1'
+                          and not self.server.review_only and not self.server.demo) else None
+                cursor = self.headers.get('X-Continuum-Live')
+                if (monitor and cursor and self.headers.get('X-Continuum-View')
+                        and self.headers.get_all('X-Continuum-Workspace')==[maintenance.identity()['workspace']]
+                        and self.headers.get_all('X-Continuum')==[self.server.nonce]):
+                    monitor.wait_for_change(params['project'],cursor)
                 view = (observer.operations_view(self.server.db) if room else
                         observer.read(self.server.db, params.get('project'), params.get('task'), home=home, agents=agents))
+                if monitor:
+                    monitor.attach(view,params['project'])
                 view['demo'] = self.server.demo
                 view['canControl'] = not self.server.review_only
-                return self.reply(200, dict(view, nonce=self.server.nonce, readonly=self.server.review_only or self.server.demo,
-                                            workspace=maintenance.identity()['workspace']))
+                view.update(nonce=self.server.nonce, readonly=self.server.review_only or self.server.demo,
+                            workspace=maintenance.identity()['workspace'])
+                # Validate the whole projection, including workspace, control flags and linked state.
+                # No cached record or cross-request SQLite handle survives this read.
+                payload = json.dumps(view, ensure_ascii=False).encode('utf8')
+                revision = hashlib.sha256(payload).hexdigest()
+                if self.headers.get_all('X-Continuum-View') == [revision]:
+                    return self.reply(200, dict(unchanged=True, revision=revision, workspace=view['workspace']))
+                return self.reply(200, payload, revision=revision)
             except (OSError, sqlite3.Error, ValueError, KeyError, TypeError):
                 return self.reply(503, {'error': '本机记录读取失败，请保留现场并刷新。'})
         if self.path.startswith('/api/git?'):
@@ -249,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = self.post_body()
             if status:
                 return self.reply(status, {})
-            if self.path not in ('/api/run-control', '/api/project-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches'):
+            if self.path not in ('/api/run-control', '/api/project-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches', '/api/native-live'):
                 return self.reply(404, {})
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(415, {})
@@ -266,6 +285,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, change(self.server.db, cmd))
             if self.server.demo and not (self.path == '/api/local' and cmd.get('action') == 'stop'):
                 return self.reply(403, {'error':'演示窗口仅允许模拟暂停与恢复。'})
+            if self.path == '/api/native-live':
+                monitor = self.server.native_monitor
+                if (not monitor or self.server.db != DB or self.server.review_only or self.server.demo
+                        or self.headers.get_all('X-Continuum-Workspace') != [maintenance.identity()['workspace']]):
+                    return self.reply(403, {})
+                with self.server.gate:
+                    result = monitor.command(DB, self.server.nonce, cmd)
+                return self.reply(200, result)
             if self.path == '/api/git/branches':
                 import git_targets
                 git_targets.refresh_branches(self.server, cmd)
@@ -370,6 +397,7 @@ class LocalServer(ThreadingHTTPServer):
 def make_server(db, port=0):
     server = LocalServer(('127.0.0.1', port), Handler)
     server.db = Path(db)
+    server.native_monitor = None
     server.review_only = False
     server.demo = False
     if server.db.parts[-3:] == ('records', 'live', 'control.db'):
@@ -418,7 +446,16 @@ def run_local(*, on_ready=None, isolated=False, port=18769, review_only=False):
         print(url, flush=True)
         if on_ready:
             on_ready(url)
-        server.serve_forever()
+        if not isolated and not review_only and not server.demo and port != 0:
+            server.native_monitor = native_watch.Monitor()
+            server.native_monitor.restore(DB)
+        try:
+            server.serve_forever()
+        finally:
+            if server.native_monitor:
+                worker = server.native_monitor.close()
+                if worker:
+                    worker.join(10)
 
 
 if __name__=='__main__':

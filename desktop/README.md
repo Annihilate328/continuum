@@ -10,14 +10,15 @@
 
 [Windows 窗口](windows/Continuum.cs) 使用 .NET Framework、WinForms 和 WebView2。Python 3.11+ 与 SQLite 负责同一查看服务。窗口只允许本机工作台和用户主动点击的 Codex 对话链接，禁用下载、弹窗和宿主对象。参考 [Microsoft WebView2 安全指南](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。窗口配置保存在本工作区的 `records/window`，不打包。桌面启动不注册后台服务，不自动审核、监测或派发。
 
-[本机构建](windows/build.py) 需要 Windows x64、.NET Framework 4.8 的 C# 编译器和已下载的 [WebView2 SDK 1.0.2903.40](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40)。在仓库根目录执行 `python -B desktop/windows/build.py <SDK包路径>`。构建器核对包摘要，将现有运行包与窗口程序、加载器和许可文件装入 `dist` 下按摘要命名的目录和 ZIP。Windows 程序和 Skill 各有自己的清单。使用 [Windows 一体包](https://github.com/Annihilate328/continuum/releases/download/v1.3/Continuum-Windows-x64-1.3.zip) 时只需完整解压一次。自行构建时，先运行 `python -B tools/package.py`。以桌面 ZIP 和 `dist/continuum.zip` 为参数，依次运行 `desktop/windows/verify_candidate.py` 和 `desktop/windows/package_download.py`，后者还需提供一个全新的输出目录，生成一体包、单独的 Skill 包和 SHA-256 校验清单。确认入口为 `skills/continuum/SKILL.md`，并直接指定该文件或按[项目级安装](../README.md#项目级安装)联接。该入口与同目录的桌面窗口共用一套记录。源码和解压目录的记录分别保管。
+[本机构建](windows/build.py) 需要 Windows x64、.NET Framework 4.8 的 C# 编译器和已下载的 [WebView2 SDK 1.0.2903.40](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40)。在仓库根目录执行 `python -B desktop/windows/build.py <SDK包路径>`。构建器核对包摘要，将现有运行包与窗口程序、加载器和许可文件装入 `dist` 下按摘要命名的目录和 ZIP。Windows 程序和 Skill 各有自己的清单。使用 [Windows 一体包](../docs/release-1.4.md#下载) 时只需完整解压一次。自行构建时，先运行 `python -B tools/package.py`。以桌面 ZIP 和 `dist/continuum.zip` 为参数，依次运行 `desktop/windows/verify_candidate.py` 和 `desktop/windows/package_download.py`，后者还需提供一个全新的输出目录，生成一体包、单独的 Skill 包和 SHA-256 校验清单。确认入口为 `skills/continuum/SKILL.md`，并直接指定该文件或按[项目级安装](../README.md#项目级安装)联接。该入口与同目录的桌面窗口共用一套记录。源码和解压目录的记录分别保管。
 
 ## 查看与调控
 
 双击 `Continuum.exe` 打开工作台。先看哪些项目有工作在进行，哪些任务需要处理。在 **项目管理** 中按名称或路径搜索，点击卡片进入项目。完整界面见[操作图解](../README.md#查看进度)。
 
 - **添加项目** 可指定目录和名称，设置四个角色的模型、上下文提醒与交接、纠错策略。其他程序中的项目可[只读关联](live/LOCAL.md#查看另一套程序的记录)。
-- **项目总览** 汇总当前分支、改动和最近任务。**任务列表** 展示协作图、实测记录、用量与交付结果。窄屏下详情移到列表下方。
+- **项目总览** 汇总当前分支、改动和最近任务。**任务列表** 展示分工、实测记录与交付结果。窄屏下详情移到列表下方。
+- **运行监控 → Agent 协作** 显示当前主控与下级对话的关系。可切换至上下文、无人值守和交接时间线。
 - **Git 版本** 可按分支查提交，或查看当前工作区的文件差异。默认只读本机 Git 数据。点 **分支 → 刷新远端分支** 可用已有 Git 身份查询 GitHub HTTPS 远端，对比本机记录，不拉取代码。提交和推送在对话另行确认。
 - **协作设置** 可调整模型、交接和[返工上限](live/LOCAL.md#自主执行与纠错)。全局默认与项目策略分别保存。已开始的工作沿用原预算和权限。
 - 项目右侧的 **⋯** 可管理目录和名称。本机项目可以移入回收站。只读项目可取消关联。两者均保留原项目文件和宿主对话。

@@ -11,7 +11,7 @@ BASE = 1800000000
 
 def samples(count):
     return [dict(n=i, wall=BASE+i*60, ok=True, latency_us=1000+i,
-                 projects=3, agents=6, transfers=2, tokens=43200+i, alerts=4,
+                 projects=3, agents=6, transfers=2, alerts=4,
                  issues=[]) for i in range(count)]
 
 

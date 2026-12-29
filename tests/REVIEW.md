@@ -15,10 +15,21 @@
 
 - 项目记忆。用 `test_workflow.py` 核对跨记录追溯、旧名、范围冲突、循环、断链与原件摘要。另从解压后的 Skill 入口核对一次。
 - 复测与纠错。分别运行 [版本检查](../desktop/live/tests/verify_creation_versions.py)和[纠错检查](../desktop/live/tests/verify_retry_policy.py)。独立对比旧版指令，验证退回事实、改测记录、恢复旧稿、草稿意见隔离、实跑证据及诊断次数。改变触发条件、假设或可用回合，核对可用动作与实际限制。
-- 控制台。用独立临时目录运行 `desktop/live/tests/` 下的 `verify_operations.py`、`verify_operations_api.py`、`verify_run_control.py` 与 `verify_operations_view.py`。后者需要本机 Edge 和 Node Playwright，核对空库添加项目入口、全部七页、切换项目、协作连线、用量、阈值、告警、双窗口刷新与暂停恢复。样例库仅用于验证显示和控制，不能充当宿主真实交接证据。Windows 验收同时验证普通窗口的任务深链和隔离演示窗口。
+- 控制台。用独立临时目录运行 `desktop/live/tests/` 下的 `verify_operations.py`、`verify_operations_api.py`、`verify_run_control.py` 与 `verify_operations_view.py`。后者需要本机 Edge 和 Node Playwright，核对空库添加项目入口、六个视图、切换项目、协作连线、用量功能已删除、阈值、告警、双窗口刷新与暂停恢复。样例库仅用于验证显示和控制，不能充当宿主真实交接证据。Windows 验收同时验证普通窗口的任务深链和隔离演示窗口。
 - 跨项目。运行 [接入检查](../desktop/live/tests/verify_connect.py)和 `node --test desktop/live/tests/monitor.test.cjs`。只使用临时安装、临时库和临时项目，核对首次空库、并发重试、同名异目录、非本人更新、暂停、分工结案及用量缺失。未登记不得产生任务，缺回执不能显示零消耗。
 - 自主分工。运行 [原生分工检查](../desktop/live/tests/verify_native_team.py)，在隔离环境对照判断、真实分工和回收。检查简单任务、漏分级、重复请求、全局暂停、补计划、角色冲突、版本不符、退回、旧任务和直接结案。控制台应分开显示计划、登记依据、缺口和宿主计量。用研究与开发任务复核独立角色，区分宿主实际派发、人工登记及模拟。
 - 综合验收。独立解压两个候选包，核对文件摘要与本地源码。由目标目录外的可信入口查项目、核对决定、回读任务及控制台数据。真实宿主、计量与查看服务另行按授权验收。
+
+## 1.4 隔离验收
+
+- 原生实况。运行 `desktop/live/tests/test_native_watch.py`。用临时元数据和本机服务检查授权隔离、旧线程排除、逐级委派、跨项目与循环、回合去重、无结束时间、重放、停止和过期，核对任务库未变。另运行 test_native_context、test_native_lineage 及持续跟随测试，核对重启恢复、停止保留、多主控切换、上下文提醒及已确认交接。动态提醒验证增长速度、窗口变化、压缩与过期、待办和 Agent 信号、收尾、保留关闭及固定设置，临时项目只用合成数据。模拟 10 秒和 30 秒空闲，检查停止、过期视图、跨项目、隐藏页面及回合查询阻塞。首个新节点应先于回合查询返回，无变化时不重复采样上下文。实测计时从宿主创建至同一前台页面首次显示。实机获准后用 1.4 的 `workflow.py connect <项目> --skill` 绑定当前主控，派发两级真实下级且不登记这些分工。核对同页自动更新、线程标识、真实上级、回合结束与任务验收分离。禁止读取会话正文。
+
+- 动态原生分工。在隔离库运行 `test_dynamic_team.py`、`verify_operations.py`、`verify_connect.py` 和 `verify_operations_view.py`。核对跳过分类、覆盖八类建议、自定执行与检查职责、逐级转派、同对话多轮、上级和前置分工校验、退回修复及交接后的路径复用。主控停写时不允许冒认继任者。旧登记没有父项时保留未知。分别对照对话关系、分工依赖和执行时间线，检查任务间隔离及只显示必要字段。合成演示不代表真实宿主派发。
+
+- 使用 Python 3.11+ 在本机运行 `python -B -m unittest discover -s desktop/live/tests -p "test_*.py"` 和 `node --test desktop/live/tests/team_insights.test.js`。核对未知、冲突和过期回执，当前主控版本与并发续办，模型建议与缺测，刷新失效。原生不显示消费汇总，检查仍保留预算、上下文与回执。
+- `python -B tests/compare_14.py` 从本机 v1.3 标签取程序，在相同的临时库交替测两版 8 项目共 4000 个合成任务的快照，逐次核对输出摘要。入口按文件字节数比较，不推断真实 Token 或整项耗时。
+- 从同一源码运行 tools/package.py、desktop/windows/build.py <SDK>、verify_candidate.py，然后运行 `python -B desktop/windows/package_download.py <桌面原包> <Skill包> <新目录>`。以该一体包为参数执行 desktop/windows/verify_install.py，核对迁移、原请求复用、升级失败、断点、回退及端口身份。仅在测试进程把安装锁定端口换为临时端口，故障用注入模拟。
+- `python -B tools/release_audit.py <交付目录> --program <桌面原包> --simulate` 比对两份临时 Git 仓、标签、开发树、校验清单和两个包。tests/test_release_audit.py 覆盖故意制造的不一致。不能当作实际远端一致的证据。
 
 ## 1.3 接管与窗口
 
@@ -58,7 +69,7 @@
 
 核对各层各臂的计划分母、缺口与失败。仅在同用例四臂各轮质量全部通过且模型已知一致时，才逐列汇总完整计量的中位数和范围。重复轮次不增加独立样本数。摘要绑定不能证明事前冻结、模型真实性、回执独立或不存在样本污染，须另查原件。工具不自动判胜或发布。
 
-运行 [流程计量检查](../desktop/live/tests/verify_work_profile.py)，另跑原生分工、纠错、版本和 Node 查看台检查。用隔离事件核对提前验收、区间重叠、缺测、部分计量及排除后重开。查看台用量投影可在 `desktop/live/tests` 目录单独执行 `python -B -c "import verify_observer as v; v.check_usage()"`，无需连接运行库。
+运行 [流程计量检查](../desktop/live/tests/verify_work_profile.py)，另跑原生分工、纠错、版本和 Node 查看台检查。用隔离事件核对提前验收、区间重叠、缺测、部分计量及排除后重开。查看台已删除的用量字段可在 `desktop/live/tests` 目录单独执行 `python -B -c "import verify_observer as v; v.check_usage()"`，无需连接运行库。
 
 ## 控制台读回
 

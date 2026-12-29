@@ -1,5 +1,5 @@
 """Small read model for the viewer. No dispatch, project scans or host calls."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import closing
 import json
 import re
@@ -10,7 +10,7 @@ import creation_contract as contract
 import creation_versions as versions
 import jobs
 import native_team
-import dispatch_queue
+import team_insights
 import oversight
 import operations
 import run_control
@@ -21,15 +21,47 @@ import work_profile
 import workspaces as ws
 
 
-def snapshot(path, *, links=False):
+def _local(db, links, selected):
+    # Keep project navigation, but decode only the selected project's bodies. A global
+    # pause may be owned by a different project. Read its switch, never its explanation.
+    projects = [store._project(r) for r in db.execute('SELECT * FROM projects ORDER BY rowid')]
+    if links:
+        projects.extend(project_links.entries(db))
+    pid = None
+    if selected is not None:
+        visible = [p['id'] for p in projects if p['status'] != 'trashed']
+        pid = selected if selected in visible else next(iter(visible), '')
+    args = () if pid is None else (pid,)
+    where = ' WHERE project_id=?' if args else ''
+
+    def rows(table, order='rowid'):
+        return db.execute(f'SELECT * FROM {table}{where} ORDER BY {order}', args)
+
+    # Batch assignments rather than issuing one statement per task.
+    assignments = defaultdict(list)
+    for row in rows('assignments'):
+        assignments[row['project_id'], row['task_id']].append(store._assignment(row))
+    tasks = [dict(row, assignments=assignments[row['project_id'], row['id']]) for row in rows('tasks')]
+    events = store.Events(store._event(r) for r in rows('events', 'id'))
+    events.settings = store.console_settings(db)
+    if args:
+        hold = db.execute("""SELECT id, json_extract(evidence,'$.paused') FROM events
+                             WHERE kind='control.global' ORDER BY id DESC LIMIT 1""").fetchone()
+        if hold and hold[0] > events.settings.get('control.global', (0, 0))[0]:
+            events.settings['control.global'] = tuple(hold)
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    flows = [json.loads(r['document']) for r in rows('workflows')] if 'workflows' in tables else []
+    queue = [dict(r) for r in rows('dispatch_queue', 'seq')] if 'dispatch_queue' in tables else []
+    return dict(projects=projects, tasks=tasks, flows=flows, events=events, queue=queue), jobs.read(
+        db, include_results=False, project_id=pid)
+
+
+def snapshot(path, *, links=False, selected=None):
     if path.is_file():
         with closing(store._connect(path, readonly=True)) as db:
             db.execute('BEGIN')
             if store._schema(db):
-                data = dispatch_queue.data_in(db)
-                if links:
-                    data['projects'].extend(project_links.entries(db))
-                return data, jobs.read(db, include_results=False)
+                return _local(db, links, selected)
     return dict(projects=[], tasks=[], flows=[], queue=[], events=[]), []
 
 
@@ -59,12 +91,10 @@ def compact(job, events, title):
     state = oversight.outcome(job, events)
     proof = job['receipts'].get('thread', {})
     finding = (state['finding'] or {}).get('evidence', {})
-    usage = next(oversight.host_usage((job,)), {})
-    partial = usage.get('partial')
+    partial = job['status'] == 'unknown' or bool(job['receipts'].get('finished', {}).get('reconciled'))
     return dict(title=title, status=job['status'], stage=state['stage'], requested=job['model'],
                 actual=proof.get('model'), effort=proof.get('effort'),
-                used=usage.get('used'), cached=usage.get('cached'),
-                partial={k: partial[k] for k in ('used', 'cached')} if partial else None,
+                partial=partial,
                 started=job['created_at'], updated=job['updated_at'],
                 duration=job['receipts'].get('finished', {}).get('duration_ms'),
                 progress=(job['progress'] or '')[:220], summary=str(finding.get('summary') or '')[:360])
@@ -171,13 +201,18 @@ def attention(detail, assignments):
     if any(a['status'] == 'returned' for a in assignments):
         return '主控待裁决'
     if team:
+        checks = {k for k,v in team.get('kinds', {}).items() if v == 'check'} | native_team.CHECKS
+        if team.get('needs_check'):
+            return '待补独立检查'
+        if team.get('unresolved'):
+            return '退回待修复'
         missing = set(team['missing'])
         early = set(team.get('profile', {}).get('before_cutoff', ()))
-        if missing and missing <= native_team.CHECKS:
+        if missing and missing <= checks:
             stale = {a['role'] for a in team['agents'] if a['id'] in early}
             pending = {a['role'] for a in team['agents'] if a['id'] not in early
                        and a['status'] in ('issued', 'active')}
-            if pending <= native_team.CHECKS:
+            if pending <= checks:
                 unfilled = missing - pending
                 if unfilled & stale:
                     return '需按新版本复测'
@@ -185,7 +220,7 @@ def attention(detail, assignments):
                                          and a['basis'] and a['basis'] != team['basis'] for a in team['agents']):
                     return '检查版本不一致'
         if team['rejections'] and not team['pending'] and missing:
-            upstream = missing - native_team.CHECKS
+            upstream = missing - checks
             if upstream:
                 if any(a['role'] in upstream and a['status'] == 'rejected' for a in team['agents']):
                     return '上游退回待核实'
@@ -248,7 +283,7 @@ def _operations(project, data, runs, pid):
 
 def _session_models(path):
     """Optional local display hints. Never inspect conversations or query the host on refresh."""
-    if path != ws.ROOT / 'records/live/control.db':
+    if path != ws.DATA / 'live/control.db':
         return {}
     try:
         raw = ws.read(ws.directory(path.parent) / 'topology-models.json', optional=True)
@@ -264,8 +299,10 @@ def _session_models(path):
             key = tuple(item.get(k) for k in ('project', 'task', 'assignment', 'thread', 'created'))
             model = operations._model(item.get('model'))
             if model and all(isinstance(k, str) for k in key) and operations._identity(key[3]):
-                result[key] = model
-        return result
+                # Repeated identical hints agree. Conflicting hints prove neither model.
+                if key not in result or result[key] != model:
+                    result[key] = model if key not in result else None
+        return {k: v for k, v in result.items() if v}
     except (OSError, ValueError, RecursionError):
         return {}
 
@@ -279,6 +316,7 @@ def _attach_session_models(item, models):
         for agent in row['agents']:
             if agent['thread'] and not agent['model'] and agent['collaboration'] == '原生协作':
                 agent['sessionModel'] = models.get((*scope, agent['id'], agent['thread'], agent['started']))
+        operations._relation_models(row)
 
 
 def _source_paused(db, linked, foreign):
@@ -320,7 +358,7 @@ def operations_view(path):
 
 
 def read(path, pid=None, tid=None, *, home=False, agents=False):
-    data, runs = snapshot(path, links=True)
+    data, runs = snapshot(path, links=True, selected=None if home else (pid or ''))
     events = oversight._DisplayEvents(data['events'])
     projects, trash = [], []
     for item in data['projects']:
@@ -359,6 +397,8 @@ def _view(path, data, runs, response, project, tid, *, summary=False, agents=Fal
             if not project.get('linked'):
                 _attach_session_models(project, _session_models(path))
                 project['dispatch'] = run_control.project_state(data['events'], project)
+        if not (summary or agents):
+            response['advice'] = team_insights.advice(data['events'], runs, pid)
         return project_view(data, runs, response, pid, tid, summary=summary or agents)
 
     if project.get('linked'):
@@ -474,8 +514,8 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
             details[key]['monitoring'] = signal
         team = native_team.state(history, t['assignments'])
         if team:
-            team['planned'] = [native_team.ROLES[k] for k in team['required']]
-            team['gaps'] = [native_team.ROLES[k] for k in team['missing']]
+            team['planned'] = [native_team.label(k) for k in team['required']]
+            team['gaps'] = [native_team.label(k) for k in team['missing']]
             details[key]['team'] = team
         status = t['status']
         if any(j['status'] == 'unknown' for j in active):
@@ -564,11 +604,13 @@ def project_view(data, runs, response, pid, tid, *, summary=False):
                      if e['kind'] == 'assignment.transition' and e['status'] in ('accepted','rejected')
                      and isinstance(e['evidence'], str)}
         by_id = {a['id']:a for a in assigned[key] if a['task_id'] == key}
+        thread_counts = Counter(native_team._worker(a['thread'], a.get('owner'))
+                                for a in team['agents'] if a['thread'])
         for item in team['agents']:
             aid = item['id']
             item.update({k: by_id[aid][k] for k in ('title','model','reasoning')})
-            item['registrations'] = sum(1 for a in by_id.values()
-                                        if item['thread'] and a['thread_id'] == item['thread'])
+            item['registrations'] = (thread_counts[native_team._worker(item['thread'], item.get('owner'))]
+                                     if item['thread'] else 0)
             report = reports.get(aid)
             if isinstance(report, dict):
                 report = report.get('report')

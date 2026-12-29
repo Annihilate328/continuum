@@ -27,6 +27,11 @@ header{flex:none;height:60px;padding:0 22px;border-bottom:1px solid var(--edge);
 header>strong{margin-left:7px;padding-left:20px;border-left:1px solid var(--edge);font-size:15px}
 .spring,.spacer{flex:1}
 #refresh,#close,#toggleRail{padding:7px;border-color:transparent;color:var(--muted)}
+#refresh[aria-busy=true]{cursor:progress;color:var(--accent);background:var(--pale)}
+@keyframes refresh-turn{to{transform:rotate(-1turn)}}
+@media(prefers-reduced-motion:no-preference){
+ #refresh[aria-busy=true] svg{transform-origin:center;animation:refresh-turn .56s linear infinite}
+}
 #toggleRail{margin-left:2px}
 #sync:before,#totals button:not(:first-child):before{content:"";width:7px;height:7px;background:#1d9676;border-radius:50%;flex:none}
 #sync:before{display:inline-block;background:#959ca9;margin:0 7px 1px 0}
@@ -165,7 +170,7 @@ time{white-space:nowrap}
 .delivery strong{color:#1d6756}
 .delivery{padding:9px 14px 12px;border-radius:10px;border:1px solid var(--edge)}
 .delivery .actions{justify-content:flex-start;margin-top:9px;gap:8px}
-.delivery button,.detail>button,.line summary{font-size:13px;min-height:30px;padding:4px 9px}
+.delivery button,.detail>button{font-size:13px;min-height:30px;padding:4px 9px}
 [data-open],button[data-task]:not(.task),footer button{border-color:transparent;color:var(--muted)}
 [data-open]{color:var(--accent);padding-right:0}
 [data-file]{background:#f8f9fb}
@@ -186,8 +191,6 @@ time{white-space:nowrap}
 .timeline time{margin-left:auto}
 details{margin:14px 0}
 summary{cursor:pointer;font-weight:600;padding:6px 0}
-.line details{margin:0}
-.line summary{font-size:12px;font-weight:500;min-height:0;padding-block:0}
 .fold{border-top:1px solid var(--edge);padding:5px 0;font-size:13px;margin:0}
 .fold summary{padding:8px 0}
 .fold[open]>summary{margin-bottom:6px}
@@ -335,7 +338,7 @@ dialog input{display:block;width:100%;border-radius:8px;border:1px solid #bfcde0
 }
 @media(max-width:360px){
  header{padding-inline:10px;gap:4px}
- #opsRoom[data-page=team] .op-canvas{margin-inline:-10px}
+ #opsRoom[data-page=run] .op-canvas{margin-inline:-10px}
  .brand{width:36vw}
  #refresh{padding:5px}
  #totals button{padding-inline:1px;gap:3px}
@@ -367,7 +370,6 @@ dialog input{display:block;width:100%;border-radius:8px;border:1px solid #bfcde0
 @media(prefers-reduced-motion:reduce){
  #toggleProjects svg,.project-item [data-project]>svg:last-child{transition:none}
 }
-.usage{font-variant-numeric:tabular-nums}
 #missing button{margin-left:6px}
 #pages{padding:16px 3px 3px;border-top:1px solid var(--edge);gap:5px}
 #pages button{padding:10px 12px;gap:11px;white-space:nowrap}
@@ -455,7 +457,6 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
  #dashboard{overflow:visible}
  #pages button{flex:1;justify-content:center;padding:6px 0;font-size:13px}
  #pages small,#pages svg{display:none}
- #pages button[data-page=team]{flex:1.3}
  .top{grid-template-columns:1fr}
  #dashboard section.panel{margin-top:12px}
  .hero{padding:16px 16px 0}
@@ -574,8 +575,7 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
 .timing{padding:13px 16px;display:grid;gap:6px}
 .timing strong{font-size:14px}
 .timingTotals{color:#343f59;font-weight:600}
-.timing+.timing,.timing+.usage{border-top:1px solid var(--edge)}
-.execution .usage{margin:0;background:#f7f9fc;color:#48556d;padding:10px 16px;line-height:1.7}
+.timing+.timing{border-top:1px solid var(--edge)}
 .stageBars{display:grid;gap:6px 24px;grid-template-columns:repeat(2,minmax(0,1fr));margin:4px 0}
 .stage{display:flex;align-items:center;gap:10px;color:#414d66}
 .stage span{font-size:12px;min-width:88px;max-width:55%}
@@ -608,7 +608,7 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
 .previousFinding{background:#f6f8fb;color:#45516a;border-radius:7px;padding:9px 12px;margin:0 0 9px}
 @container(max-width:530px){
  .stageBars{grid-template-columns:minmax(0,1fr)}
- .timing,.execution .usage{padding:10px 12px}
+ .timing{padding:10px 12px}
  .issueChain summary small{display:block;margin:3px 0 0 13px}
  .issueChain ol{padding-inline:14px}
  .issueChain li{padding-left:11px}
@@ -630,3 +630,8 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
 .contextReport dt,.contextReport small{font-size:12px;color:var(--muted);font-weight:400}
 .contextReport dd{font-weight:600;font-variant-numeric:tabular-nums}
 .contextReport p{margin-top:8px}
+
+.advice{margin:12px 0;padding:14px;border:1px solid var(--edge);border-radius:12px;background:#f8faff;overflow-wrap:anywhere}
+.adviceRow{padding:9px 0;border-top:1px solid var(--edge);font-variant-numeric:tabular-nums}
+.adviceRow small{display:block;color:var(--muted)}
+.advice p{margin:5px 0 9px;font-size:13px}

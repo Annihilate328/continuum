@@ -1,5 +1,6 @@
-"""Combine the two locally built and tested 1.3 archives in a new release directory."""
+"""Combine the two locally built and tested 1.4 archives in a new release directory."""
 import argparse
+import json
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,8 +19,10 @@ def package(program, skill, output):
                  for p in root.rglob('*') if p.is_file()}
     guide = Path(__file__).with_name('quickstart.txt').read_text(encoding='utf8')
     files['快速开始.txt'] = guide.replace('\n', '\r\n').encode('utf-8-sig')
+    index = dict(version='1.4', files={k:sha256(v).hexdigest() for k,v in files.items()})
+    files['INSTALL.json'] = json.dumps(index, sort_keys=True, indent=2).encode()
     output.mkdir(exist_ok=False)
-    combined = output / 'Continuum-Windows-x64-1.3.zip'
+    combined = output / 'Continuum-Windows-x64-1.4.zip'
     with ZipFile(combined, 'x') as archive:
         for name, raw in sorted(files.items()):
             info = ZipInfo(name)
@@ -29,7 +32,7 @@ def package(program, skill, output):
         if archive.namelist() != sorted(files) or any(
                 archive.read(name) != raw for name, raw in files.items()):
             raise ValueError('一体包回读失败。')
-    standalone = output / 'Continuum-Skill-1.3.zip'
+    standalone = output / 'Continuum-Skill-1.4.zip'
     standalone.write_bytes(skill.read_bytes())
     with ZipFile(standalone) as archive:
         expected = {k[7:]: content for k, content in files.items() if k.startswith('skills/')}

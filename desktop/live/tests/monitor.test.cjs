@@ -163,12 +163,8 @@ test('Native plans, receipts and blocked work stay distinct and escaped', () => 
   assert.match(render({...plan,planned:[],gaps:[]},'running'),/主控直接核验/);
 });
 
-test('Known usage is summed without turning absent receipts into zero', () => {
-  const usage = require('node:vm').runInNewContext(
-    js.slice(js.indexOf('function jobUsage('),js.indexOf('function jobLine(')) + '\njobUsage');
-  assert.match(usage([],true),/原生协作.*Token 用量不可用/);
-  assert.match(usage([{used:5,cached:7},{used:4,cached:1},{}]),/非缓存 9 · 缓存 8 tokens · 1 个回合数据不全/);
-  assert.match(usage([{used:0,cached:null}]),/非缓存 0 · 缓存 待核对/);
+test('No usage summary', () => {
+  assert.doesNotMatch(js,/function jobUsage\(/);
 });
 
 test('Timeline labels distinguish host duration and registration age', () => {
@@ -251,7 +247,7 @@ function detailRenderer() {
   const clip = (a,b) => js.slice(js.indexOf(a),js.indexOf(b));
   const render = require('node:vm').runInNewContext(
     clip('const esc =','let group =') + 'const state={demo:false};\n' + clip('const threadLink =','const elapsed =') +
-    clip('function jobUsage(', 'const cards =') + '\ndetailMarkup', {Visual:{icon:()=>''}});
+    clip('function jobLine(', 'const cards =') + '\ndetailMarkup', {Visual:{icon:()=>''}});
   return render;
 }
 
@@ -274,23 +270,8 @@ test('The current issue and its prior draft remain visible while a candidate is 
   assert.doesNotMatch(html,/NaN|未用子回合|<next>|<earlier>/);
 });
 
-test('Partial host readings stay visible without entering the token total', () => {
-  const {jobUsage,jobLine} = require('node:vm').runInNewContext(
-    js.slice(js.indexOf('function jobUsage('), js.indexOf('function testReport(')) +
-    '\n({jobUsage,jobLine})', {label:String});
-  const incomplete = ['unknown','failed'].map(status =>
-    ({status, used:null, cached:null, partial:{used:20,cached:5}}));
-  const only = jobUsage(incomplete);
-  assert.match(only,/非缓存 待核对 · 缓存 待核对.*2 个回合用量未确认/);
-  assert.doesNotMatch(only,/非缓存 40|缓存 10/);
-  const mixed = jobUsage([...incomplete, {used:7,cached:0}, {}]);
-  assert.match(mixed,/非缓存 7 · 缓存 0 tokens · 1 个回合数据不全.*2 个回合用量未确认/);
-  for (const job of incomplete) {
-    assert.match(jobLine(job),/用量未确认.*部分读数.*非缓存 20 · 缓存 5 tokens/);
-  }
-  assert.match(jobLine({...incomplete[0],partial:{used:0,cached:null}}),/非缓存 0 · 缓存 待核对/);
-  assert.match(jobUsage([{status:'running',used:2,cached:1}]),/进行中/);
-  assert.doesNotMatch(jobUsage([{status:'completed',used:2,cached:1}]),/未确认|进行中/);
+test('No usage breakdown', () => {
+  assert.doesNotMatch(js,/已记录用量|非缓存|用量未确认/);
 });
 
 test('Version details are opt-in and distinguish missing data, untracked and partial changes', () => {

@@ -22,11 +22,14 @@ def register(path, cmd):
     if add and 'initial' in cmd:
         fields.add('initial')
         initial = cmd['initial']
-        require(type(initial) is dict and initial.keys() == {'models','context','repair'}, '请核对初始设置。')
+        require(type(initial) is dict and initial.keys() in ({'models','repair'},{'models','context','repair'}), '请核对初始设置。')
     require(set(cmd) == (fields if add else
             {'action','project_id','created_at','previous','name'}) and type(cmd['name']) is str,
             '请核对项目名称和目录。')
     root = folder(cmd['root'].strip()) if add and isinstance(cmd['root'], str) else None
+    if root:
+        import workspaces
+        workspaces.external_project(Path(root))
     name = cmd['name'].strip() or (Path(root).name if root else '')
     require(0 < len(name) <= 100 and all(c.isprintable() for c in name), '项目名称需为 1 到 100 个可见字符。')
     with closing(store._connect(path)) as db, db:
@@ -46,6 +49,8 @@ def register(path, cmd):
                 project = store._require(db, 'projects', id=pid)
                 base = dict(project_id=pid, created_at=project['created_at'])
                 for key in ('models','context'):
+                    if key not in initial:
+                        continue
                     agent_models.apply_preference(db, dict(base, revision=0, **{key:initial[key]}))
                 if initial['repair'] is not None:
                     import retry_policy

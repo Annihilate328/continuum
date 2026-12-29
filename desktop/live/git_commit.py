@@ -22,7 +22,7 @@ LIFETIME = 600
 
 
 def idle(server, project):
-    require(server.db.resolve()==ws.ROOT/'records/live/control.db' and server.server_port==18769 and
+    require(server.db.resolve()==ws.DATA/'live/control.db' and server.server_port==18769 and
             server.access.get('project_id')==project, "该项目未开通本机 Git 写入。")
     with jobs._transaction(server.db) as conn:
         data=orchestrator.data_in(conn)
@@ -147,7 +147,7 @@ def changed_paths(repo,parent,tree):
 def stage_objects(repo, temp, blobs, *, write):
     """Give Git only approved bytes, never unverified worktree paths or filters."""
     base=ws.directory(Path(temp))
-    require(base.parent==ws.ROOT/'records/live' and base.name.startswith('git-index-'),
+    require(base.parent==ws.DATA/'live' and base.name.startswith('git-index-'),
             '只允许在本次独立索引目录核对。')
     paths=[]
     args=['hash-object','--no-filters','--stdin-paths']
@@ -158,7 +158,7 @@ def stage_objects(repo, temp, blobs, *, write):
         with file.open('xb') as stream:
             stream.write(body)
         require(ws.read(file)==body,'独立副本与确认内容不符。')
-        paths.append(file.relative_to(ws.ROOT).as_posix())
+        paths.append(Path(os.path.relpath(file, ws.ROOT)).as_posix())
     output=repo.run(*args,data=('\n'.join(paths)+'\n').encode('ascii'),timeout=25)
     values=output.decode('ascii').splitlines()
     require(len(values)==len(blobs) and all(git.oid(v) for v in values),'请核对实际文件对象数量和编号。')
@@ -172,7 +172,7 @@ def publish_local(server, repo, summary, blobs, signature):
     task=(summary['receipt'] or {}).get('task')
     project=summary['project']
     ident=identity(repo)
-    folder=ws.directory(ws.ROOT/'records/live')
+    folder=ws.directory(ws.DATA/'live')
     # Separate index built from the verified parent. No checkout, no add, no patch to the user's index.
     with tempfile.TemporaryDirectory(prefix='git-index-',dir=folder) as tmp:
         extra={'GIT_INDEX_FILE':str(Path(tmp)/'index')}

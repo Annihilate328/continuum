@@ -18,10 +18,10 @@ using Microsoft.Web.WebView2.WinForms;
 
 [assembly: AssemblyTitle("Continuum")]
 [assembly: AssemblyProduct("Continuum")]
-[assembly: AssemblyDescription("Continuum 1.3")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
-[assembly: AssemblyInformationalVersion("1.3.0")]
+[assembly: AssemblyDescription("Continuum 1.4")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyInformationalVersion("1.4.0")]
 
 internal static class Desktop
 {
@@ -164,7 +164,7 @@ internal static class Desktop
     private static bool Identity(Dictionary<string, object> response)
     {
         return (string)response["workspace"] == Workspace && (string)response["service"] == "Continuum"
-            && (int)response["api"] == 14;
+            && (int)response["api"] == 15;
     }
 
     internal static bool Available()
@@ -202,7 +202,7 @@ internal sealed partial class Workbench : Form
 
     internal Workbench(EventWaitHandle signal)
     {
-        Text = Desktop.Demo ? "Continuum 1.3 · 演示工作台" : "Continuum 1.3 · 工作台";
+        Text = Desktop.Demo ? "Continuum 1.4 · 演示工作台" : "Continuum 1.4 · 工作台";
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -255,9 +255,9 @@ internal sealed partial class Workbench : Form
             ready = await core.ExecuteScriptAsync(
                 "document.querySelector('#title')?.textContent.trim() === '运行总览' && " +
                 "Array.from(document.querySelectorAll('#opsNav button'), b => b.dataset.page).join(',') === " +
-                "'monitor,tokens,alerts' && !!document.querySelector('#home[data-page=home]') && " +
+                "'monitor,alerts' && !!document.querySelector('#home[data-page=home]') && " +
                 "Array.from(document.querySelectorAll('#pages button'), b => b.dataset.page).join(',') === " +
-                "'overview,task,team,run,versions,settings' && " +
+                "'overview,task,run,versions,settings' && " +
                 "!!document.querySelector('#opsRoom[data-page=monitor] .op-kpi[data-page=agents]')?.offsetWidth && " +
                 "location.hash === '#monitor'");
             if (ready == "true") break;
@@ -295,7 +295,8 @@ internal sealed partial class Workbench : Form
     {
         if (String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()))
             throw new Exception("未检测到 WebView2 Runtime。");
-        string profile = Desktop.Root;
+        string profile = String.Equals(Path.GetFileName(Desktop.Root), "Continuum.app", StringComparison.OrdinalIgnoreCase)
+            ? Path.GetDirectoryName(Desktop.Root) : Desktop.Root;
         foreach (var name in new [] {"records", "window"}) {
             profile = Path.Combine(profile, name);
             if ((Directory.CreateDirectory(profile).Attributes & FileAttributes.ReparsePoint) != 0)

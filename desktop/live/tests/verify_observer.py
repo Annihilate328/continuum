@@ -22,14 +22,13 @@ def check_usage():
                used=20, input_tokens=12, output_tokens=8, cached=5, receipts={})
     for status, receipts in [('unknown', {}), ('failed', {'finished': {'reconciled': True}})]:
         row = observer.compact(dict(job, status=status, receipts=receipts), [], 'test')
-        assert row['used'] is None and row['cached'] is None
-        assert row['partial'] == {'used': 20, 'cached': 5}
+        assert 'used' not in row and 'cached' not in row and row['partial'] is True
         assert not {'result', 'receipts', 'thread_id', 'turn_id'}.intersection(row)
     for status in ('completed', 'failed', 'running'):
         row = observer.compact(dict(job, status=status), [], 'test')
-        assert row['used'] == 20 and row['cached'] == 5 and not row.get('partial')
+        assert 'used' not in row and 'cached' not in row and not row.get('partial')
     absent = observer.compact(dict(job, status='failed', turn_id=None), [], 'test')
-    assert absent['used'] is None and absent['cached'] is None and not absent.get('partial')
+    assert 'used' not in absent and 'cached' not in absent and not absent.get('partial')
 
 
 def check_activity(data, runs, pid):
@@ -143,13 +142,9 @@ def verify():
                     report = nodes[name]['latest']
                     assert report['actual'] == job['receipts'].get('thread',{}).get('model')
                     assert report['requested'] == job['model']
-                    if job['status'] == 'unknown' or job['receipts'].get('finished', {}).get('reconciled'):
-                        assert report['used'] is None and report['cached'] is None
-                        assert report['partial'] == {k:job[k] for k in ('used','cached')}
-                    elif job['status'] == 'failed' and not job['turn_id']:
-                        assert report['used'] is None and report['cached'] is None
-                    else:
-                        assert report['cached'] == job['cached'] and report['used'] == job['used']
+                    assert 'used' not in report and 'cached' not in report
+                    assert report['partial'] == (job['status'] == 'unknown' or bool(
+                        job['receipts'].get('finished', {}).get('reconciled')))
                     assert not {'result','receipts','thread_id','turn_id'}.intersection(report)
         assert request('observe?task=a&task=b')[0] != 200
         for path in ('run', 'command', 'creation', 'control', 'setup', 'plan', 'dispatch', 'goal', 'flow',

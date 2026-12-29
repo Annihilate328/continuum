@@ -173,7 +173,7 @@ def check_receipt(path):
     return data
 
 
-def connect(project, request_id, *, observe=False, once=None, confirmed=False):
+def connect(project, request_id, *, skill_call=False, observe=False, once=None, confirmed=False):
     """Only the trusted installation can supply the companion, never the project or PATH."""
     skill = Path(__file__).resolve().parents[1]
     root = skill.parent.parent
@@ -203,7 +203,23 @@ def connect(project, request_id, *, observe=False, once=None, confirmed=False):
     call = subprocess.run(command, cwd=runtime, input=payload, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if call.returncode:
         raise ValueError(call.stderr.decode("utf8", errors="replace").strip() or "请核对配套程序回执")
-    return dict(json.loads(call.stdout), available=True, program=str(program), guide=str(guide))
+    result = dict(json.loads(call.stdout), available=True, program=str(program), guide=str(guide))
+    if skill_call and result.get("status") in ("active", "running") and not result.get("paused"):
+        # Monitoring failure must not discard a successful registration.
+        watch = runtime / "native_watch.py"
+        result["native"] = dict(active=False, state="unavailable")
+        if watch.is_file() and watch.resolve() == watch:
+            try:
+                auto = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", str(watch), "follow",
+                                       "--project", str(project)], cwd=runtime, stdin=subprocess.DEVNULL,
+                                      capture_output=True, timeout=45)
+                if not auto.returncode:
+                    state = json.loads(auto.stdout)
+                    if state.get("project") == result.get("project") and state.get("owner") == os.getenv("CODEX_THREAD_ID"):
+                        result["native"] = state
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return result
 
 
 def main():
@@ -233,6 +249,7 @@ def main():
     lookup.add_argument("--name")
     link = cmds.add_parser("connect", help="只读核对同源配套程序与项目，指定请求编号时登记原生任务")
     link.add_argument("project", type=Path, help="项目绝对路径")
+    link.add_argument("--skill", action="store_true", help="主控调用 Skill，跟随当前对话并提醒上下文")
     link.add_argument("--request-id", help="同一原生任务重试时复用，目标从标准输入读取")
     context = link.add_mutually_exclusive_group()
     context.add_argument("--observe-context", action="store_true")
@@ -240,7 +257,7 @@ def main():
     link.add_argument("--confirmed", action="store_true")
     args = parser.parse_args()
     if args.command == "connect":
-        print(json.dumps(connect(args.project, args.request_id, observe=args.observe_context,
+        print(json.dumps(connect(args.project, args.request_id, skill_call=args.skill, observe=args.observe_context,
                                  once=args.handoff_once, confirmed=args.confirmed), ensure_ascii=True))
         return 0
     if args.command == "resolve":

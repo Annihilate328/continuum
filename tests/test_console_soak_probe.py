@@ -18,11 +18,11 @@ class ConsoleSoakTests(unittest.TestCase):
             for result in results:
                 self.assertTrue(result["ok"], result)
                 self.assertEqual({k: result[k] for k in
-                                  ("projects", "agents", "transfers", "tokens", "alerts")},
-                                 dict(projects=3, agents=6, transfers=2, tokens=43200, alerts=4))
+                                  ("projects", "agents", "transfers", "alerts")},
+                                 dict(projects=3, agents=6, transfers=2, alerts=4))
                 self.assertGreater(result["bytes"], 0)
                 self.assertGreater(result["latency_us"], 0)
-                self.assertEqual(set(result), set("ok latency_us bytes projects agents transfers tokens alerts issues".split()))
+                self.assertEqual(set(result), set("ok latency_us bytes projects agents transfers alerts issues".split()))
             with patch.object(probe, "_request", side_effect=OSError("sensitive")):
                 result = sample()
                 self.assertFalse(result["ok"])
@@ -36,13 +36,13 @@ class ConsoleSoakTests(unittest.TestCase):
             data["workspace"] = "sensitive"
             data["projects"][0]["ops"][0]["monitoring"]["lastReading"]["used"] = 1
             data["projects"][1]["ops"][0]["agents"][0]["thread"] = data["projects"][0]["ops"][0]["agents"][0]["thread"]
-            data["projects"][2]["ops"][0]["usage"][0]["total"] = 0
+            data["projects"][2]["ops"][0]["usage"] = []
             return json.dumps(data).encode()
         with probe.probe() as sample:
             with patch.object(probe, "_request", side_effect=corrupt):
                 result = sample()
             self.assertFalse(result["ok"])
-            self.assertTrue({"identity", "reading", "agents", "tokens"} <= set(result["issues"]))
+            self.assertTrue({"identity", "reading", "agents", "shape"} <= set(result["issues"]))
             self.assertNotIn("sensitive", str(result))
             self.assertTrue(sample()["ok"])
 

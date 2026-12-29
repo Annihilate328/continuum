@@ -114,14 +114,12 @@ def render(rows, notes, summary):
         batch = [slots[i] for i in range(hour*60, (hour+1)*60) if i in slots]
         success = sum(r["ok"] for r in batch)
         times = [r["latency_us"] for r in batch if r["ok"]]
-        readings = [r["tokens"] for r in batch if r["ok"] and _num(r.get("tokens"))]
         if times:
             points.append((hour, _quantile(times,.95)/1000))
-        mean = f"{sum(readings)/len(readings):,.1f}" if readings else "—"
         hours.append(f'<tr><td>{esc_time(hour*60)}</td><td>{_pct(success,len(batch))}</td>'
                      f'<td>{success}</td><td>{len(batch)-success}</td><td>{60-len(batch)}</td>'
                      f'<td>{_value(_quantile(times,.5))}</td><td>{_value(_quantile(times,.95))}</td>'
-                     f'<td>{_value(max(times, default=None))}</td><td>{mean}</td></tr>')
+                     f'<td>{_value(max(times, default=None))}</td></tr>')
     # 每小时独立柱，缺测不连线。
     ymax = max(1, max((v for _, v in points), default=0))
     bars = "".join(f'<rect x="{42+i*14}" y="{150-110*v/ymax:.2f}" width="9" '
@@ -132,7 +130,7 @@ def render(rows, notes, summary):
              f'<text x="42" y="173">0h</text><text x="365" y="173">24h</text>'
              f'<text x="685" y="173">48h</text></svg>')
     labels = dict(request="请求失败", agents="分工", owner="主控", scope="任务归属", status="状态",
-                  alerts="告警", tokens="用量", transfer="接管", reading="读数", shape="结构",
+                  alerts="告警", transfer="接管", reading="读数", shape="结构",
                   identity="服务身份", projects="项目")
     windows = []
     for a,b,restored in _episodes(slots,start):
@@ -182,7 +180,7 @@ th{{background:#f0f5f6}}.scroll{{overflow:auto}}svg{{width:100%;max-height:240px
 article{{border-left:3px solid #31877f;padding:10px 14px;margin:10px 0;background:#f5f8f8}}footer{{color:#526b7e;font-size:13px}}ul{{padding-left:22px}}
 @media print{{body{{background:white}}main{{padding:0}}section{{break-inside:avoid}}}}
 </style></head><body><main><header><small>CONTINUUM · 本机可靠性</small><h1>控制台 48 小时可靠性体检</h1>
-<p>仅观测一套隔离的本机服务。三项目为固定样例，Token 值用于核对数据一致性。</p><p>计划窗口 {esc_time(0)} 至 {esc_time(2880)}</p><b class="badge">{state}</b></header>
+<p>仅观测一套隔离的本机服务。三项目为固定样例。</p><p>计划窗口 {esc_time(0)} 至 {esc_time(2880)}</p><b class="badge">{state}</b></header>
 <div class="grid">{cards}</div>
 <section><h2>开头和最后 6 小时，响应有何变化？</h2>
 <p>成功请求 P95 从 <b>{_value(first)}</b>（{len(early)} 次）到 <b>{_value(last)}</b>（{len(late)} 次）。{trend}</p>
@@ -193,7 +191,7 @@ article{{border-left:3px solid #31877f;padding:10px 14px;margin:10px 0;backgroun
 <section><h2>缺采样窗口</h2><ul>{''.join(gaps) or '<li>无缺采样</li>'}</ul><p>无效行 {invalid}，重复分钟或序号 {duplicates}。缺口不计为成功。</p></section>
 <section><h2>主控复核与诊断建议</h2>{''.join(note_html) or '<p>尚无复核结论。</p>'}
 <p>建议核对失败窗口的服务日志、响应延迟及缺采样原因，修复后复测。</p></section>
-<section><h2>逐小时记录</h2><p>按首个样本起的 48 小时统计。成功探测中有 {sum(v >= 100000 for v in latencies)} 次耗时达到 100 毫秒。此阈值用于排查。</p><div class="scroll"><table><thead><tr><th>小时起点</th><th>可用率</th><th>成功</th><th>失败</th><th>缺采样</th><th>P50</th><th>P95</th><th>峰值</th><th>Token 均值</th></tr></thead><tbody>{''.join(hours)}</tbody></table></div></section>
+<section><h2>逐小时记录</h2><p>按首个样本起的 48 小时统计。成功探测中有 {sum(v >= 100000 for v in latencies)} 次耗时达到 100 毫秒。此阈值用于排查。</p><div class="scroll"><table><thead><tr><th>小时起点</th><th>可用率</th><th>成功</th><th>失败</th><th>缺采样</th><th>P50</th><th>P95</th><th>峰值</th></tr></thead><tbody>{''.join(hours)}</tbody></table></div></section>
 <section><h2>测试边界</h2><p>本报告仅反映隔离控制台的观察接口与合成数据。可用率按已观测分钟计算，延迟仅统计成功请求，分位数使用最近秩法。完整覆盖仍需核对链摘要、序号与时间连续性。交接和审批须独立验收，不能由本报告证明。</p></section>
 <footer>末次样本链摘要前缀 · {digest} · 无外部资源</footer></main></body></html>"""
     return html.encode("utf-8")

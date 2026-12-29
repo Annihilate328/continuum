@@ -57,10 +57,14 @@ async function request(path, body, options = {}) {
   if (workspace && (!/^[0-9a-f]{64}$/.test(workspace) || (linked && workspace !== linked)))
     throw Error('任务链接属于其他工作区，请核实原入口。');
   if (workspace) headers['X-Continuum-Workspace'] = workspace;
+  if (options.viewRevision) headers['X-Continuum-View'] = options.viewRevision;
+  if (options.liveCursor) headers['X-Continuum-Live'] = options.liveCursor;
   if (body) headers['Content-Type'] = 'application/json';
   const reply = await fetch('/api/' + path, {method:body ? 'POST' : 'GET', headers,
     body:body && JSON.stringify(body), cache:'no-store', ...options});
   const data = await reply.json();
+  if (reply.ok && path.startsWith('observe') && !data.unchanged)
+    data.viewRevision = reply.headers.get('X-Continuum-View');
   if (workspace && (reply.status === 403 || (path.startsWith('observe') && reply.ok && data.workspace !== workspace)))
     throw Error('无法确认此工作区，请核对工作区和端口。');
   if (!reply.ok) throw Object.assign(Error(data.error || '无法核对本机记录，请刷新。'), {status:reply.status});
@@ -252,31 +256,9 @@ function update(id, html) {
   if (task || filter) [...box.children].find(el => task ? el.dataset.task === task : el.dataset.filter === filter)?.focus({preventScroll:true});
 }
 
-function jobUsage(jobs, native) {
-  if (!jobs.length && !native) return '';
-  if (!jobs.length && native) return '<p class="line usage">原生协作 · 分工按登记显示，缺少宿主回执，Token 用量不可用</p>';
-  const recorded = jobs.filter(j => !j.partial);
-  const sum = key => {
-    const values = recorded.map(j => j[key]).filter(Number.isFinite);
-    return values.length ? values.reduce((n,v) => n+v,0).toLocaleString('zh-CN') : '待核对';
-  };
-  const missing = recorded.filter(j => j.used == null || j.cached == null).length;
-  const partial = jobs.length - recorded.length;
-  const notes = [`已记录用量 · 非缓存 ${sum('used')} · 缓存 ${sum('cached')} tokens`];
-  if (missing) notes.push(missing+' 个回合数据不全');
-  notes.push('两项齐全 '+(recorded.length-missing)+'/'+jobs.length+' 个回合');
-  if (partial) notes.push(partial+' 个回合用量未确认，部分读数未计入汇总');
-  if (recorded.some(j => j.status === 'running')) notes.push('进行中的回合用量仍会变化');
-  return `<p class="line usage">${notes.join(' · ')}</p>`;
-}
-
-function jobLine(job, open=false) {
+function jobLine(job) {
   const actual = job.actual ? modelReport(job.actual, job.effort) : '暂无宿主回执';
-  const tokens = n => Number.isFinite(n) ? n.toLocaleString('zh-CN') : '待核对';
-  const counts = job.partial || job;
-  const caption = job.partial ? '用量未确认 · 部分读数' : '用量';
-  return `<div class="line">实报 ${actual} <span>·</span> 请求 ${label(job.requested)}
-    <details ${open ? 'open' : ''}><summary>${caption}</summary><small>非缓存 ${tokens(counts.used)} · 缓存 ${tokens(counts.cached)} tokens</small></details></div>`;
+  return `<div class="line">实报 ${actual} <span>·</span> 请求 ${label(job.requested)}</div>`;
 }
 
 function testReport(check, prefix='') {
@@ -291,26 +273,33 @@ function testReport(check, prefix='') {
 
 function nativeTeam(team, status) {
   const gaps = team.gaps.join('、');
+  const repair=team.unresolved?.length && status!=='cancelled';
   const stage = status === 'cancelled' ? '已取消' : team.restriction ? '验收受限' :
+    team.needs_check ? '待补独立检查' : repair ? '待修复退回分工' :
     team.pending ? '待回收' : gaps ? '待独立验收' : !team.planned.length ? '主控核验' :
     status === 'completed' ? '独立检查已登记' : '待主控结案';
   const early = new Set(team.profile?.before_cutoff || []);
   const historical = a => early.has(a.id) || (a.status==='accepted' && a.basis && team.basis &&
-    ['test','review','security'].includes(a.role) && a.basis!==team.basis);
+    (a.kind==='check' || team.kinds?.[a.role]==='check' || ['test','review','security'].includes(a.role)) && a.basis!==team.basis);
   const agents = team.agents.map(a =>
     `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>
       ${historical(a) && a.status==='accepted' ? '<span class="pill">历史验收</span>' : pill(a.status)}</div>
       ${historical(a) ? `<p class="gap">${early.has(a.id)?'早于最近变更或上游裁决':'检查版本与当前依据不一致'}，不能作为当前版本的验收依据。</p>` : ''}
+      ${a.owner?`<p>派发方　${esc(a.parent || a.owner)}${a.depends?.length?' · 前置分工 '+esc(a.depends.join('、')):''}${a.retry_of?' · 退回轮次 '+esc(a.retry_of):''}</p>`:''}
       <p>${threadLink(a.thread,'子对话') || esc(a.thread)} · 同标识登记 ${esc(a.registrations ?? '未知')} 次 · 登记模型 ${modelReport(a.model,a.reasoning)}</p>
       ${a.basis ? `<p>检查版本 <code>${esc(a.basis)}</code></p>` : ''}
       ${a.report || a.decision ? `<details data-fold="agent-${esc(a.id)}"><summary>查看依据与裁决</summary>
         <p>子 Agent 回报　${esc(a.report || '未提供')}</p><p>主控裁决　${esc(a.decision || '待核对')}</p></details>` : ''}
     </li>`).join('');
   return `<section class="note nativeTeam"><div class="bar"><strong>原生分工 · 主控登记</strong>
-    <span class="pill ${status==='cancelled'?'':team.restriction||gaps?'issue':team.pending?'live':'done'}">${stage}</span></div>
+    <span class="pill ${status==='cancelled'?'':team.restriction||team.needs_check||repair||gaps?'issue':team.pending?'live':'done'}">${stage}</span></div>
+    ${team.owner?`<p>任务主控　${threadLink(team.owner,'打开主控对话') || esc(team.owner)}</p>`:''}
+    ${team.origin?`<p>来源对话　${threadLink(team.origin,'打开来源对话') || esc(team.origin)}</p>`:''}
     ${team.plans.map(p=>`<p><b>${esc(p.label)}</b>　${esc(p.reason)}</p>`).join('')}
     ${status==='cancelled' ? '' : team.planned.length ? `<div class="roleChecks">${team.planned.map(label=>
-      `<span class="${team.gaps.includes(label)?'needed':'recorded'}">${esc(label)} · ${team.gaps.includes(label)?'待核实':'已登记'}</span>`).join('')}</div>` : '<p>主控直接核验</p>'}
+      `<span class="${team.gaps.includes(label)?'needed':'recorded'}">${esc(label)} · ${team.gaps.includes(label)?'待核实':'已登记'}</span>`).join('')}</div>` : team.needs_check ? '' : '<p>主控直接核验</p>'}
+    ${team.needs_check && status!=='cancelled'?'<p class="gap">已派发分工，尚未登记必需的独立检查职责。</p>':''}
+    ${repair?`<p class="gap">退回后尚未验收修复的分工　${esc(team.unresolved.join('、'))}</p>`:''}
     ${team.restriction ? `<p class="gap">受限原因　${esc(team.restriction)}</p>` : ''}
     ${gaps && status !== 'cancelled' ? `<p class="gap">尚缺有效回执　${esc(gaps)}</p>` : ''}
     ${team.profile?.hint && !['cancelled','completed','paused'].includes(status) ? `<p>${esc(team.profile.hint)}</p>` : ''}
@@ -378,7 +367,14 @@ function investigationTrail(items) {
     }).join('')}</section>`;
 }
 
-function contextReport(view, pref) {
+function contextSummary(view) {
+  if (!view.policy?.context) return '';
+  const {context,revision}=view.policy;
+  if (revision===0 && !choice(view)?.linked) return '随 Skill 动态提醒 · 任务交接关闭';
+  return modes[context.mode] + (context.mode==='off' ? '' : ' · 提醒 '+context.warn+'%');
+}
+
+function contextReport(view, project=view) {
   const c = view.context, last = view.lastReading, t = view.transfer;
   const reason = {below:'低于提醒阈值', notice:'仅提醒', confirm:'等待本次确认', permission:'没有建聊许可',
     unavailable:'读数不可核实', checkpoint:'待核实交接条件', ready:'待核实交接条件', finish:'可以直接收尾',
@@ -387,7 +383,7 @@ function contextReport(view, pref) {
   const errors = {compaction:'压缩后尚无新读数', replay:'旧读数重复上报', turn:'无法核对当轮归属',
     awaiting_count:'尚无当轮读数', host:'宿主不可用', hook:'信号缺失或失效', reading:'读数过期或无效'};
   const stage = {frozen:'已停写，待接管',accepted:'已接管',transferred:'交付已回读',released:'原主控已恢复'};
-  const expected = pref ? ({off:'关闭',notice:'仅提醒',ask:'交接前确认',auto:'授权内自动交接'}[pref.mode] || '未知') : '未知';
+  const expected = contextSummary(project) || '未知';
   const current = c ? c.action==='unavailable' ? '无法采样' : c.trigger==='PostToolUse' ? '收到 Hook 信号' : '阶段检查' : '未知';
   const why = c ? (errors[c.detail] || reason[c.reason] || '未知') : '没有检查记录';
   const metric = last?.window ? (100*last.used/last.window).toFixed(1)+'%' : '未知';
@@ -420,7 +416,7 @@ function detailMarkup(view) {
       <button data-copy>复制任务链接</button><button data-back>返回列表</button></div></div><h2>${esc(row.headline || row.title)}</h2>`];
   const closed = bucket(row.status)==='done';
   const needsReview = !closed && (d.manual || row.status==='approval');
-  if (d.monitoring || d.native) body.push(contextReport(d.monitoring || {},view.policy?.context));
+  if (d.monitoring || d.native) body.push(contextReport(d.monitoring || {},view));
   if (d.stop || needsReview) body.push(`<section class="hold">${icon('warning',18)}
     <div><strong>${closed ? '历史停止原因' : d.manual ? '等待人工审核' : row.status==='approval' ? '等待确认' : '任务已停止'}</strong>
     <p>${esc(d.stop)}</p>${needsReview ? '<p>请在原对话核对依据并说明调整意见。更改策略不会重启任务。</p>' : ''}
@@ -439,9 +435,9 @@ function detailMarkup(view) {
       ${changes.map(item => `<p>${labels[item.change]} · ${esc(item.name)}</p>`).join('')}</details>`);
   }
   body.push(repairSignal(d, row.status));
-  if (d.profile || d.team?.profile || d.jobs.length || d.native) {
+  if (d.profile || d.team?.profile) {
     body.push(`<section class="execution">${d.profile ? timingProfile(d.profile) : ''}
-      ${d.team?.profile ? timingProfile(d.team.profile) : ''}${jobUsage(d.jobs,d.native)}</section>`);
+      ${d.team?.profile ? timingProfile(d.team.profile) : ''}</section>`);
   }
   if (d.team) body.push(nativeTeam(d.team, row.status));
   else if (d.native) body.push('<p class="line">旧版原生任务未记录分工计划，独立验收状态未知。</p>');
@@ -645,13 +641,12 @@ function overview(rows) {
 function displaySection(force) {
   const p = choice(), error = state.linkError || missing;
   const home = section==='home', room = ControlRoom.has(section);
-  ControlRoom.render(section,state);
   $('landing').hidden = !home;
   $('home').setAttribute('aria-current',String(home));
   $('path').hidden = home || room;
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
-  document.title = [pageNames[section],p?.name,'Continuum 1.3'].filter(Boolean).join(' · ');
+  document.title = [pageNames[section],p?.name,'Continuum 1.4'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));
@@ -664,14 +659,16 @@ function displaySection(force) {
   $('git').hidden = !['overview','versions'].includes(section);
   $('overview').hidden = section!=='overview';
   $('preferences').hidden = section!=='settings';
+  // The graph needs the visible viewport to center its registered controller.
+  ControlRoom.render(section,state);
   if (home) homeView(force);
   else if (tasks) list();
   else if (section==='overview' && p && !error) update('overview',overview(state.tasks));
   else if (section==='settings' && p && !error) {
-    const rule = state.repair?.repair, pref = state.policy?.context;
+    const rule = state.repair?.repair, pref = contextSummary(state);
     const descriptions = {models: Object.entries(state.preference?.models || {}).map(([k,v])=>esc(state.roles[k])+' · '+label(v)).join('　'),
       editRepair:rule && `${state.repair.inherited ? '继承全局' : '项目独立'} · 自检 ${rule.checks} 次 · ${rule.turns} 个子回合 · 失败 ${rule.pause} 次暂停`,
-      context:pref && modes[pref.mode] + (pref.mode==='off' ? '' : ' · 提醒 '+pref.warn+'%') +
+      context:pref && esc(pref) +
         (state.lastReading?.window ? ' · 历史读数 '+(100*state.lastReading.used/state.lastReading.window).toFixed(1)+'%' : '')};
     for (const [id,title,glyph] of [['models','Agent 模型','models'],['editRepair','纠错策略','sliders'],['context','上下文与交接','context']]) {
       $(id).hidden = !descriptions[id];
@@ -794,23 +791,36 @@ async function refresh(project=state?.project, task=state?.teamTask ?? state?.de
   clearTimeout(timer);
   if (push) remember();
   const params = new URLSearchParams();
-  if (nextPage==='team' && !project) nextPage='agents';
+  // Older #team links and the project overview both open the scoped monitoring tab.
+  if (nextPage==='team') {
+    nextPage=project?'run':'agents';
+    saved={...saved,runTab:'team'};
+  }
   if (nextPage==='run' && !project) nextPage='monitor';
+  const selectedTab=saved?.runTab ?? (section==='run' && project===state?.project?state?.runTab:null);
+  const runTab=nextPage==='run' && ['watch','meter','timeline'].includes(selectedTab)?selectedTab:'team';
+  const teamView=nextPage==='run' && runTab==='team';
+  const liveTarget=()=>teamView && state && (!state.teamTask || state.teamTask===true)
+    && ControlRoom.selectedLive(state,choice());
+  const idleCursor=t=>t?.state==='active' && t.interval>1 && t.cursor;
   if (ControlRoom.has(nextPage)) { project=null; params.set('operations','1'); }
   else if (nextPage==='home') { project=null; params.set('home','1'); }
   else if (project) params.set('project',project);
   if (task && nextPage==='task') params.set('task',task);
-  if (nextPage==='team') params.set('agents','1');
-  if (project && (nextPage==='overview' || nextPage==='run')) params.set('panel','1');
+  if (teamView || (nextPage==='run' && runTab==='meter')) params.set('agents','1');
+  else if (project && (nextPage==='overview' || nextPage==='run')) params.set('panel','1');
   try {
-    const next = await request('observe?'+params);
+    const polling = !force && !push && !saved && !offline && !missing && !state?.linkError && section===nextPage;
+    const data = await request('observe?'+params, null, polling ? {
+      viewRevision:state?.viewRevision,liveCursor:!document.hidden && idleCursor(liveTarget())
+    } : {});
     if (id !== revision) return;
+    if (data.unchanged && (!polling || !state?.viewRevision || data.revision!==state.viewRevision ||
+        data.workspace!==state.workspace)) throw Error('请重新核实查看服务。');
+    const next = data.unchanged ? state : data;
     if (state?.workspace && next.workspace !== state.workspace) throw Error('查看服务已更换工作区，请核实原入口。');
     const switched = state?.project !== next.project, changed = switched || state?.nonce !== next.nonce;
-    if (nextPage==='run') {
-      const tab=saved?.runTab ?? (switched ? null : state?.runTab);
-      next.runTab=['meter','timeline'].includes(tab) ? tab : 'watch';
-    }
+    if (nextPage==='run') next.runTab=runTab;
     const entered = changed || section !== nextPage || state?.runTab !== next.runTab;
     const absent = (project && project !== next.project) || (nextPage==='task' && task && !next.linkError && task !== next.detail?.id);
     const previousMissing = missing;
@@ -847,9 +857,12 @@ async function refresh(project=state?.project, task=state?.teamTask ?? state?.de
       if (next.project) projectsFolded = false;
     }
     if (nextPage==='task') lastTask = next.linkError ? task : next.detail?.id;
-    if (nextPage==='team') {
+    if (nextPage==='run') {
       const rows=choice(next)?.ops || [];
-      next.teamTask=task && (next.linkError || rows.some(row=>row.id===task)) ? task : null;
+      next.teamTask=task && (task===true || next.linkError || rows.some(row=>row.id===task)) ? task : null;
+      // URL selection wins over prior state, even if an owner has disappeared.
+      next.teamOwner=next.teamTask===true ? (saved && Object.hasOwn(saved,'teamOwner')
+        ? saved.teamOwner : switched ? null : state?.teamOwner) : null;
     }
     if (nextPage==='versions' && (entered || saved?.git)) {
       gitView=saved?.git || {tab:'history'};
@@ -859,7 +872,8 @@ async function refresh(project=state?.project, task=state?.teamTask ?? state?.de
     state = next;
     offline = false;
     if (section!=='home' || changed) cards.clear();
-    render(force);
+    // Keep clocks and alert thresholds live, avoid redrawing unchanged static views.
+    if (!data.unchanged || (!teamView && !['agents','settings','home'].includes(section))) render(force);
     if (entered || previousMissing || absent) nodeStatus();
     if (changed || (trigger && !trigger.isConnected)) {
       closeOptions();
@@ -875,8 +889,12 @@ async function refresh(project=state?.project, task=state?.teamTask ?? state?.de
     const selection = new URLSearchParams();
     if (next.project) selection.set('p', next.project);
     if (section==='task' && lastTask) selection.set('t',lastTask);
-    if (section==='team' && next.teamTask) selection.set('t',next.teamTask);
     if (section==='run' && next.runTab!=='watch') selection.set('tab',next.runTab);
+    if (section==='run' && next.teamTask===true) {
+      selection.set('live','1');
+      if (next.teamOwner) selection.set('owner',next.teamOwner);
+    }
+    else if (section==='run' && next.teamTask) selection.set('t',next.teamTask);
     if (section==='versions') {
       if (gitView.tab!=='history') selection.set('tab',gitView.tab);
       if (gitView.ref) selection.set('ref',gitView.ref);
@@ -905,8 +923,25 @@ async function refresh(project=state?.project, task=state?.teamTask ?? state?.de
     $('addHome').disabled = $('add').disabled = $('stop').disabled = $('bin').disabled = true;
     $('preferences').inert = true;
   } finally {
-    if (id === revision && !stopped) timer = setTimeout(() => missing || state?.linkError ? refresh(project,task) : refresh(),
-      document.hidden ? 60000 : ['team','run','overview'].includes(section) ? 3000 : 6000);
+    if (id === revision && !stopped && !document.hidden) {
+      let delay=['run','overview'].includes(section)?3000:6000;
+      if (nextPage==='run' && !offline && !missing && !state?.linkError && (teamView || runTab==='meter')) {
+        const p=choice(), sessions=p?.nativeSessions || [];
+        const cadence=t=>[1,3,10,30].includes(t.interval)?t.interval:1;
+        if (p && !p.linked && !p.unavailable) {
+          if (runTab==='meter') {
+            const active=sessions.filter(t=>t.state==='active');
+            if (active.length) delay=1000*Math.min(...active.map(cadence));
+          } else {
+            const t=liveTarget();
+            if (idleCursor(t) && state.viewRevision) delay=200;
+            else if (t && (!t.state || t.state==='active')) delay=1000*cadence(t);
+            else if (t && state.teamTask===true) delay=30000;
+          }
+        }
+      }
+      timer = setTimeout(() => missing || state?.linkError ? refresh(project,task) : refresh(),delay);
+    }
   }
 }
 
@@ -961,13 +996,13 @@ function addProject() {
     ${pathField('root','本机项目文件夹','选择目录或粘贴完整路径')}
     <label class="field">显示名称<input id="alias" maxlength="100" placeholder="默认使用文件夹名"></label>
     <label class="check"><input type="checkbox" id="link">关联另一套 Continuum 的项目记录（只读）</label>
-    <div id="linkFields" hidden>${pathField('runtime','对应的程序文件夹','含 records/live/control.db 的目录')}
+    <div id="linkFields" hidden>${pathField('runtime','对应的安装目录','含 records/live/control.db 的目录')}
       <p class="muted">只读取匹配的记录和已验收文件，沿用原项目设置。</p></div>
     <div id="localHelp"><h3>初始协作设置</h3>
       <details open><summary>${icon('models')} Agent 模型</summary><div class="modelGrid">${modelFields(roles,channels,initial.models)}</div></details>
-      <details><summary>${icon('context')} 上下文与交接 <small id="modeSummary"></small></summary>${contextFields(initial.context)}</details>
+      <details><summary>${icon('context')} 上下文与交接 <small id="modeSummary"></small></summary>${contextFields(initial.context,true)}</details>
       <details><summary>${icon('sliders')} 纠错策略 <small id="repairSummary"></small></summary><div id="initialRepair"></div></details>
-      <p class="muted">仅保存新项目偏好。重复添加保留原设置。任务、采样与建聊仍需在对话中授权。</p>
+      <p class="muted">仅保存新项目偏好。重复添加保留原设置。调用 Skill 时默认监测上下文并提醒，建聊需单独授权。</p>
     </div></div><div class="actions"><button class="primary" id="register">添加项目</button></div>`);
   const context=bindContext(initial.context);
   const repair=repairSettings({channels,repair:initial.repair},true);
@@ -1048,18 +1083,22 @@ async function projectView(p) {
 
 function contextSettings(view=state) {
   const p = choice(view), {context, revision} = view.policy;
-  modal('上下文与主控交接', `<p>${esc(p.name)}</p>${contextReport(view,context)}
-    ${contextFields(context)}
-    <p class="muted">仅设置后续协作偏好。实际采样和同项目建聊分别在对话中授权。不会修改桌面 Hook。</p>
+  modal('上下文与主控交接', `<p>${esc(p.name)}</p>${contextReport(view)}
+    ${contextFields(context,revision===0 && !p.linked)}
+    <p class="muted">原生实况只提醒更换主控。保存“关闭”会一并关闭实况的上下文监测。任务交接需另行授权，不会修改桌面 Hook。</p>
     <div class="actions"><button id="saveContext" class="primary">保存偏好</button></div>`);
   const values=bindContext(context);
   if (lockSettings(view)) return;
-  $('saveContext').onclick = () => saveSettings(p,{revision,context:values()},'交接偏好已保存');
+  $('saveContext').onclick = () => {
+    const value=values();
+    if (!value) return $('modal').close();
+    return saveSettings(p,{revision,context:value},'交接偏好已保存');
+  };
 }
 
-function contextFields(context) {
-  return `<label>交接策略<select id="mode">${Object.entries(modes).map(([k,v]) =>
-      `<option value="${k}" ${context.mode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+function contextFields(context,implicit=false) {
+  return `<label>交接策略<select id="mode">${implicit?'<option value="default" selected>随 Skill 动态提醒</option>':''}${Object.entries(modes).map(([k,v]) =>
+      `<option value="${k}" ${!implicit && context.mode === k ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
     <label>提醒阈值 (%)<input required type="number" min="1" max="100" id="warn" value="${context.warn}"></label>
     <label>交接阈值 (%)<input required type="number" min="1" max="100" id="at" value="${context.at}"></label>
     <p id="modeHelp" class="muted" role="status"></p>`;
@@ -1068,7 +1107,8 @@ function contextFields(context) {
 function bindContext(context) {
   const mode = $('mode'), warn = $('warn'), at = $('at');
   const explain = () => {
-    const off = mode.value === 'off';
+    const adaptive = mode.value === 'default', off = mode.value === 'off' || adaptive;
+    warn.closest('label').hidden = at.closest('label').hidden = adaptive;
     warn.disabled = off;
     at.disabled = off || mode.value === 'notice';
     if (off) warn.value = context.warn;
@@ -1077,16 +1117,18 @@ function bindContext(context) {
     const invalid = !warn.validity.valid || !at.validity.valid || warn.valueAsNumber > at.valueAsNumber;
     $('modeHelp').classList.toggle('warning', invalid);
     $('modeHelp').textContent = invalid ? '请填 1 到 100 的整数，提醒不能晚于交接。' :
+      adaptive ? '根据上下文增长速度、待办和 Agent 协作情况提醒更换主控。需要固定阈值时选择“仅提醒”。' :
       mode.value === 'off' ? '关闭时不触发提醒或交接，阈值保留。' :
       `达到 ${warn.value}% 时提醒。` + (mode.value === 'notice' ? '只提醒，不交接。' :
         `达到 ${at.value}% 时${mode.value === 'ask' ? '先征求确认' : '在已有授权内交接'}，接手时核实模型和剩余回合。`);
     warn.setCustomValidity(warn.valueAsNumber > at.valueAsNumber ? '提醒不能晚于交接。' : '');
     if ($('saveContext')) $('saveContext').disabled = invalid;
-    if ($('modeSummary')) $('modeSummary').textContent=modes[mode.value]+(off?'':' · '+warn.value+'% 提醒');
+    if ($('modeSummary')) $('modeSummary').textContent=mode.selectedOptions[0].textContent+(off?'':' · '+warn.value+'% 提醒');
   };
   explain();
   mode.onchange = warn.oninput = at.oninput = explain;
-  return () => ({mode:mode.value,warn:warn.valueAsNumber,at:at.valueAsNumber});
+  // Omit the default when serializing a new project. Explicit off still records a choice.
+  return () => mode.value==='default' ? undefined : {mode:mode.value,warn:warn.valueAsNumber,at:at.valueAsNumber};
 }
 
 function lockSettings(view) {
@@ -1107,11 +1149,32 @@ function selectedModels() {
   return Object.fromEntries([...$('content').querySelectorAll('[data-role]')].map(s => [s.dataset.role, s.value]));
 }
 
+function modelAdvice(view) {
+  const cards=Object.entries(view.roles).map(([role,name])=>{
+    const group=view.advice?.[role];
+    const rows=group?.rows || [];
+    const enough=rows.length>1 && rows.every(r=>r.count>=3);
+    const tip=group?.suggestion ? '建议参考 '+label(group.suggestion) :
+      role==='plan' ? '主控没有独立计量回执' :
+      !enough ? '可比证据不足' : group.conflict ? '各组结论不一致' : '指标互有取舍或持平';
+    const quality=role==='build'?'双检通过':'双检一致';
+    const scope=group ? '<small>'+[group.edit?'修改':'新建',group.files+' 个文件',
+      group.testing?'含项目测试':'普通检查',group.mode==='new'?'独立对话':'当前对话'].join(' · ')+'</small>' : '';
+    const stats=rows.map(r=>'<p>'+label(r.model)+' · '+quality+' '+r.good+'/'+r.count+
+      ' · 需修改 '+r.revise+' 次 · '+(r.ms/1000).toLocaleString('zh-CN')+' 秒 · '+
+      r.tokens.toLocaleString('zh-CN')+' Token</p>').join('');
+    return '<div class="adviceRow"><b>'+esc(name)+'</b> · '+tip+scope+stats+'</div>';
+  });
+  return '<section class="advice"><strong>本项目的模型建议</strong><p>仅供参考，保留当前选择。</p>'+
+    cards.join('')+'<details><summary>比较依据</summary><p>只比较文件协作初稿。按对话方式、修改方式、文件数与扩展名、项目测试和搭档模型分组，展示双方覆盖最充分的一组。只纳入独立线程的完整宿主回执，每模型至少 3 个任务。</p>'+
+    '<p>制作看两项检查都通过的比例。测试和验收看两项结论的一致率，一致仍可能出错。耗时和扣除缓存后的 Token 取中位数。三项均不差且至少一项领先、其他可比组无冲突才建议。任务难度仍可能有差异。</p></details></section>';
+}
+
 function settings(view=state) {
   const project = choice(view), pref = view.preference;
   modal('Agent 模型', `<p><strong>${esc(project.name)}</strong> · 下一次对话协作</p>
     <p>本次正在运行的任务保持原模型。已有对话的主控由宿主决定。用户单独指定的模型优先。</p>` +
-    modelFields(view.roles,view.channels,pref.models) + `<p class="muted">偏好不代表套餐可用。任务详情按宿主回执显示实际模型。</p>
+    modelFields(view.roles,view.channels,pref.models) + modelAdvice(view) + `<p class="muted">偏好不代表套餐可用。任务详情按宿主回执显示实际模型。</p>
       <div class="actions"><button class="primary" id="saveModels">保存偏好</button></div>`);
   if (lockSettings(view)) return;
   $('saveModels').onclick = () => {
@@ -1444,10 +1507,22 @@ $('find').onkeydown = e => {
   if (e.isComposing) return;
   if (e.key === 'Enter') $('list').querySelector('[data-task]')?.click();
 };
-$('refresh').onclick = () => {
-  if (missing || offline || state?.linkError) return fromLink();
-  if (section === 'settings') nodeStatus(true);
-  return refresh(undefined, undefined, true);
+$('refresh').onclick = async ({currentTarget: button}) => {
+  if (stopped || button.hasAttribute('aria-busy')) return;
+  button.setAttribute('aria-busy','true');
+  const spin = button.querySelector('svg').getAnimations().find(a => a.animationName === 'refresh-turn');
+  try {
+    if (missing || offline || state?.linkError) await fromLink();
+    else await Promise.all([section === 'settings' && nodeStatus(true), refresh(undefined, undefined, true)]);
+  } finally {
+    // Finish the current turn even for an instant local response.
+    if (spin) {
+      const turns = Math.max(1, Math.ceil(spin.currentTime / spin.effect.getTiming().duration));
+      spin.effect.updateTiming({iterations:turns});
+      await spin.finished.catch(() => {}); // Motion preference changed during the request.
+    }
+    button.removeAttribute('aria-busy');
+  }
 };
 $('modal').oncancel = e => { if (busy) e.preventDefault(); };
 $('close').onclick = () => { if (!busy) $('modal').close(); };
@@ -1480,7 +1555,10 @@ $('bin').onclick = () => {
     btn.onclick = () => confirmChange(trash[btn.dataset.i], btn.dataset.op);
   });
 };
-document.addEventListener('visibilitychange', () => missing || state?.linkError ? fromLink() : refresh());
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(timer);
+  if (!document.hidden) missing || state?.linkError ? fromLink() : refresh();
+});
 window.addEventListener('pagehide', () => {
   clearTimeout(timer);
 });
@@ -1488,8 +1566,9 @@ function fromLink() {
   const [name,query] = location.hash.slice(1).split('?');
   const params = new URLSearchParams(query);
   const saved=name==='versions'?{...history.state,git:gitOptions(params)}:
-    name==='run'?{...history.state,runTab:params.get('tab') || 'watch'}:history.state;
-  return refresh(params.get('p'),params.get('t'),true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'monitor',false,saved);
+    name==='run'?{...history.state,runTab:params.get('tab') || 'watch',teamOwner:params.get('owner')}:history.state;
+  const pinned=name==='run' && params.get('live')==='1' && !params.has('t') ? true : params.get('t');
+  return refresh(params.get('p'),pinned,true,Object.hasOwn(pageNames,name) ? name : params.has('p') ? 'overview' : 'monitor',false,saved);
 }
 window.addEventListener('hashchange', fromLink);
 document.addEventListener('click', e => {
@@ -1501,7 +1580,7 @@ document.addEventListener('click', e => {
   if (page==='home') { homeFilter='all'; $('projectSearch').value=''; return refresh(null,null,false,'home',true); }
   if (page) {
     if (page !== section || missing) {
-      const target=page==='task' ? lastTask : page==='team' && section==='task' ? state.detail?.id || null : null;
+      const target=page==='task' ? lastTask : ['team','run'].includes(page) && section==='task' ? state.detail?.id || null : null;
       refresh(state.project,target,false,page,true);
     }
     return;

@@ -35,7 +35,7 @@ KEYS = {'preview': {'uid'}, 'prepare_correction': {'uid'}, 'prepare_resume': {'u
 def setup(server, *, enabled=False, review_only=False):
     server.creating = set()
     server.creation_tickets = {}
-    local = server.db.resolve() == ws.ROOT / 'records/live/control.db'
+    local = server.db.resolve() == ws.DATA/'live/control.db'
     server.creation_enabled = bool(local and enabled and not review_only)
     server.creation_review = bool(local and (enabled or review_only))
     server.creation_exe = local_service.installed_codex() if server.creation_enabled else None

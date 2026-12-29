@@ -17,7 +17,7 @@ class Unavailable(store.StoreError):
 
 def locate(root=None):
     paired = Path(sys.executable).parent.parent / 'node/bin'
-    excluded = (ws.ROOT, Path(root)) if root else (ws.ROOT,)
+    excluded = (ws.DATA.parent, Path(root)) if root else (ws.DATA.parent,)
     current = Path.cwd()
     for folder in [paired, *(Path(p.strip('"')) for p in os.get_exec_path())]:
         if (not folder.is_absolute() or folder == current or '..' in folder.parts

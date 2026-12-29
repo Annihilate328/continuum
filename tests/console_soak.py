@@ -23,7 +23,7 @@ CHUNK = 120
 SLOW_US = 100_000
 TOPICS = ('运行总览与告警准确性', '长时间运行与异常恢复', '交接连续性与控制边界')
 QUESTIONS = (
-    '沿读数产生、关联与展示核对项目归属。检查同名任务、旧主控残留、缺失用量，以及无关成功是否错误消除告警。',
+    '沿读数产生、关联与展示核对项目归属。检查同名任务、旧主控残留、跨项目混入，以及无关成功是否错误消除告警。',
     '沿队列、持久化与启动路径检查冲突和故障恢复，核对进程退出或观测停止后是否误报运行中。',
     '核对冻结后的写入权、条件审批、回执丢失恢复、接管与执行者回传竞争、超时和唯一交付。',
 )
@@ -88,7 +88,7 @@ RELATED = (
          'server_relay.py tests/test_server_relay.py coordination.py'),
     ),
 )
-EXPECTED = dict(projects=3, agents=6, transfers=2, tokens=43200, alerts=4)
+EXPECTED = dict(projects=3, agents=6, transfers=2, alerts=4)
 
 
 def require(condition, message='invalid health record'):
@@ -152,7 +152,7 @@ def validate_spec(spec):
 
 
 def brief(case, script):
-    return f"""# {case.job} · Continuum 1.3 控制台可靠性体检
+    return f"""# {case.job} · Continuum 1.4 控制台可靠性体检
 
 请求 {case.spec['request']}。输入清单 {case.profile['manifest']}。
 持续观测同一隔离控制台 48 小时。三项目为固定样例，响应、延迟和错误是现场实测。只在本独立项目工作，不读其他记录库、对话正文或个人设置，不修改产品、Hook 和权限。新主控接管分工裁决，原生父树不变。输出单份 HTML 诊断报告及其 JSON 验收凭证，包含可复核依据、异常区间和改进建议。服务指标、宿主交接和多日验收分开判断。

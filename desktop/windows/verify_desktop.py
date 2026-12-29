@@ -101,6 +101,8 @@ def main(tmp, sdk):
     for name in ('Continuum.exe','Microsoft.Web.WebView2.Core.dll','Microsoft.Web.WebView2.WinForms.dll','WebView2Loader.dll'):
         shutil.copyfile(root/name,busy/name)
     shutil.copytree(root/'desktop', busy/'desktop')
+    # The second portable copy needs its manifest to resolve the embedded Skill helpers.
+    shutil.copyfile(root/'CONTINUUM-MANIFEST.json', busy/'CONTINUUM-MANIFEST.json')
     ready, restored, done = [root/name for name in ('ready.txt','restored.txt','exit.txt')]
     try:
         for metrics in (cold, warm, restarted):

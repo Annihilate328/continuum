@@ -16,6 +16,7 @@ if sys.version_info < (3,11):
 if __name__ == '__main__' and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import installation
 import maintenance
 import server
 import workspaces as ws
@@ -40,8 +41,13 @@ def inspect_endpoint(port=PORT, *, timeout=3):
     try:
         conn.request('GET','/api/identity')
         response=conn.getresponse()
-        if response.status==200 and json.loads(response.read(4096))==maintenance.identity():
-            return 'same',False
+        if response.status == 200:
+            actual = json.loads(response.read(4096))
+            if actual == maintenance.identity():
+                return 'same',False
+            if isinstance(actual, dict) and actual.get('service') == 'Continuum':
+                return 'occupied', ('workspace' if actual.get('workspace') != maintenance.identity()['workspace']
+                                    else 'version')
         return 'occupied',False
     except (http.client.HTTPException,ValueError,RecursionError):
         return 'occupied',False
@@ -74,6 +80,8 @@ def start_background(isolated_port=None):
 
 
 def check():
+    if ws.MANAGED or (ws.ROOT / installation.INDEX).exists():
+        installation.package(ws.ROOT)
     files=server.FILES
     missing=[f for f,_ in files.values() if not (server.HERE/f).is_file()]
     if missing:
@@ -121,7 +129,40 @@ def main():
     mode.add_argument('--backup-new',action='store_true',help='即使内容相同也另存独立备份')
     mode.add_argument('--recover-copy',nargs=2,metavar=('ID','SHA256'),help='核验并恢复独立副本')
     mode.add_argument('--restore-missing',nargs=2,metavar=('ID','SHA256'),help='仅恢复至没有数据库和执行配置的空白目录')
+    mode.add_argument('--doctor',action='store_true',help='核对版本、工作区、Skill 与服务')
+    cli.add_argument('--skill',help='实际 Skill 入口文件，供 --doctor 核对')
+    cli.add_argument('--workspace',help='实际包含 records 的文件夹，供 --doctor 核对')
+    mode.add_argument('--install',metavar='HOME',help='从独立一体包安装或升级')
+    mode.add_argument('--migrate',nargs=3,metavar=('HOME','BACKUP_DIR','SHA256'),help='用已验证备份创建新安装')
+    mode.add_argument('--rollback',nargs=2,metavar=('HOME','SAVED'),help='恢复同版兼容程序，保留记录')
+    mode.add_argument('--continuity',action='store_true',help='只读核对中断状态')
+    mode.add_argument('--resume-native',nargs=3,metavar=('PROJECT','TASK','VERSION'),help='按原主控与任务版本恢复暂停登记')
     args=cli.parse_args()
+    if (args.skill or args.workspace) and not args.doctor:
+        cli.error('请配合 --doctor 核对')
+    if args.install or args.migrate or args.rollback:
+        if args.isolated_port is not None:
+            cli.error('安装不可指定端口')
+        if args.install:
+            result = installation.deploy(args.install)
+        elif args.migrate:
+            result = installation.deploy(args.migrate[0], backup=args.migrate[1:])
+        else:
+            result = installation.deploy(args.rollback[0], previous=args.rollback[1])
+        print(json.dumps(result, ensure_ascii=False))
+        return
+    if args.continuity or args.resume_native:
+        import continuity
+        if not server.DB.exists():
+            raise ValueError('未找到管理库。请先核对程序和工作区。')
+        ws.directory(server.DB.parent)
+        if args.continuity:
+            result = continuity.report(server.DB)
+        else:
+            project, task, version = args.resume_native
+            result = continuity.resume(server.DB, project, task, int(version))
+        print(json.dumps(result, ensure_ascii=False))
+        return
     if args.isolated_port is not None:
         if (args.isolated_port == PORT or not 1024 < args.isolated_port <= 65535
                 or server.DB.with_name('access.json').exists()
@@ -134,14 +175,23 @@ def main():
         print(maintenance.recover(*args.recover_copy)['target'])
         return
     port = args.isolated_port or PORT
-    state,_=inspect_endpoint(port)
+    state,mismatch=inspect_endpoint(port)
     reason={'occupied':'端口 18769 上是其他工作区、旧版本或其他服务。请先核对原窗口，未启动第二个服务。',
             'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
+    if state=='occupied' and mismatch in ('version','workspace'):
+        reason[state] = ("端口指向其他工作区。" if mismatch=="workspace" else "服务版本不同。")+"请核实在途任务，空闲后在原窗口停止查看服务。"
+    if args.doctor:
+        detail = installation.diagnose(state, args.skill, args.workspace)
+        if state=='occupied' and mismatch in ('version','workspace'):
+            detail.update(mismatch=mismatch,issues=[*detail["issues"],reason[state]])
+        print(json.dumps(detail, ensure_ascii=False, indent=2))
+        check()
+        return 2 if detail['issues'] else 0
     if args.desktop:
         if state in reason:
             raise ValueError(reason[state].replace(str(PORT), str(port)))
+        check()
         if state == 'free':
-            check()
             start_background(args.isolated_port)
         if inspect_endpoint(port)[0] != 'same':
             raise ValueError('未能核实工作区与查看服务版本。')

@@ -222,7 +222,7 @@ class Session:
         s = self.server
         pid, tid, rid = (self.job[k] for k in ('project_id','task_id','request_id'))
         oversight.require(s.access.get('project_id')==pid and Path(s.access['root'])==ws.ROOT
-                          and s.db.resolve()==ws.ROOT/'records/live/control.db'
+                          and s.db.resolve()==ws.DATA/'live/control.db'
                           and self.client.process.poll() is None, '原宿主通道不再可用。')
         with jobs._transaction(s.db) as c:
             row = store._require(c, 'jobs', request_id=rid)
