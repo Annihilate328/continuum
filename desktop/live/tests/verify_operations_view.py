@@ -71,6 +71,8 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
     assert.equal(await $('.op-project[data-op-project]').count(),1);
     await nav('meter');
     await check('63.4%'); await check('80%'); await check('166 Token');
+    for (const text of ['634 Token','366 Token','1,000 Token','演示数据']) await check(text);
+    assert.doesNotMatch(await room.innerText(),/Codex 自动识别/);
     await select('project','');
     await check('78.1%'); await shot('meter');
     await nav('agents');

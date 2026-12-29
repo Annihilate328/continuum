@@ -140,11 +140,21 @@ const ControlRoom = (() => {
       </div>`;
   }
 
-  function meter({rows},p) {
+  const validWindow = r => Number.isSafeInteger(r?.used) && Number.isSafeInteger(r.window) &&
+    r.window>0 && r.used>=0 && r.used<=r.window;
+  function windowStats(r,source) {
+    const field=(label,value)=>`<div><dt>${label}</dt><dd>${fmt(value)} Token</dd></div>`;
+    return `<dl class="op-window-stats">${field('已用',r.used)}${field('剩余',r.window-r.used)}
+      ${field('实际窗口',r.window)}<div><dt>来源</dt><dd>${esc(source)}</dd></div></dl>`;
+  }
+  function meter({rows,s},p) {
     const live=sessionMeter(p);
     if (!rows.length) return live || empty('还没有任务读数。接入任务后，这里会显示最近有效的上下文占用。');
     return live+`<div class="op-pair">${rows.map(t=>{
-      const {context:c,lastReading:r,transfer:h}=t.monitoring, pref=t.p.contextPolicy;
+      const {context:c,lastReading,transfer:h}=t.monitoring, pref=t.p.contextPolicy;
+      const r=validWindow(lastReading)?lastReading:null;
+      const source=s?.demo?'演示数据':r?.trigger==='PostToolUse'?'任务回执 · Hook 检查':
+        r?.trigger==='stage'?'任务回执 · 阶段检查':'任务回执';
       const threshold=r?.threshold ?? pref.at, n=percent(r);
       const old = isHistorical(t);
       const left = r && Number.isFinite(threshold) ? Math.ceil(r.window*threshold/100)-r.used : null;
@@ -158,8 +168,9 @@ const ControlRoom = (() => {
       return box(esc(t.p.name),`<div class="op-content">
         <div class="op-row"><b>${esc(t.title)}</b>${pill(t.status)}</div>
         <div class="op-value"><strong>${r?n.toFixed(1)+'%':'—'}</strong><span>${esc(message)}</span></div>
-        ${gauge(n,threshold,meterTone(t,n,threshold))}<div class="op-row"><small>${r?fmt(r.used)+' / '+fmt(r.window)+' Token':'尚未取得样本'}</small>
-        <small>${r?'采样时':'设置'}阈值 ${fmt(threshold)}%</small></div>
+        ${gauge(n,threshold,meterTone(t,n,threshold))}
+        <small>${r?'采样时':'设置'}阈值 ${fmt(threshold)}%</small>
+        ${r?windowStats(r,source):''}
         <dl class="op-facts"><dt>最后有效读数</dt><dd>${r?stamp(r.observed_at||r.at):'无'}</dd>
         <dt>当前项目偏好</dt><dd>${esc(modes[pref.mode])} · ${fmt(pref.at)}%</dd>
         <dt>最近检查</dt><dd>${c?esc(reason[c.reason] || (c.action==='unavailable'?'无法采样':'已检查')):'无'}</dd>
@@ -489,8 +500,7 @@ const ControlRoom = (() => {
     const c=t.context;
     if (!c) return '';
     const historical=!following(t);
-    const measured=['ok','warn','critical'].includes(c.action) && Number.isFinite(c.percent) &&
-      Number.isSafeInteger(c.used) && c.used>=0 && Number.isSafeInteger(c.window) && c.window>0;
+    const measured=['ok','warn','critical'].includes(c.action) && Number.isFinite(c.percent) && validWindow(c);
     const notice=!historical && measured && ['warn','critical'].includes(c.action);
     const tone=historical || !measured?'gray':notice?c.action==='critical'?'rose':'gold':'mint';
     const value=measured?c.percent.toFixed(1)+'%':c.action==='off'?'已关闭':'暂无读数';
@@ -509,12 +519,13 @@ const ControlRoom = (() => {
       else facts.push(w?.tasks===0?'无在册未结任务':'任务状态未知');
       if (Number.isSafeInteger(c.activeAgents)) facts.push('未结束的下级 '+fmt(c.activeAgents));
     }
-    if (details && measured) facts.push(fmt(c.used)+' / '+fmt(c.window)+' Token',c.at && '采样于 '+stamp(c.at));
+    if (details && measured && c.at) facts.push('采样于 '+stamp(c.at));
     const extra=facts.length?'<small>'+esc(facts.filter(Boolean).join(' · '))+'</small>':'';
     return `<div class="op-live-context ${tone}"${notice?' role="status"':''}>
       <div class="op-row"><strong>${glyph('meter',16)}主控上下文 ${value}</strong>
       ${measured?gauge(c.percent,c.threshold,tone)+`<span>${threshold}</span>`:''}
-      <span>${esc(message)}</span></div>${extra}</div>`;
+      <span>${esc(message)}</span></div>
+      ${measured?windowStats(c,'Codex 自动识别'):''}${extra}</div>`;
   }
   function sessionMeter(p) {
     const list=sessions(p).filter(t=>t.context);

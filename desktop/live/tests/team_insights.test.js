@@ -453,7 +453,12 @@ test('Live and meter views share real context, suppress expired advice and escap
   assert.doesNotMatch(status,/<script>|过期提醒|暂无可信样本/);
   const s={p,project:p.id,runTab:'meter'};
   const readings=meter({rows:[]},p);
-  assert.match(readings,/850 \/ 1,000 Token/);
+  for(const html of [status,readings]) {
+    assert.match(html,/<dt>已用<\/dt><dd>850 Token/);
+    assert.match(html,/<dt>剩余<\/dt><dd>150 Token/);
+    assert.match(html,/<dt>实际窗口<\/dt><dd>1,000 Token/);
+    assert.match(html,/<dt>来源<\/dt><dd>Codex 自动识别/);
+  }
   assert.match(readings,/历史读数，已停止更新/);
   assert.match(readings,/暂无可信样本/);
   assert.doesNotMatch(readings,/过期提醒|暂无任务|NaN/);
@@ -496,6 +501,43 @@ test('Live and meter render the same adaptive reasons without deriving advice fr
   const fixed=team({p});
   assert.match(fixed,/固定提醒 72% · 建议更换主控 84%/);
   assert.doesNotMatch(fixed,/增长速度|未结束的下级/);
+});
+
+test('Window details follow the selected host sample and never fabricate missing capacity',()=>{
+  const {team,meter}=liveUI(), p=multipleRoots(), t=p.nativeLive, c=t.context;
+  p.nativeSessions=[t];
+  for(const [used,window,remaining] of [[0,1000,'1,000'],[79123,258400,'179,277'],[800,800,'0']]) {
+    Object.assign(c,{used,window,percent:100*used/window});
+    for(const html of [team({p}),meter({rows:[]},p)]) {
+      assert.ok(html.includes('<dt>剩余</dt><dd>'+remaining+' Token'));
+      assert.equal((html.match(/op-window-stats/g)||[]).length,1);
+    }
+  }
+  t.state='stopped';
+  assert.match(meter({rows:[]},p),/历史读数，已停止更新[\s\S]*Codex 自动识别/);
+  t.state='active';
+  for(const sample of [{used:801},{used:-1},{window:0},{used:0.5},{window:2**53},{action:'off'},{action:'unavailable'}]) {
+    t.context={...c,...sample};
+    assert.doesNotMatch(team({p}),/op-window-stats|Codex 自动识别|NaN/);
+  }
+});
+
+test('Task window remaining is distinct from threshold headroom and uses the last valid receipt',()=>{
+  const {meter}=liveUI({modes:{ask:'确认'}}), p={name:'project',contextPolicy:{mode:'ask',warn:75,at:80}};
+  const r={at:'2026-01-02T00:00:01Z',window:1000,used:634,threshold:80,trigger:'stage'};
+  const t={p,status:'running',monitoring:{lastReading:r,context:r}};
+  const render=(demo=false)=>meter({rows:[t],s:{demo}},p);
+  assert.match(render(),/距交接确认阈值还差 166 Token/);
+  assert.match(render(),/<dt>剩余<\/dt><dd>366 Token/);
+  assert.match(render(),/任务回执 · 阶段检查/);
+  assert.match(render(true),/来源<\/dt><dd>演示数据/);
+  t.monitoring.context={action:'unavailable',trigger:'stage'};
+  r.trigger='PostToolUse';
+  assert.match(render(),/历史读数[\s\S]*任务回执 · Hook 检查/);
+  delete r.trigger;
+  assert.match(render(),/来源<\/dt><dd>任务回执<\/dd>/);
+  delete t.monitoring.lastReading;
+  assert.doesNotMatch(render(),/op-window-stats|Codex 自动识别|NaN/);
 });
 
 test('Default Skill reminders never post an implicit off. An explicit change keeps the revision',()=>{
