@@ -141,8 +141,7 @@ def update(home, previous=None):
             ws.safe(side, limit=maintenance.MAX_DB)
     with jobs._transaction(ledger, write=True) as db:
         maintenance._check(db, thorough=True)
-        active = db.execute("SELECT 1 FROM assignments WHERE status IN ('issued','active','returned') LIMIT 1")
-        if active.fetchone() or dispatch_queue.busy(db):
+        if dispatch_queue.busy(db):
             raise ValueError('仍有待办或工作流，请先核对回执。')
         if previous and not os.path.lexists(app):
             candidate.rename(app)

@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from verify_live import LIVE
+from verify_live import LIVE as LIVE
 import agent_models
 import dialogue
 import native_team

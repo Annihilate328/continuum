@@ -39,10 +39,7 @@ _MESSAGES = {
 
 def _policy(db, project):
     with closing(store._connect(db, readonly=True)) as conn:
-        rows = conn.execute('SELECT * FROM events WHERE project_id=? AND kind=? AND source=? '
-                            'ORDER BY id DESC LIMIT 1',
-                            (project, agent_models.CONTEXT, agent_models.SOURCE))
-        choice = agent_models.selection([store._event(r) for r in rows], project, agent_models.CONTEXT)
+        choice = agent_models.current_selection(conn, project, agent_models.CONTEXT)
     # Only an explicit saved choice overrides the watch's default advisory mode.
     return choice['context'] if choice['revision'] else None
 

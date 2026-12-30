@@ -7,6 +7,7 @@ import time
 import development
 import git_recovery
 import jobs
+import native_team
 import orchestrator
 import oversight
 from oversight import require
@@ -73,8 +74,8 @@ def _inspect(server, db, cmd):
         require(not any(j['status'] not in ('completed', 'failed') for j in runs)
                 and not any(f['phase'] not in orchestrator.END for f in flows)
                 and not any(q['project_id'] == pid and q['state'] == 'waiting' for q in data['queue'])
-                and not any(a['status'] in ('issued', 'active', 'returned') for a in assignments),
-                '项目仍有在途回合、排队任务、协作或待处理分工。请先核对并结束这些工作。')
+                and not native_team.unsettled(events, assignments),
+                '项目仍有在途回合、排队任务、协作、待处理分工或交接。请先核对并结束这些工作。')
         require(not any(not r.get('reply') for r in oversight.requests(events)),
                 '项目还有未处理审批，请在待办中核对。')
         require(not any(r['status'] in ('pending', 'sending') for r in git_recovery.timeline(events)),

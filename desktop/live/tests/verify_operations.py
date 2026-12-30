@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import native_team
 import operations
 import oversight
+import store
 
 A = '2026-01-01T00:00:00Z'
 B = '2026-01-01T01:00:00+01:00'
@@ -406,18 +407,18 @@ class ProjectionTests(unittest.TestCase):
              patch.object(oversight.store, 'apply', side_effect=apply):
             self.assertEqual(record('old', 'repair')['evidence']['repair'], 'repair')
             for old, repair in [('old', 'other'), ('repair', 'old'), ('old', 'old')]:
-                with self.assertRaises(Exception):
+                with self.assertRaises(store.StoreError):
                     record(old, repair)
             db.execute("UPDATE jobs SET created_at=? WHERE request_id='repair'", (A,))
-            with self.assertRaises(Exception):
+            with self.assertRaises(store.StoreError):
                 record('old', 'repair')
             db.execute("UPDATE jobs SET created_at=? WHERE request_id='repair'", ('2026-01-02T00:00:00Z',))
             events.clear()
-            with self.assertRaises(Exception):
+            with self.assertRaises(store.StoreError):
                 record('old', 'repair')
             events.extend([event(1, 'job.review', dict(job='repair', verdict='accepted')),
                            event(2, 'job.resolved', dict(job='old', repair='repair'))])
-            with self.assertRaises(Exception):
+            with self.assertRaises(store.StoreError):
                 record('old', 'repair')
 
     def test_unrelated_accepted_turn_does_not_resolve_failure(self):

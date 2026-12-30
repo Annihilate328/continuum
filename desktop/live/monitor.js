@@ -79,8 +79,7 @@ const remoteTargets = git => Object.fromEntries((git.remotes || []).filter(r=>r.
 
 function branchRows(git) {
   const {branches=[],remotes=[]} = git;
-  const targets = remoteTargets(git);
-  const canCheck = Object.keys(targets).length;
+  const canCheck = remotes.some(r=>r.refreshable);
   const group = (title,rows,info='') => `<div class="refGroup"><h3>${esc(title)} <small>${info || rows.length}</small></h3>` +
     rows.map(r=>{
       const track = r.track?.replace('ahead ','领先 ').replace('behind ','落后 ').replace('gone','跟踪记录缺失');
@@ -186,10 +185,11 @@ async function refreshGit(project, force, full=false, options={}) {
   const key = JSON.stringify([project,full,ref,offset]);
   const same = gitRead?.key===key;
   if (!same) box.replaceChildren();
-  else if (!force && Date.now() - gitRead.at < 60000 && gitRead.tab===tab) return;
-  if (same && !force && gitRead.data && Date.now()-gitRead.at<60000) {
+  else if (!force && Date.now() - gitRead.at < 60000) {
+    if (gitRead.tab===tab) return;
+    // Tabs share the same snapshot, including an in-flight request.
     gitRead.tab=tab;
-    box.innerHTML=gitLine(gitRead.data,full,tab,ref);
+    if (gitRead.data) box.innerHTML=gitLine(gitRead.data,full,tab,ref);
     return;
   }
   const current = {project,key,tab,at:Date.now()};
@@ -201,7 +201,7 @@ async function refreshGit(project, force, full=false, options={}) {
   current.data=git;
   const search = same && box.querySelector?.('#branchSearch');
   const focused = search && search===document.activeElement;
-  box.innerHTML = gitLine(git,full,tab,ref);
+  box.innerHTML = gitLine(git,full,current.tab,ref);
   if (search && $('branchSearch')) {
     $('branchSearch').value = search.value;
     if (focused) $('branchSearch').focus({preventScroll:true});
@@ -281,16 +281,18 @@ function nativeTeam(team, status) {
   const early = new Set(team.profile?.before_cutoff || []);
   const historical = a => early.has(a.id) || (a.status==='accepted' && a.basis && team.basis &&
     (a.kind==='check' || team.kinds?.[a.role]==='check' || ['test','review','security'].includes(a.role)) && a.basis!==team.basis);
-  const agents = team.agents.map(a =>
-    `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>
-      ${historical(a) && a.status==='accepted' ? '<span class="pill">历史验收</span>' : pill(a.status)}</div>
-      ${historical(a) ? `<p class="gap">${early.has(a.id)?'早于最近变更或上游裁决':'检查版本与当前依据不一致'}，不能作为当前版本的验收依据。</p>` : ''}
+  const agents = team.agents.map(a => {
+    const prior = historical(a);
+    return `<li><div class="bar"><strong>${esc(a.label)} · ${esc(a.title)}</strong>
+      ${prior && a.status==='accepted' ? '<span class="pill">历史验收</span>' : pill(a.status)}</div>
+      ${prior ? `<p class="gap">${early.has(a.id)?'早于最近变更或上游裁决':'检查版本与当前依据不一致'}，不能作为当前版本的验收依据。</p>` : ''}
       ${a.owner?`<p>派发方　${esc(a.parent || a.owner)}${a.depends?.length?' · 前置分工 '+esc(a.depends.join('、')):''}${a.retry_of?' · 退回轮次 '+esc(a.retry_of):''}</p>`:''}
       <p>${threadLink(a.thread,'子对话') || esc(a.thread)} · 同标识登记 ${esc(a.registrations ?? '未知')} 次 · 登记模型 ${modelReport(a.model,a.reasoning)}</p>
       ${a.basis ? `<p>检查版本 <code>${esc(a.basis)}</code></p>` : ''}
       ${a.report || a.decision ? `<details data-fold="agent-${esc(a.id)}"><summary>查看依据与裁决</summary>
         <p>子 Agent 回报　${esc(a.report || '未提供')}</p><p>主控裁决　${esc(a.decision || '待核对')}</p></details>` : ''}
-    </li>`).join('');
+    </li>`;
+  }).join('');
   return `<section class="note nativeTeam"><div class="bar"><strong>原生分工 · 主控登记</strong>
     <span class="pill ${status==='cancelled'?'':team.restriction||team.needs_check||repair||gaps?'issue':team.pending?'live':'done'}">${stage}</span></div>
     ${team.owner?`<p>任务主控　${threadLink(team.owner,'打开主控对话') || esc(team.owner)}</p>`:''}
@@ -1077,7 +1079,7 @@ function saveSettings(project, fields, message) {
 
 async function projectView(p) {
   const v = await request('observe?project='+encodeURIComponent(p.id));
-  if (v.project !== p.id || !v.preference || !v.repair || !v.policy || choice(v)?.created_at !== p.created_at)
+  if (v.project !== p.id || !v.dispatch || !v.repair || !v.policy || choice(v)?.created_at !== p.created_at)
     throw Error(v.linkError || '项目已变化，请刷新。');
   return v;
 }
@@ -1404,8 +1406,7 @@ function projectOptions(button) {
   const entries = [...menu.querySelectorAll('button:enabled')];
   entries[0].focus({preventScroll:true});
   menu.onkeydown = e => {
-    if (e.key === 'Escape') closeOptions(true);
-    if (e.key === 'Tab') closeOptions(true);
+    if (e.key === 'Escape' || e.key === 'Tab') closeOptions(true);
     if (['ArrowDown','ArrowUp','Home','End'].includes(e.key)) {
       e.preventDefault();
       const i = entries.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);

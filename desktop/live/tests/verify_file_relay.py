@@ -14,9 +14,24 @@ from verify_creation import files, store
 import bridge
 import creation
 import creation_contract as contract
+import development
 import dialogue
+import dispatch_queue
 import jobs
+import orchestrator
 import portable
+
+
+class HostChannel(unittest.TestCase):
+    def test_no_implicit_host_approval(self):
+        import queue
+        channel = object.__new__(bridge.Channel)
+        channel.inbox = queue.Queue()
+        for method in ('item/commandExecution/requestApproval', 'item/tool/call'):
+            channel.inbox.put(dict(method=method, id=1))
+            with self.assertRaises(bridge.HostRequest):
+                channel.next(0)
+        self.assertFalse(hasattr(channel, 'answer'))
 
 
 class Legacy(unittest.TestCase):
@@ -29,8 +44,7 @@ class Legacy(unittest.TestCase):
         self.enterContext(patch.dict('os.environ', CODEX_THREAD_ID=self.owner))
         self.enterContext(patch.object(dialogue, 'DB', self.db))
         self.enterContext(patch.object(dialogue.ws, 'directory', return_value=base))
-        for name in ('Channel', 'execute'):
-            self.enterContext(patch.object(bridge, name, side_effect=AssertionError('no host')))
+        self.enterContext(patch.object(bridge, 'Channel', side_effect=AssertionError('no host')))
         self.scope = dict(project_id='p', source=creation.DIALOGUE)
         store.apply(self.db, dict(self.scope, action='project.create', name='isolated', root=str(self.root)))
         self.scope['task_id'] = 't'
@@ -54,8 +68,13 @@ class Legacy(unittest.TestCase):
 
     def test_retired_paths(self):
         before = self.db.read_bytes()
-        self.assertNotIn('chat_host', portable.MODULES)
-        self.assertFalse(hasattr(dialogue, 'Session') or hasattr(creation, '_turn'))
+        self.assertFalse({'chat_host', 'autonomy', 'delivery', 'operator_prompt'} & set(portable.MODULES))
+        for module, names in ((dialogue, ('Session',)), (creation, ('_turn',)), (bridge, ('execute',)),
+                              (orchestrator, ('command', 'start', 'tick', 'send_waiting')),
+                              (dispatch_queue, ('admit', 'enqueue', 'transition')),
+                              (development, ('prepare', 'intent', 'publish'))):
+            for name in names:
+                self.assertFalse(hasattr(module, name), f'{module.__name__}.{name}')
         for flag in ('--new','--current','--follow-up','--return-result','--archive-completed','--turns'):
             with self.subTest(flag=flag), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 self.cli(flag)

@@ -1,58 +1,26 @@
 'use strict';
 
 window.TeamGraph = (() => {
-  const labels = {
-    plan: '主控', a: '分支 A', b: '分支 B', c: '分支 C', d: '分支 D', review: '验收',
-  };
-  const entities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-  const escape = value => String(value).replace(/[&<>"']/g, char => entities[char]);
-  const diagram = '.team-graph--diagram';
-
-  function render(f, card, list, roles = labels) {
-    const keys = Object.keys(labels).filter(key => Object.hasOwn(f.nodes, key));
-    const outgoing = new Map(keys.map(key => [key, []]));
-    const edges = keys.flatMap(to => f.nodes[to].depends.map(from => {
-      outgoing.get(from).push(to);
-      return `data-from="${escape(from)}" data-to="${to}"`;
-    }));
-
+  function render(nodes, card, flow) {
+    // Preserve the original branch order. Dialogue turns are already chronological.
+    const keys = flow ? ['plan', 'a', 'b', 'c', 'd', 'review'].filter(k => Object.hasOwn(nodes,k)) : Object.keys(nodes);
     const tiers = [];
     const ranks = new Map();
     function rank(key) {
       if (!ranks.has(key)) {
-        ranks.set(key, Math.max(0, ...f.nodes[key].depends.map(from => rank(from) + 1)));
+        ranks.set(key, Math.max(0, ...nodes[key].depends.map(from => rank(from) + 1)));
       }
       return ranks.get(key);
     }
-    for (const key of keys) {
-      (tiers[rank(key)] ??= []).push(key);
-    }
-
-    const names = links => links.map(key => escape(roles[key] || labels[key])).join('、') || '无';
-    const renderNode = key => `<div class="team-graph__node" data-team-graph-node="${key}">
-      ${card(key)}
-      <div class="team-graph__relations">
-        <strong>${escape(roles[key] || labels[key])}</strong>
-        <span>前置 ${names(f.nodes[key].depends)}</span>
-        <span>交给 ${names(outgoing.get(key))}</span>
-      </div>
-    </div>`;
-
-    if (list) {
-      return `<div class="team-graph team-graph--list">
-        <div class="team-graph__list">${tiers.flat().map(renderNode).join('')}</div>
-        <div hidden>${edges.map(edge => `<span ${edge}></span>`).join('')}</div>
-      </div>`;
-    }
-
-    const columns = Math.max(...tiers.map(layer => layer.length));
-    const planning = keys.length === 1
-      ? `<p class="team-graph__planning">${escape(f.reason || '主控读取目标后将生成真实分支')}</p>`
+    keys.forEach((key,i) => (tiers[flow ? rank(key) : i] ??= []).push(key));
+    const edges = keys.flatMap(to => nodes[to].depends.map(from =>
+      `<path data-from="${esc(from)}" data-to="${esc(to)}"></path>`));
+    const renderNode = key => `<div class="team-graph__node" data-team-graph-node="${esc(key)}">${card(key)}</div>`;
+    const planning = flow && keys.length === 1
+      ? `<p class="team-graph__planning">${esc(flow.reason || '主控读取目标后将生成真实分支')}</p>`
       : '';
-    return `<div class="team-graph team-graph--diagram team-graph--columns-${columns}">
-      <svg class="team-graph__wires" aria-hidden="true" focusable="false">
-        ${edges.map(edge => `<path ${edge}></path>`).join('')}
-      </svg>
+    return `<div class="team-graph team-graph--diagram">
+      <svg class="team-graph__wires" aria-hidden="true" focusable="false">${edges.join('')}</svg>
       <div class="team-graph__layers">${tiers.map(layer =>
         `<div class="team-graph__level">${layer.map(renderNode).join('')}</div>`).join('')}
       </div>
@@ -133,7 +101,7 @@ window.TeamGraph = (() => {
     }
   }
 
-  function syncDiagram(root) {
+  function sync(root) {
     const svg = root.querySelector('.team-graph__wires');
     if (!svg.children.length) return;
     const origin = svg.getBoundingClientRect();
@@ -143,7 +111,6 @@ window.TeamGraph = (() => {
     // Layout is chosen by the container. Transpose the horizontal layout
     // so the same port and bypass rules work when the flow turns sideways.
     const across = getComputedStyle(levels[0].parentElement).getPropertyValue('--across').trim() === '1';
-    const stacked = !across && getComputedStyle(levels[0]).flexDirection === 'column';
     const nodes = new Map();
     const rows = levels.map((level, row) => {
       const cards = Array.from(level.children, element => {
@@ -169,41 +136,17 @@ window.TeamGraph = (() => {
       return edge;
     });
 
-    if (!stacked) routeRows(edges, rows, across ? origin.height : origin.width);
+    routeRows(edges, rows, across ? origin.height : origin.width);
     const point = (x, y) => across ? `${y} ${x}` : `${x} ${y}`;
     const advance = across ? 'H' : 'V', turn = across ? 'V' : 'H';
-    for (const [index, edge] of edges.entries()) {
-      const { path, source, target } = edge;
-      let d;
-      if (!stacked) {
-        const { x1, x2, bends } = edge;
-        const y = Math.round(target.top) - 1;
-        d = 'M' + point(x1, Math.round(source.bottom) + 1);
-        for (const bend of bends) {
-          if (bend.y !== undefined) d += ` ${advance}${bend.y} ${turn}${bend.to}`;
-        }
-        d += ` ${advance}${y} M${point(x2 - 3, y - 5)} L${point(x2, y)} L${point(x2 + 3, y - 5)}`;
-      } else {
-        // When a tier itself wraps to a column, route beside the cards.
-        const side = index % 2 ? -1 : 1;
-        const border = node => Math.round(side > 0 ? node.right : node.left) + side;
-        const rail = border(source) + side * (6 + Math.floor(index / 2) * 5);
-        const y1 = Math.round(source.bottom) - 15 - 8 * source.outputs.indexOf(edge);
-        const y2 = Math.round(target.top) + 15 + 8 * target.inputs.indexOf(edge);
-        const x = border(target);
-        d = `M${border(source)} ${y1} H${rail} V${y2} H${x}` +
-          ` M${x + 5 * side} ${y2 - 3} L${x} ${y2} L${x + 5 * side} ${y2 + 3}`;
+    for (const {path, source, target, x1, x2, bends} of edges) {
+      const y = Math.round(target.top) - 1;
+      let d = 'M' + point(x1, Math.round(source.bottom) + 1);
+      for (const bend of bends) {
+        if (bend.y !== undefined) d += ` ${advance}${bend.y} ${turn}${bend.to}`;
       }
+      d += ` ${advance}${y} M${point(x2 - 3, y - 5)} L${point(x2, y)} L${point(x2 + 3, y - 5)}`;
       if (path.getAttribute('d') !== d) path.setAttribute('d', d);
-    }
-  }
-
-  function sync(container) {
-    if (!container) return;
-    if (container.matches?.(diagram)) {
-      syncDiagram(container);
-    } else {
-      container.querySelectorAll(diagram).forEach(syncDiagram);
     }
   }
 

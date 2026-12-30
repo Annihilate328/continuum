@@ -85,6 +85,17 @@ class HealthTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             health.observe(self.root,self.lead.spec)
 
+    def test_archived_scope_is_a_complete_set(self):
+        def validate(flags):
+            scopes = [[dict(file=p) for p in health.targets(i, archived=old)]
+                      for i, old in enumerate(flags)]
+            health.validate_spec(dict(self.lead.spec, scopes=scopes,
+                                      hashes=[health.sha(health.packed(group)) for group in scopes]))
+        validate([True]*3)
+        validate([False]*3)
+        with self.assertRaises(ValueError):
+            validate([True, False, False])
+
     def test_scoped_system_request(self):
         request=Mock(return_value=0x80000000)
         with self.assertRaisesRegex(RuntimeError,"ended"):
@@ -190,6 +201,15 @@ class HealthTest(unittest.TestCase):
         path=health.file_of(self.root,self.job,0)
         path.write_bytes(path.read_bytes().replace(b'"agents":6',b'"agents":8',1))
         with self.assertRaises(ValueError):
+            health.samples(self.root,self.lead.spec)
+
+    def test_accumulated_drift_rejected_on_replay(self):
+        self.tick(1)
+        for _ in range(3):
+            self.clock += 10
+            self.tick(1)
+        self.assertEqual(len(health.samples(self.root,self.lead.spec,end=3)[0]), 3)
+        with self.assertRaisesRegex(ValueError, 'missed observation slot'):
             health.samples(self.root,self.lead.spec)
 
     def test_monitor_gap_and_old_sample(self):

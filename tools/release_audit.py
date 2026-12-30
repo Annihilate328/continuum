@@ -132,8 +132,9 @@ def read_zip(raw, expected, label):
 
 
 def unique(pairs):
-    require(len(pairs) == len(dict(pairs)), '摘要清单有重复项')
-    return dict(pairs)
+    item = dict(pairs)
+    require(len(pairs) == len(item), '摘要清单有重复项')
+    return item
 
 
 def check_packages(release, program, version, runtime, skill, guide):

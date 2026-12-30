@@ -109,11 +109,16 @@ def content(path):
     return path.read_bytes()
 
 
-def targets(epoch):
+# Validate archived manifests against their exact inventory, never schedule retired files.
+RETIRED = frozenset("app.js decision_view.js schedule_export.py project_inventory.py "
+                    "autonomy.py delivery.py goals.py goal_match.py local_release.py".split())
+
+
+def targets(epoch, *, archived=False):
     base, names = AUDITS[epoch]
     primary = [base+'/'+name for name in names.split()] + list(EXTRA[epoch])
     follow_up = [prefix+'/'+name for prefix,files in RELATED[epoch] for name in files.split()]
-    return primary + follow_up
+    return primary + [p for p in follow_up if archived or Path(p).name not in RETIRED]
 
 
 def plan():
@@ -146,13 +151,14 @@ def prepare(root, job, project, handoff, write_new, encoded):
 def validate_spec(spec):
     require(spec['workload'] == VERSION and spec['interval'] == 60 and spec['target_hours'] == 48
             and spec['expected'] == EXPECTED and spec['slow_us'] == SLOW_US)
-    require(len(spec["scopes"]) == 3 and all([s["file"] for s in group] == targets(i)
-            for i,group in enumerate(spec["scopes"])))
+    files = [[s["file"] for s in group] for group in spec["scopes"]]
+    require(any(files == [targets(i, archived=older) for i in range(3)] for older in (False, True)))
     require([sha(packed(group)) for group in spec['scopes']] == spec['hashes'])
 
 
 def brief(case, script):
-    return f"""# {case.job} · Continuum 1.4 控制台可靠性体检
+    legacy = [s['file'] for s in case.spec['scopes'][0]] == targets(0, archived=True)
+    return f"""# {case.job} · Continuum {'1.4' if legacy else '1.5'} 控制台可靠性体检
 
 请求 {case.spec['request']}。输入清单 {case.profile['manifest']}。
 持续观测同一隔离控制台 48 小时。三项目为固定样例，响应、延迟和错误是现场实测。只在本独立项目工作，不读其他记录库、对话正文或个人设置，不修改产品、Hook 和权限。新主控接管分工裁决，原生父树不变。输出单份 HTML 诊断报告及其 JSON 验收凭证，包含可复核依据、异常区间和改进建议。服务指标、宿主交接和多日验收分开判断。
@@ -196,6 +202,10 @@ def continuous(previous, wall, mono):
         return True
     elapsed, duration = wall-previous[0], mono-previous[1]
     return 55 <= elapsed <= 180 and 55 <= duration <= 180 and abs(elapsed-duration) < 10
+
+
+def on_schedule(first, n, wall, mono):
+    return abs(wall-first[0]-n*60) < 30 and abs(mono-first[1]-n*60) < 30
 
 
 def interrupt_study(root, spec):
@@ -249,9 +259,8 @@ def _observe(root, spec, sample, awake):
         require(mono-anchor <= LIMIT, 'observation timeout')
         require(continuous(previous,wall,mono), 'probe discontinuity before sample')
         if not n:
-            first_wall = wall
-        require(abs(wall-first_wall-n*60)<30 and abs(mono-anchor-n*60)<30,
-                'missed observation slot')
+            first = wall, mono
+        require(on_schedule(first, n, wall, mono), 'missed observation slot')
         row = dict(sample(), n=n, wall=wall, mono=mono, pid=os.getpid(),
                    request=spec['request'], previous=prior)
         if any((root/(job+suffix)).exists() for suffix in ('-stop.json','-delivery.json')):
@@ -303,10 +312,12 @@ def samples(root, spec, end=None):
             if row['ok']:
                 require(all(row[k]==v for k,v in EXPECTED.items()))
             if result:
-                elapsed = row['wall']-result[-1]['wall']
-                duration = row['mono']-result[-1]['mono']
-                require(55 <= elapsed <= 180 and 55 <= duration <= 180 and abs(elapsed-duration) < 10
+                last = result[-1]
+                require(continuous((last['wall'],last['mono']), row['wall'], row['mono'])
                         and row['pid']==result[0]['pid'], 'probe discontinuity')
+                first = result[0]
+                require(on_schedule((first['wall'],first['mono']), len(result), row['wall'], row['mono']),
+                        'missed observation slot')
             result.append(row)
             prior = sha(raw)
             if len(result)==end:

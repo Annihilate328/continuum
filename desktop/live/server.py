@@ -252,8 +252,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.close_connection = True
         if not self.allowed(True):
+            self.post_body()  # Drain bounded bodies before closing, even for a missing Origin.
             if self.headers.get('Origin') and self.allowed():
-                self.post_body()  # Discard a same-origin request with a missing or stale key.
                 return self.reply(403, {'error':'请刷新本机查看页后再试。'})
             return self.reply(403, {})
         if not self.server.life.begin():

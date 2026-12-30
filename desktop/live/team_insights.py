@@ -90,9 +90,10 @@ def _winner(rows, metrics):
     """Every axis must be at least as good, with a strict advantage against each peer."""
     if len(rows) < 2 or min(r['count'] for r in rows) < MIN_TASKS:
         return None
-    for r in rows:
-        if all(all(a <= b for a, b in zip(metrics(r), metrics(other))) and metrics(r) != metrics(other)
-               for other in rows if other is not r):
+    scores = [metrics(r) for r in rows]
+    for r, score in zip(rows, scores):
+        if all(score != other and all(a <= b for a, b in zip(score, other))
+               for peer, other in zip(rows, scores) if peer is not r):
             return r
 
 
@@ -126,7 +127,8 @@ def recommend(rows):
             invalid.update((condition, seen[task]))
         seen[task] = condition
         seconds = a.get('seconds')
-        if (a.get('complete') is not True or mode not in ('direct', 'independent', 'parallel', 'reuse')
+        if (a.get('complete') is not True or a.get('eligible', True) is not True
+                or mode not in ('direct', 'independent', 'parallel', 'reuse')
                 or status not in ('completed', 'failed', 'cancelled')
                 or a.get('passed') is not (status == 'completed')
                 or type(seconds) not in (int, float) or not 0 < seconds <= 2**53 - 1
@@ -138,7 +140,7 @@ def recommend(rows):
 
     def score(r):
         return (r['failed']/r['count'], -r['firstPass']/r['count'],
-                *(r[k]/d if d else float('inf') for d in (r['count'], r['passed']) for k in costs))
+                *(r[k]/d for d in (r['count'], r['passed']) for k in costs))
 
     options = []
     for condition, modes in sorted(groups.items()):
@@ -153,7 +155,7 @@ def recommend(rows):
                               **{k: sum(a[k] for _, a in items) for k in costs}))
         winner = _winner(stats, score) if all(r["passed"] for r in stats) else None
         options.append(dict(condition=condition, rows=stats,
-                            winner=winner['mode'] if winner and winner['passed'] else None))
+                            winner=winner['mode'] if winner else None))
     if not options:
         return dict(reason='同条件记录有缺测或冲突。' if invalid else '尚无标明相同条件的完整记录。',
                     recommendation=None, samples=0, evidence=dict(condition=None, rows=[]))

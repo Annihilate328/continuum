@@ -20,6 +20,8 @@ from package import read_inputs
 
 
 def unpack(program, skill, output):
+    if not __debug__:
+        raise RuntimeError('验收必须启用断言，请关闭 Python 优化模式。')
     manifest = portable.payloads()
     with ZipFile(program) as package:
         fingerprints = json.loads(package.read('WINDOWS-SHA256.json'))

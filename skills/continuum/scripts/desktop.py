@@ -53,8 +53,9 @@ def require(ok, detail="blocked"):
 
 def exact_root(path):
     require(path.is_absolute() and ".." not in path.parts and valid_project(path), "bad root")
-    require(path == path.resolve(strict=True) and path == Path.cwd().resolve(), "different root")
-    return path.resolve(strict=True)
+    resolved = path.resolve(strict=True)
+    require(path == resolved and path == Path.cwd().resolve(), "different root")
+    return resolved
 
 
 def workspace_url(root):
@@ -447,8 +448,9 @@ def audit(root, event, result, problem):
 
 
 def parse_unique(pairs):
-    require(len(pairs) == len(dict(pairs)), "duplicate key")
-    return dict(pairs)
+    item = dict(pairs)
+    require(len(pairs) == len(item), "duplicate key")
+    return item
 
 
 def precheck(root, project_id, threshold, diagnostics, strict=False, limit=1):

@@ -109,7 +109,7 @@ def verify(tmp, archive, tag):
     safety = '''import sys,json
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-import workspaces as ws, creation_files, git_commit, local_folder
+import workspaces as ws, creation_files, git_inventory, local_folder
 sample = ws.DATA / 'sample'
 sample.mkdir()
 for check in (lambda: creation_files.directory(str(sample)), lambda: ws.project_root(ws.DATA),
@@ -120,14 +120,9 @@ for check in (lambda: creation_files.directory(str(sample)), lambda: ws.project_
     except ValueError:
         continue
     raise AssertionError('managed data accepted as project')
-class Repo:
-    def run(self,*args,data,timeout):
-        source = (ws.ROOT / data.decode('ascii').strip()).resolve()
-        assert source.is_relative_to(ws.DATA) and source.read_bytes()==b'test'
-        return b'a'*40+b'\\n'
-from tempfile import TemporaryDirectory
-with TemporaryDirectory(prefix='git-index-',dir=ws.DATA/'live') as tmp:
-    assert git_commit.stage_objects(Repo(),tmp,{'file':b'test'},write=False)=={'file':'a'*40}
+assert not (ws.ROOT/'desktop/live/git_commit.py').exists()
+assert git_inventory.safe_name('desktop/live/server.py')
+assert not git_inventory.safe_name('../records/live/control.db')
 print(json.dumps(True))'''
     assert call('-c',[safety,app/LIVE])
     # Distinguish releases by the quick guide, with its matching manifest.

@@ -8,7 +8,7 @@ import sqlite3
 import stat
 import threading
 import time
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import sys
 if __name__ == '__main__' and sys.flags.isolated:
@@ -19,6 +19,7 @@ import local_service
 import native_context
 import native_history
 import native_lineage
+from native_lineage import _id as uuid
 import oversight
 import store
 import workspaces as ws
@@ -33,13 +34,6 @@ LABELS = dict(observed='发现原生委派', executing='回合开始', finished=
 
 def iso(ms):
     return datetime.fromtimestamp(ms/1000, timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-
-
-def uuid(value):
-    try:
-        return isinstance(value, str) and str(UUID(value)) == value and UUID(value).int != 0
-    except ValueError:
-        return False
 
 
 def root_key(raw):
@@ -60,9 +54,10 @@ def project(db_path, pid):
             "SELECT * FROM events WHERE kind='control.global' ORDER BY id DESC LIMIT 1"))
         events.settings = store.console_settings(db)
         hold = oversight.global_hold(events)
-        if not row or hold['paused'] or not root_key(row['root']):
+        key = root_key(row['root']) if row else None
+        if not key or hold['paused']:
             raise ValueError('项目不可用或已暂停。')
-        return (root_key(row['root']), row['created_at'], row['version'], hold['revision'])
+        return (key, row['created_at'], row['version'], hold['revision'])
 
 
 def state_file():
@@ -694,10 +689,10 @@ def cli():
     p = next(p for p in info['projects'] if p['id']==pid and not p.get('linked'))
     live = next((s for s in p.get('nativeSessions',[]) if s['owner']==owner and s['state']=='active'),None)
     if args.action=='status':
-        return dict(active=bool(live and live['owner']==owner),project=pid,
+        return dict(active=bool(live),project=pid,
                     expires=live['expires'] if live else None,context=live.get('context') if live else None)
     if args.action=='stop':
-        if not live or live['owner']!=owner:
+        if not live:
             raise ValueError()
         return request('/api/native-live',dict(action='stop',project=pid,owner=owner,session=live['session']))
     token = secrets.token_hex(24)

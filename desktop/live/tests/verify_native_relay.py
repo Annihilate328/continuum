@@ -16,7 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
-from verify_live import LIVE
+from verify_live import LIVE as LIVE
 import agent_models
 import dialogue
 import native_relay as relay
@@ -147,6 +147,7 @@ class Transfer(unittest.TestCase):
         self.assertFalse((self.root / '.pw-handoff').exists())
 
     def test_rollback(self):
+        import maintenance
         original = relay.freeze
         def crash(*args):
             original(*args)
@@ -155,7 +156,9 @@ class Transfer(unittest.TestCase):
             self.assertRaises(OSError, self.issue)
         self.assertRaises(ValueError, self.t.start, 'test')
         self.assertRaises(ValueError, relay.release, str(self.root), self.t.tid, self.req)
+        self.assertRaises(store.StoreError, maintenance._idle, self.t.db)
         relay.release(str(self.root), self.t.tid, dict(self.req, confirmed_stopped=True, evidence=uid()))
+        maintenance._idle(self.t.db)
         self.assertEqual(self.check()['reason'], 'limit')
         self.t.finish(self.t.start('test'))
         self.t.close()

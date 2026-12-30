@@ -138,13 +138,6 @@ def install(db):
     db.execute('DROP INDEX IF EXISTS jobs_single_inflight')
 
 
-def migrate(path):
-    if not Path(path).is_file():
-        return
-    with _transaction(path, write=True) as db:
-        install(db)
-
-
 def reserve(path, command, *, admit):
     """Reserve a running task once. Only a newly created reservation may launch."""
     if not isinstance(command, dict) or command.keys() != REQUEST_FIELDS:

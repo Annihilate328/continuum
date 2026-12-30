@@ -12,7 +12,7 @@ from verify_live import ADDRESS, LIVE_PORT, backup, isolated_service, origin, re
 import agent_models
 import jobs
 import observer
-import orchestrator
+import dispatch_queue
 import store
 
 
@@ -49,6 +49,13 @@ def check_activity(data, runs, pid):
 
 def check_remote(request, key, pid):
     import subprocess
+    import git_targets
+    from unittest.mock import Mock
+    repo = Mock()
+    git_targets.contact(repo, 'https://github.com/test/one')
+    call = repo.run
+    assert call.call_args.args[-5:] == ('ls-remote','--refs','--heads','--','https://github.com/test/one')
+    assert call.call_args.kwargs['config'] and call.call_args.kwargs['extra']['GIT_ALLOW_PROTOCOL']=='https'
     route = 'git/branches'
     query = 'git?' + urlencode(dict(project=pid, details=1))
     targets = {'up':'github.com/test/one','mirror':'github.com/test/two'}
@@ -77,10 +84,8 @@ def check_remote(request, key, pid):
         first = snapshots()
         assert first['up']['branches']==[dict(name='更新',id='a'*40)]
         assert contact.call_count==2
-        for args, kwargs in contact.call_args_list:
-            assert args[4]==['ls-remote','--refs','--heads','--',args[2]] and kwargs['isolated']
-            assert args[2] in ['https://'+v for v in targets.values()]
-        contact.side_effect=lambda *a,**kw: b'' if a[2].endswith('/one') else b'bad'
+        assert {args[1] for args, _ in contact.call_args_list} == {'https://'+v for v in targets.values()}
+        contact.side_effect=lambda repo, url: b'' if url.endswith('/one') else b'bad'
         assert request(route,body=cmd,token=key)[0]==200
         after = snapshots()
         assert after['up']['branches']==[] and after['mirror']==dict(first['mirror'],failed=True)
@@ -107,7 +112,7 @@ def verify():
 
         original = store.snapshot(db)
         with jobs._transaction(db) as connection:
-            flows = orchestrator.read(connection)
+            flows = dispatch_queue.workflows(connection)
             runs = jobs.read(connection, include_results=False)
         status, view = request('observe')
         assert status == 200 and view['roles'] == agent_models.ROLES

@@ -29,7 +29,6 @@ const ControlRoom = (() => {
   const kinds = {stalled:'疑似停滞',quota:'额度',permission:'权限',transfer:'交接',approval:'审批',
     execution:'执行',blocked:'阻塞',review:'复核',link:'关联记录'};
   const filters = {project:'', task:'', node:'', severity:'', kind:'', idle:'60'};
-  const now = () => Date.now();
   const stamp = value => value && Number.isFinite(Date.parse(value)) ? date(value) : '时间未知';
   const fmt = n => Number.isSafeInteger(n) ? n.toLocaleString('en-US') : '—';
   const short = id => !id ? '未登记' : id.startsWith('/') ? id : id.slice(0,8);
@@ -56,8 +55,8 @@ const ControlRoom = (() => {
     return `<select data-op-field="${field}" aria-label="${label}">${items.map(([value,text]) =>
       `<option value="${esc(value)}"${value===current?' selected':''}>${esc(text)}</option>`).join('')}</select>`;
   }
-  function span(start,end) {
-    const seconds = Math.floor(((end ? Date.parse(end) : now())-Date.parse(start))/1000);
+  function span(start) {
+    const seconds = Math.floor((Date.now()-Date.parse(start))/1000);
     if (!Number.isFinite(seconds) || seconds<0) return '未知';
     const h = Math.floor(seconds/3600), m = Math.floor(seconds%3600/60);
     return (h ? h+' 小时 ' : '') + (h || m ? m+' 分' : seconds+' 秒');
@@ -75,17 +74,18 @@ const ControlRoom = (() => {
       .sort((a,b)=>Number(active(b))-Number(active(a)) || (Date.parse(b.updated)||0)-(Date.parse(a.updated)||0));
     const transfers = rows.flatMap(t=>t.transfers.map((item,index)=>({...item,t,
       historical:index<t.transfers.length-1}))).sort(newest);
+    const staleBefore = Date.now()-Number(filters.idle)*60000;
     const alerts = rows.flatMap(t=>{
       const items = t.alerts.map(item=>({...item,t,p:t.p}));
       for (const item of items) {
-        if (item.kind==='transfer' && item.title==='主控已停写' && now()-Date.parse(item.at)>=Number(filters.idle)*60000) {
+        if (item.kind==='transfer' && item.title==='主控已停写' && Date.parse(item.at)<=staleBefore) {
           item.title='接管超时待核实';
           item.detail='停写后 '+span(item.at)+' 未收到接管回执，请检查原任务的审批和接管结果';
           item.level='error';
         }
       }
       const held = t.p.sourcePaused || t.p.status==='paused' || (!t.p.linked && s.paused);
-      if (!held && active(t) && now()-Date.parse(t.updated)>=Number(filters.idle)*60000)
+      if (!held && active(t) && Date.parse(t.updated)<=staleBefore)
         items.push({kind:'stalled',level:'warn',title:'疑似停滞',detail:'已 '+span(t.updated)+' 无新记录，请核对宿主是否仍在工作',at:t.updated,t,p:t.p});
       return items;
     });
@@ -159,7 +159,7 @@ const ControlRoom = (() => {
       const old = isHistorical(t);
       const left = r && Number.isFinite(threshold) ? Math.ceil(r.window*threshold/100)-r.used : null;
       const goal = pref.mode==='auto'?'自动换聊':'交接确认';
-      const message = !r ? '暂无有效读数' : old || closed(t) ? '历史读数' : pref.mode==='off' ? '监测已关闭'
+      const message = !r ? '暂无有效读数' : old ? '历史读数' : pref.mode==='off' ? '监测已关闭'
         : pref.mode==='notice' ? '仅提醒，不自动换聊' : left===null ? '阈值未知' : left>0 ? '距'+goal+'阈值还差 '+fmt(left)+' Token' : '已达到'+goal+'阈值';
       const reason = {below:'低于提醒阈值',notice:'仅提醒',confirm:'等待确认',permission:'没有建聊许可',
         unavailable:'读数不可核实',checkpoint:'待核实交接条件',ready:'待核实交接条件',finish:'可直接收尾',
@@ -331,12 +331,13 @@ const ControlRoom = (() => {
     return list.find(t=>t.owner===p.nativeLive?.owner) || list.find(following) || list[0];
   }
   function ownerPicker(p,t) {
-    if (!p.nativeSessions?.length || !sessions(p).length) return '';
-    const choices=sessions(p).map(item=>[item.owner,liveState(item)+' · '+liveId(item.owner)+
+    const list=sessions(p);
+    if (!p.nativeSessions || !list.length) return '';
+    const choices=list.map(item=>[item.owner,liveState(item)+' · '+liveId(item.owner)+
       (item.updated?' · '+stamp(item.updated):'')]);
     if (!t) choices.unshift(['','指定对话暂不可用']);
-    const active=sessions(p).filter(following).length;
-    const count=p.nativeSessions.length;
+    const active=list.filter(following).length;
+    const count=list.length;
     return select('teamOwner','主控对话',choices,t?.owner || '')+
       (count>1?'<small>跟随中 '+active+' · 历史 '+(count-active)+'</small>':'');
   }
@@ -525,6 +526,14 @@ const ControlRoom = (() => {
       ${canRecover?`<button class="op-link" data-op-recovery="${esc(a.id)}" data-task-id="${esc(t.id)}">核对子对话回收</button>`:''}
       ${rounds?'<ol class="op-rounds" aria-label="分工轮次">'+rounds+'</ol>':''}</div>`;
   }
+  function diagram(list,chosen,view) {
+    const graph=layout(list,chosen,!!view);
+    const label=view ? viewNames[view] : '主控及任务依赖图';
+    return `<div class="op-canvas" tabindex="0"${view ? ' data-view="'+view+'"' : ''} aria-label="${label}，选择节点查看详情">
+      <svg width="${graph.width}" height="${graph.height}" xmlns="http://www.w3.org/2000/svg">
+      <g class="op-wires" fill="none" stroke-width="1.6" aria-hidden="true">${graph.wires}</g>
+      ${list.map(n=>topologyNode(n,view?n.kind==='lead':n===list[0],n===chosen,graph)).join('')}</svg></div>`;
+  }
   function nativeGraph(t) {
     const items=new Map(t.agents.filter(n=>!isTurn(n)).map(n=>[keyOf(n),n]));
     if (t.live && perspective==='assignments') perspective='threads';
@@ -541,19 +550,14 @@ const ControlRoom = (() => {
     if (!list.length) return switcher+empty(t.live?'暂未取得原生对话关系。':threads?'暂无对话登记。':'尚未登记分工。');
     const chosen=list.find(n=>n.id===filters.node) || (threads && list.find(n=>n.kind==='lead')) || list[0];
     filters.node=chosen.id;
-    const graph=layout(list,chosen,true);
     const types=new Set(list.flatMap(n=>n.links.map(l=>l.kind)));
     const legend=[...types].map(kind=>`<span class="op-${kind}">${relations[kind]}</span>`).join('');
     const unknown=threads && list.some(n=>n.kind==='agent' && !n.links.length);
     const hint=t.live?(types.has('handoff')?'虚线表示已确认的主控交接。':!following(t)?'保留最后一次采集的对话关系。':unknown?'上级未知的对话保持独立。':list.length===1?'等待主控派发新的 Agent。':'箭头指向直属下级。'):
       threads?(unknown?'上级未知的对话保持独立。':'同一对话的多轮分工合并显示。'):
       '每轮分工单列。'+(types.size?'箭头从前置分工或退回轮次指向后续分工。':'未记录分工间的依赖或返工关系。');
-    return switcher+`<div class="op-legend op-types">${legend}${hint}</div>
-      <div class="op-canvas" tabindex="0" data-view="${perspective}" aria-label="${viewNames[perspective]}，选择节点查看详情">
-      <svg width="${graph.width}" height="${graph.height}" xmlns="http://www.w3.org/2000/svg">
-      <g class="op-wires" fill="none" stroke-width="1.6" aria-hidden="true">${graph.wires}</g>
-      ${list.map(n=>topologyNode(n,n.kind==='lead',n===chosen,graph)).join('')}</svg></div>`+
-      nodeDetail(chosen,list,items,threads,t);
+    return switcher+`<div class="op-legend op-types">${legend}${hint}</div>`+
+      diagram(list,chosen,perspective)+nodeDetail(chosen,list,items,threads,t);
   }
   function canStopLive(s,p,t) {
     return !!(s.canControl && !s.readonly && !s.demo && !p?.linked && following(t) &&
@@ -710,14 +714,9 @@ const ControlRoom = (() => {
     }
     const chosen=list.find(n=>n.id===filters.node) || lead;
     filters.node=chosen.id;
-    const graph=layout(list,chosen);
     const notes=[];
     if (t.agents.length) notes.push('主控连线表示分工归属'+(t.agents.some(a=>a.depends.length)?'，箭头表示前置依赖。':'，未记录分工间的依赖。'));
     if (!list.some(n=>n.model)) notes.push('本任务没有执行模型回执。');
-    const diagram=`<div class="op-canvas" tabindex="0" aria-label="主控及任务依赖图，选择节点查看详情">
-      <svg width="${graph.width}" height="${graph.height}" xmlns="http://www.w3.org/2000/svg">
-      <g class="op-wires" fill="none" stroke-width="1.6" aria-hidden="true">${graph.wires}</g>
-      ${list.map(n=>topologyNode(n,n===lead,n===chosen,graph)).join('')}</svg></div>`;
     const deps=chosen.depends.map(id=>{
       const n=list.find(node=>node.id===id);
       return n ? n.title+'（'+(statuses[n.status]||'待核对')+'）' : '未识别的分工';
@@ -731,7 +730,7 @@ const ControlRoom = (() => {
     const counts=[`${t.agents.length-turns} 个分工`,threads.size?`${threads.size} 个分工对话标识`:'',
       turns?`${turns} 个独立执行线程`:''].filter(Boolean).join(' · ');
     return header+
-      box('协作拓扑',checkProgress(t)+(notes.length?`<p class="op-legend">${notes.join(' ')}</p>`:'')+diagram+detail,`<small>${scoped?'活跃 '+t.agents.filter(active).length+' · ':''}${counts}</small>`)+
+      box('协作拓扑',checkProgress(t)+(notes.length?`<p class="op-legend">${notes.join(' ')}</p>`:'')+diagram(list,chosen)+detail,`<small>${scoped?'活跃 '+t.agents.filter(active).length+' · ':''}${counts}</small>`)+
       '<p class="op-foot">主控状态随任务更新。执行模型来自宿主回执，会话模型来自已核对的会话信息。登记、预设与请求模型仅供参考。</p>';
   }
   function timeline({transfers}) {
@@ -853,12 +852,12 @@ const ControlRoom = (() => {
   function watch({s,rows,alerts},p=null) {
     const history=p ? p.dispatch?.history || [] : s.control.history;
     const head=p ? projectControls(s,p) : globalControls(s);
-    const jobs=rows.filter(t=>!closed(t)).map(t=>`<div class="op-item"><div><strong>${esc(t.title)}</strong>
+    const detail=rows.filter(t=>!closed(t));
+    const jobs=detail.map(t=>`<div class="op-item"><div><strong>${esc(t.title)}</strong>
       <small>${esc(t.p.name)} · 最近记录 ${stamp(t.updated)}</small></div>
       <div class="op-end">${pill(t.status)}<small>${t.runningSince?'本次运行 '+span(t.runningSince):t.registeredSince?'登记后 '+span(t.registeredSince):'已历时 '+span(t.started)}</small></div>${open(t)}</div>`).join('');
     const log=history.slice().reverse().map(h=>`<div class="op-item"><div><strong>${h.paused?'暂停派发':'恢复派发'}</strong>
       <small>${esc(h.reason || '未记录原因')}</small></div><time>${stamp(h.at)}</time></div>`).join('');
-    const detail=rows.filter(t=>!closed(t));
     const info=p?`<small>运行中 ${detail.filter(active).length} · 活跃 Agent ${detail.flatMap(t=>t.agents).filter(active).length} · 待审批 ${detail.filter(t=>t.status==='approval').length} · 异常 ${alerts.length}</small>`:'<small>宿主运行与登记状态分别显示，任务历时包含等待</small>';
     return head+box('未结束任务',jobs || empty('没有未结束的任务'),info)+
       `<div class="op-pair">${box(p?'项目派发记录':'全局操作记录',log || empty(p?.linked?'派发记录请在原记录库查看。':'暂无人工暂停或恢复记录'))}

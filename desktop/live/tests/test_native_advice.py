@@ -69,7 +69,7 @@ class Advice(unittest.TestCase):
         for name, value in [('lead', False), ('lead', 1000), ('total', None), ('uncached', -1),
                             ('uncached', 1000), ('seconds', 0), ('seconds', float('nan')),
                             ('seconds', float('inf')), ('retries', True), ('mode', 'other'),
-                            ('mode', []), ('passed', True), ('complete', 1), ('complete', False)]:
+                            ('mode', []), ('passed', True), ('complete', 1), ('complete', False), ('eligible', False)]:
             with self.subTest(name=name):
                 rows = cohort(n=4)
                 rows[0]['analysis'][name] = value

@@ -5,6 +5,35 @@ const path=require('node:path'), fs=require('node:fs'), vm=require('node:vm');
 const read=file=>fs.readFileSync(path.resolve(__dirname,'..',file),'utf8');
 const monitor=read('monitor.js'), operations=read('operations.js');
 
+test('Task graph renders branch dependencies and chronological turns without changing their order',()=>{
+  const {render}=vm.runInNewContext(read('team_graph.js')+'\nwindow.TeamGraph',
+    {window:{},esc:v=>String(v).replaceAll('<','&lt;')});
+  const graph=(nodes,flow)=>render(nodes,String,flow);
+  const node=(...depends)=>({depends});
+  const branch=graph({review:node('a','b'),b:node('plan'),plan:node(),a:node('plan')},{});
+  const ids=html=>[...html.matchAll(/data-team-graph-node="(\w+)"/g)].map(m=>m[1]);
+  const edges=html=>[...html.matchAll(/data-from="(\w+)" data-to="(\w+)"/g)].map(m=>m[1]+'-'+m[2]);
+  assert.deepEqual(ids(branch),['plan','a','b','review']);
+  assert.equal(branch.match(/class="team-graph__level"/g).length,3);
+  assert.deepEqual(edges(branch),['plan-a','plan-b','a-review','b-review']);
+  assert.match(graph({plan:node()},{reason:'<draft>'}),/&lt;draft>/);
+  const turns=graph({0:node(),1:node('0'),2:node('1')});
+  assert.deepEqual(ids(turns),['0','1','2']);
+  assert.deepEqual(edges(turns),['0-1','1-2']);
+  assert.doesNotMatch(graph({0:node()}),/planning/);
+});
+
+test('Project menu verifies native dispatch preferences and the original project identity',async()=>{
+  const p={id:'p',created_at:'today'}, data={project:'p',policy:{},repair:{},dispatch:{},p};
+  const view=vm.runInNewContext(monitor.slice(monitor.indexOf('async function projectView('),
+    monitor.indexOf('function contextSettings('))+'projectView',{request:async()=>data,choice:v=>v.p});
+  assert.equal(await view(p),data);
+  await assert.rejects(view({...p,created_at:'old'}),/项目已变化/);
+  delete data.dispatch;
+  data.preference={};
+  await assert.rejects(view(p),/项目已变化/);
+});
+
 test('Model comparison leaves selections intact and labels missing evidence',()=>{
   const advice=vm.runInNewContext(monitor.slice(monitor.indexOf('function modelAdvice('),
     monitor.indexOf('function settings('))+'modelAdvice',{esc:String,label:String});

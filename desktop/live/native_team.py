@@ -110,14 +110,14 @@ def instruction(plan, *, resumed=None):
                 else '先回读分工与回执，核对暂停状态、现有额度和实际缺口。不得重复派发。')
         return dict(plan=plan, next=note)
     todo = plan['required']
-    checks = {k for k in todo if plan.get('kinds', {}).get(k, role_kind(k)) == 'check'}
-    order = '、'.join(label(k) for k in todo)
-    if set(todo) - checks and checks:
-        order = ('、'.join(label(k) for k in todo if k not in checks)
-                 + '，回收并固定版本后再派' + '、'.join(label(k) for k in todo if k in checks))
     if not todo:
         return dict(plan=plan, next='主控直接核验。范围扩大时重新评估。')
-    when = '主控完成并固定候选后' if len(checks) == len(todo) else '按依赖'
+    work, checks = [], []
+    for k in todo:
+        group = checks if plan.get('kinds', {}).get(k, role_kind(k)) == 'check' else work
+        group.append(label(k))
+    order = '，回收并固定版本后再派'.join('、'.join(group) for group in (work, checks) if group)
+    when = '按依赖' if work else '主控完成并固定候选后'
     return dict(plan=plan, next=when + '用宿主子 Agent 派发' + order
                 + '。按真实回执登记。受限时保留待验收状态并记录原因。')
 
@@ -198,6 +198,30 @@ def _unresolved(agents, accepted):
     return list(outstanding)
 
 
+def _dispatch(awaiting, event):
+    if event['kind'] == 'assignment.create':
+        awaiting.discard(event['assignment_id'])
+    elif event['source'] == SOURCE:
+        note = event['evidence']
+        (awaiting.add if note['ready'] else awaiting.discard)(note['assignment_id'])
+
+
+def unsettled(events, assignments=()):
+    """Before registration and during handoff there may be no active assignment."""
+    if any(a['status'] in PENDING for a in assignments):
+        return True
+    awaiting, frozen = {}, set()
+    for event in events:
+        kind = event['kind']
+        if kind in ('dialogue.dispatch', 'assignment.create'):
+            key = event['project_id'], event['task_id']
+            _dispatch(awaiting.setdefault(key, set()), event)
+        elif event['source'] == SOURCE and kind in ('native.frozen', 'native.accepted', 'native.released'):
+            key = event['project_id'], event['task_id']
+            (frozen.add if kind == 'native.frozen' else frozen.discard)(key)
+    return bool(frozen) or any(awaiting.values())
+
+
 def state(history, assignments, *, detailed=True):
     """Derive missing roles from the ledger. Old native tasks keep their original contract."""
     native = next((e for e in history if e['kind'] == 'dialogue.native' and e['source'] == SOURCE), None)
@@ -205,8 +229,6 @@ def state(history, assignments, *, detailed=True):
         return None
     owner = native['evidence']['owner']
     leads = {identity(owner)}
-    leads.update(identity(e['evidence']['owner']) for e in history
-                 if e['kind'] == 'native.accepted' and e['source'] == SOURCE)
     plans = [native['evidence']['plan']] if 'plan' in native['evidence'] else []
     roles, starts, receipts, ended, rejected = {}, {}, {}, {}, {}
     awaiting = set()
@@ -218,14 +240,13 @@ def state(history, assignments, *, detailed=True):
         note = event['evidence']
         if event['source'] == SOURCE and kind in ('native.frozen', 'native.accepted', 'native.released'):
             owner = None if kind == 'native.frozen' else note['owner']
+            if kind == 'native.accepted':
+                leads.add(identity(owner))
         if kind == 'dialogue.extend' and event['source'] == SOURCE:
             plans.append(note)
             cutoff = event['id']
-        if kind == 'dialogue.dispatch' and event['source'] == SOURCE:
-            if note['ready']:
-                awaiting.add(note['assignment_id'])
-            else:
-                awaiting.discard(note['assignment_id'])
+        if kind in ('dialogue.dispatch', 'assignment.create'):
+            _dispatch(awaiting, event)
         if kind in ('task.transition','task.correct'):
             running = status == 'running'
         if kind == 'task.correct':
@@ -233,7 +254,6 @@ def state(history, assignments, *, detailed=True):
         if kind == 'task.transition':
             limit = note if status == 'paused' and isinstance(note, str) else ''
         if kind == 'assignment.create':
-            awaiting.discard(aid)
             role = note.get('role') if isinstance(note, dict) and event['source'] == SOURCE else None
             if isinstance(role, str) and (role in ROLES or note.get('kind') in ('work', 'check')):
                 if 'owner' in note:
@@ -255,10 +275,9 @@ def state(history, assignments, *, detailed=True):
                 cutoff = event['id']
     if not plans:
         return None
-    required = list(dict.fromkeys(k for plan in plans for k in plan['required']))
-    for plan in plans:
-        for k in plan['required']:
-            kinds[k] = plan.get('kinds', {}).get(k, role_kind(k))
+    duties = {k: plan.get('kinds', {}).get(k, role_kind(k)) for plan in plans for k in plan['required']}
+    kinds.update(duties)
+    required = list(duties)
     checks = {role for role, kind in kinds.items() if kind == 'check'}
     done, agents, identities, accepted = {}, [], {}, set()
     for a in assignments:
@@ -379,9 +398,7 @@ def closure(db, command, events):
     team = read(db, command['project_id'], command['task_id'], events, detailed=False)
     if team is None:
         return
-    owner = next(e['evidence']['owner'] for e in events
-                 if e['kind'] == 'dialogue.native' and e['source'] == SOURCE)
-    owner = controller(db, command['project_id'], command['task_id'], owner)
+    owner = team['owner']
     require(owner and actor()[0] == owner, '原生任务需由当前主控结案。')
     require(not team.get('awaiting'), '有派发决策缺少调用结果，请核对原编号和宿主回执。')
     require(not team['needs_check'], '已有真实分工，请用 task.extend 补充独立检查职责。')
@@ -556,8 +573,9 @@ def change(db, scope, owner, request, paused, pref=None):
                 '仅执行角色可申请写入范围。')
         require(not request.get('write_paths') or not thread.startswith('/') or thread.count('/') == 2,
                 '写入分工须由主控直接派发。')
-        require(not any(a['thread'] and _worker(a['thread'], a.get('owner', owner)) == _worker(thread, owner)
-                        and a['role'] != role for a in team['agents']), '同一执行者不能兼任不同角色。')
+        worker = _worker(thread, owner)
+        require(not any(a['role'] != role and a['thread'] and _worker(a['thread'], a.get('owner', owner)) == worker
+                        for a in team['agents']), '同一执行者不能兼任不同角色。')
         links = _relations(request, team['agents'], common['assignment_id'], thread, owner)
         if plan:
             links['dispatch'] = plan

@@ -100,7 +100,7 @@ def _scope(db, path, key):
     pid, task, aid = key
     binding = watch.project(path, pid)
     row = store._require(db, 'tasks', project_id=pid, id=task)
-    team = native_team.read(db, pid, task)
+    team = native_team.read(db, pid, task, detailed=False)
     initial = db.execute("""SELECT json_extract(evidence,'$.server_project') FROM events
         WHERE project_id=? AND task_id=? AND kind='dialogue.native' AND source=?
         AND json_extract(evidence,'$.edition')=?""", (pid, task, native_team.SOURCE, ws.VERSION)).fetchall()

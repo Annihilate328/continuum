@@ -221,19 +221,19 @@ class NativeWatch(unittest.TestCase):
             http.review_only=True
             self.assertEqual(post(action)[0],403)
             http.review_only=False
-            self.assertNotEqual(post(dict(action='start',proof='../x'))[0],200)
+            self.assertEqual(post(dict(action='start',proof='../x'))[0],400)
             proof=self.db.parent/('native-'+token+'.json')
             params=dict(nonce=http.nonce,at=nw.millis(),owner=self.owner,project='one',root=self.key,minutes=1)
             for wrong in [dict(nonce='previous'),dict(at=0),dict(minutes=True),dict(root='unrelated')]:
                 proof.write_text(json.dumps(params|wrong))
-                self.assertNotEqual(post(action)[0],200)
+                self.assertEqual(post(action)[0],400)
             token='b'*48
             action=dict(action='start',proof=token)
             proof=self.db.parent/('native-'+token+'.json')
             proof.write_text(json.dumps(params))
             self.assertEqual(post(action)[0],200)
             try:
-                self.assertNotEqual(post(action)[0],200)
+                self.assertEqual(post(action)[0],400)
                 start=nw.millis()
                 leaf=self.add(self.owner,'/root/new',age=start-self.since)
                 def view(q):
@@ -254,7 +254,7 @@ class NativeWatch(unittest.TestCase):
                 self.assertEqual(data['projects'][0]['ops'],[])
                 self.assertEqual(live['relations']['nodes'][1]['status'],'observed')
                 stop=dict(action='stop',owner=self.owner,session=live['session'],project='one')
-                self.assertNotEqual(post(dict(stop,session='old'))[0],200)
+                self.assertEqual(post(dict(stop,session='old'))[0],400)
                 self.assertEqual(post(stop)[0],200)
                 self.assertNotIn('nativeLive',str(view('project=one&agents=1')))
             finally:

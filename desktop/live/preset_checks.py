@@ -3,7 +3,6 @@ from pathlib import Path
 
 import development
 import node_runtime
-import workspaces as ws
 from oversight import require
 
 EXTENSIONS = {'.js':'Node 语法', '.cjs':'Node 语法', '.py':'Python 编译',
@@ -17,14 +16,6 @@ RESTRICTED = frozenset((
     'team_editor', 'team_graph', 'maintenance', 'launch', 'portable', 'quality', 'project_memory',
     'release_checks', 'roadmap', 'verify_source', 'workspace_package'
 ))
-
-
-def protect_release(template):
-    # Apply at new preview, consumption and proposal time. Historical consent stays reproducible.
-    for paths in template['targets'].values():
-        for name in paths:
-            require(Path(name).stem.casefold() not in ('build_identity', 'check_matrix', 'workspace_index', 'version_alignment'),
-                    '整版验收机制需分步核对，不能使用自动写入。')
 
 
 def options(template):
@@ -88,21 +79,3 @@ def check(name,raw,*,root=None):
         require(css_structure(body),'CSS 括号、字符串或注释未通过检查 · '+name)
     else:
         require(suffix=='.md','没有该文件的预设检查 · '+name)
-
-
-def run(db,flow):
-    dev=flow['development']
-    checks=options(dev)
-    merged=development.proposal(db,flow)
-    require(development.fingerprint(merged)==dev['reviewed_sha256'],'联合候选与验收不匹配')
-    receipts=[]
-    for key in flow['branches']:
-        items=dev['changes'][key]
-        require(items,'未发现分支成果')
-        for item in items:
-            path=item['path']
-            require(path in dev['targets'][key] and path in checks and
-                    item['after']==ws.digest(merged[path]),'交付的文件和摘要与预设范围不一致')
-            check(path,merged[path],root=dev.get('root'))
-            receipts.append(dict(branch=key,path=path,check=checks[path],sha256=item['after']))
-    return receipts

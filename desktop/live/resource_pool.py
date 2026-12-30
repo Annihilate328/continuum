@@ -1,9 +1,8 @@
-"""Priorities, bounded slot sharing and durable admission evidence. No timers or host calls."""
+"""Read historical priorities, queue positions and admission evidence."""
 from datetime import datetime,timedelta
 import json
 import hashlib
 
-import store
 
 AGING_SECONDS=300
 NORMAL=1
@@ -24,57 +23,6 @@ def priority(events,pid,tid):
     row=next((e for e in reversed(events) if e['kind']=='control.priority'
               and (e['project_id'],e['task_id'])==(pid,tid)),None)
     return dict(level=row['evidence']['level'] if row else NORMAL,revision=row['id'] if row else 0)
-
-
-def configure(server,cmd):
-    import jobs,orchestrator
-    from oversight import require,MAX_PARALLEL,ACTIVE
-    kind=store._text(cmd,'action')
-    pid=store._text(cmd,'project_id')
-    require(server.access and kind in ('control.priority','control.capacity'),'调度操作未授权')
-    require(set(cmd)=={'action','project_id','task_id','revision','request_id','value'}
-            and type(cmd['value']) is int and type(cmd['revision']) is int
-            and len(store._text(cmd,'request_id'))<=100,'核对调度字段','invalid')
-    tid=cmd['task_id']
-    level=kind=='control.priority'
-    if level:
-        require(store._text(cmd,'task_id')==tid and 0<=cmd['value']<=HIGHEST,'任务优先级无效','invalid')
-    else:
-        require(pid==server.access['project_id'] and tid is None and 1<=cmd['value']<=MAX_PARALLEL,
-                '全局执行位只能在本机上限内调整','invalid')
-    with server.gate:
-        with jobs._transaction(server.db,write=True) as db:
-            data=orchestrator.data_in(db)
-            runs=[r for r in jobs.read(db) if r['status'] in ACTIVE]
-            current=priority(data['events'],pid,tid) if level else capacity(data['events'])
-            key='level' if level else 'limit'
-            old=store._find(db,'events',request_id=cmd['request_id'])
-            if old:
-                e=store._event(old)
-                require((e['project_id'],e['task_id'],e['kind'])==(pid,tid,kind) and
-                        (e['evidence'].get('revision'),e['evidence'].get(key))==(cmd['revision'],cmd['value']),
-                        '请求编号已使用','conflict')
-                return e
-            if level:
-                t=store._require(db,'tasks',project_id=pid,id=tid)
-                require(t['status'] in ('open','running','paused','blocked') and
-                        not any(f['project_id']==pid and f['task_id']!=tid and tid in orchestrator.members(f)
-                                for f in data['flows']),'请在未结束的主任务设置优先级')
-            require(current['revision']==cmd['revision'],'调度设置已变化，请刷新','conflict')
-            require(current[key]!=cmd['value'],'该设置已生效')
-            value={key:cmd['value'],'before':current[key],'revision':cmd['revision'],'occupied':len(runs)}
-            event=store.apply_in(db,dict(action='event.record',kind=kind,project_id=pid,task_id=tid,
-                     request_id=cmd['request_id'],source='本机控制台 · 调度决定',evidence=value))['event']
-        orchestrator.tick(server)
-        return event
-
-
-def install(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS admission_decisions(
-        request_id TEXT PRIMARY KEY REFERENCES jobs(request_id) DEFERRABLE INITIALLY DEFERRED,
-        seq INTEGER NOT NULL UNIQUE REFERENCES dispatch_queue(seq),
-        at TEXT NOT NULL, seat_limit INTEGER NOT NULL, occupied INTEGER NOT NULL,
-        revision INTEGER NOT NULL, candidates TEXT NOT NULL)""")
 
 
 def decisions(db):
@@ -104,7 +52,7 @@ def ordered(data,runs,at):
 
     Apply parent fairness within a project, then give an unrepresented project
     the next tied slot. A full aging interval restores original queue precedence.
-    Both the scheduler and the admission transaction consume this exact ordering.
+    This order only informs the compatibility view.
     """
     from oversight import ACTIVE
     flows={f['id']:f for f in data['flows']}
@@ -147,10 +95,6 @@ def ordered(data,runs,at):
     return rows
 
 
-def sorted_waiting(data,at,runs=()):
-    return [row for row,_ in ordered(data,runs,at)]
-
-
 def candidates(server,data,runs,at):
     import orchestrator
     flows={f['id']:f for f in data['flows']}
@@ -167,24 +111,6 @@ def candidates(server,data,runs,at):
                                       scope=f.get('development')):
             result.append(score)
     return result
-
-
-def admit(db,server,cmd):
-    """Re-evaluate all competing eligible rows inside the job reservation transaction."""
-    import jobs,orchestrator
-    from oversight import ACTIVE,require
-    install(db)
-    at=jobs._now()
-    data=orchestrator.data_in(db)
-    runs=jobs.read(db)
-    cap=capacity(data['events'])
-    taken=sum(r['status'] in ACTIVE for r in runs)
-    require(taken<cap['limit'],'执行位已满，保留队位','reschedule')
-    winner=next(r for r in data['queue'] if r['request_id']==cmd['request_id'])
-    eligible=candidates(server,data,runs,at)
-    require(eligible and eligible[0]['seq']==winner['seq'],'可用队列已变化，重新选择','reschedule')
-    db.execute('INSERT INTO admission_decisions VALUES(?,?,?,?,?,?,?)',
-               (cmd['request_id'],winner['seq'],at,cap['limit'],taken,cap['revision'],store._json(eligible)))
 
 
 def project(data):
@@ -205,4 +131,3 @@ def project(data):
         parent=parents.get((pid,tid),tid)
         task['priority']=priority(changes,pid,parent)
         task['priority']['owner']=parent
-

@@ -91,6 +91,7 @@ class FeedbackOnlyTests(DispatchCase):
         submit = dict(op="submit", **self.msg, result=result, confirmed=True, proof=uid(), stopped=uid())
         self.reject(**submit)
         receipts = []
+        reply = None
         for epoch in range(3):
             posted = self.post("query", proof=result, **({"reply_to": reply} if epoch else {}))
             self.reject(op="collect", id=self.key, digest=uid())

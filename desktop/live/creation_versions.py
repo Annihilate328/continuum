@@ -63,21 +63,6 @@ def originals(group):
             raise store.StoreError('blocked', '无法核对原件，文件或目录可能已更改。不会覆盖原件。') from exc
 
 
-def materials(group):
-    """Only the exact bytes checked by the previous sandbox or independent tester."""
-    draft = group.get('draft')
-    if not draft:
-        return originals(group)
-    uid, role = draft['uid'], draft['role']
-    if role == 'build':
-        index = draft.get('check')
-        require(type(index) is int and index > 0 and draft.get('run_tests'), '自检底稿缺少来源。')
-        return files.verify_saved(ws.directory(ws.base(uid) / f'check-{index}'), draft['files'], exact=True)
-    require(role in ('test', 'review'), '草稿缺少独立检查。')
-    folder = ws.directory(ws.base(uid) / f'create-{uid}-{role}' / 'candidate')
-    return files.verify_saved(folder, draft['files'], exact=True)
-
-
 def verify_target(group):
     if 'parent' not in group:
         files.directory(group['root'], group['identity'])

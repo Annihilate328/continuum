@@ -63,7 +63,7 @@
 python -B tools/start.py
 ```
 
-运行 Skill 的自动化测试。
+运行含桌面端用例的自动化测试需 Python 3.11 或更高版本。
 
 ```sh
 python -B -m unittest discover -s tests

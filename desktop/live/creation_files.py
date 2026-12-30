@@ -70,7 +70,7 @@ def parse(text):
     return json.loads(text, object_pairs_hook=unique, parse_constant=_invalid)
 
 
-def _xml(text, svg):
+def _xml(text, svg, meta):
     require(not re.search(r'<!ENTITY|<!DOCTYPE|<\?xml-stylesheet', text, re.I),
             'XML 文件不能包含实体声明、文档类型或外部样式表。')
     tree = ET.fromstring(text)
@@ -93,10 +93,14 @@ def _xml(text, svg):
             style = node.text or ''
             require(not _external(style) and '@import' not in style.casefold(),
                     '样式表需使用本地内容。')
-    return '声明式动画结构通过' if creation_motion.timeline(tree) else '静态矢量图结构通过'
+    motion = creation_motion.timeline(tree)
+    if motion:
+        meta['motion'] = motion
+        return '声明式动画结构通过'
+    return '静态矢量图结构通过'
 
 
-def inspect_text(name, text):
+def inspect_text(name, text, meta):
     ext = name.rsplit('.', 1)[1].lower()
     require(type(text) is str and text.strip() and '\0' not in text, '文件必须有完整的 UTF-8 正文。')
     value = text.removeprefix('\ufeff')
@@ -114,7 +118,7 @@ def inspect_text(name, text):
             require(sizes and min(sizes) == max(sizes), '表格缺少内容或各行列数不一致。')
             return f'{len(sizes)} 行 × {sizes[0]} 列'
         if ext in ('xml', 'svg'):
-            return _xml(value, ext == 'svg')
+            return _xml(value, ext == 'svg', meta)
         if ext == 'toml':
             import tomllib
             tomllib.loads(value)
@@ -136,11 +140,8 @@ def candidates(rows, planned):
         raw = text.encode('utf-8')
         total += len(raw)
         require(total <= MAX_BYTES, '本次文件合计超过 384 KiB，未截断或写入。')
-        meta = dict(name=name, size=len(raw), sha256=ws.digest(raw), check=inspect_text(name, text))
-        if name.lower().endswith('.svg'):
-            motion = creation_motion.timeline(ET.fromstring(text.removeprefix('\ufeff')))
-            if motion:
-                meta['motion'] = motion
+        meta = dict(name=name, size=len(raw), sha256=ws.digest(raw))
+        meta['check'] = inspect_text(name, text, meta)
         result.append(meta)
     return result
 

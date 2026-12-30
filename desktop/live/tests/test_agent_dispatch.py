@@ -1,6 +1,8 @@
 """Exercise native preferences on a disposable ledger. No host or model calls."""
 from pathlib import Path
 import sys
+from threading import RLock
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -8,10 +10,14 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_native_team
 import agent_models
+import checkpoint
 import dialogue
 import local_folder
+import local_service
+import maintenance
 import native_usage
 import observer
+import project_trash
 import store
 
 
@@ -176,6 +182,92 @@ class Dispatch(unittest.TestCase):
         self.assertEqual(team['awaiting'], ['pending'])
         self.t.emit('agent.failed', assignment_id='pending', reason='refused')
         self.assertEqual(self.t.close()['status'], 'completed')
+
+    @staticmethod
+    def console(t):
+        return SimpleNamespace(db=t.db, gate=RLock(), callbacks={}, metering=False,
+                                 access={}, creating=set(), project_tickets={})
+
+    def check_guards(self, t, pid, busy):
+        server = self.console(t)
+        preview = dict(action='preview', operation='trash', project_id=pid, version=1)
+        life = local_service.Lifecycle()
+        self.assertTrue(life.begin())
+        for fn, args in ((maintenance._idle, (t.db,)), (life.stop, (server,)),
+                         (project_trash.command, (server, preview))):
+            if busy:
+                self.assertRaises(store.StoreError, fn, *args)
+            else:
+                fn(*args)
+        self.assertEqual(life.stopping, not busy)
+        snapshot = dict(store.snapshot(t.db), flows=[], resources=[])
+        self.assertEqual(checkpoint.global_readiness(snapshot, [])['state'], 'writes' if busy else 'idle')
+
+    def test_guard_is_scoped_and_follows_registration(self):
+        t = self.t
+        self.assertFalse(self.plan('blocked', remaining=0, reserve=0)['ready'])
+        self.check_guards(t, self.pid, False)
+        first = t.tid
+        self.plan('same')
+        t.tid = t.create('development')['task']
+        self.plan('same')
+        t.emit('agent.failed', assignment_id='same', reason='refused')
+        self.check_guards(t, self.pid, True)
+        t.tid = first
+        part = self.start('same', fork_turns='none')
+        self.check_guards(t, self.pid, True)
+        t.finish(part)
+        self.check_guards(t, self.pid, False)
+
+    def test_trash_rechecks_pending_call_on_confirm(self):
+        t = self.t
+        server = self.console(t)
+        cmd = dict(action='preview', operation='trash', project_id=self.pid, version=1)
+        ticket = project_trash.command(server, cmd)['ticket']
+        self.plan('pending')
+        with self.assertRaisesRegex(store.StoreError, '分工'):
+            project_trash.command(server, dict(cmd, action='confirm', ticket=ticket, typed=''))
+        other = t.project / 'other'
+        other.mkdir()
+        pid = local_folder.register(t.db, dict(action='add', name='', root=str(other)))['project']
+        self.assertEqual(project_trash.command(server, dict(cmd, project_id=pid))['project_id'], pid)
+
+    def test_cancel_requires_dispatch_result(self):
+        cancel = dict(status='cancelled', expected_version=2, evidence='stop')
+        for started in (True, False):
+            with self.subTest(started=started):
+                t = self.t
+                if not started:
+                    t.tid = t.create('development')['task']
+                self.assertTrue(self.plan('pending')['ready'])
+                before = store.snapshot(t.db)
+                with self.assertRaisesRegex(store.StoreError, '派发'):
+                    t.emit('task.transition', **cancel)
+                self.assertEqual(store.snapshot(t.db), before)
+                if started:
+                    part = self.start('pending', fork_turns='none')
+                    self.assertRaises(store.StoreError, t.emit, 'task.transition', **cancel)
+                    t.finish(part)
+                else:
+                    t.emit('agent.failed', assignment_id='pending', reason='not sent')
+                t.emit('task.transition', **cancel)
+                self.check_guards(t, self.pid, False)
+
+    def test_pending_dispatch_blocks_handoff(self):
+        import verify_native_relay
+        transfer = verify_native_relay.Transfer('test_safe_points')
+        self.addCleanup(transfer.doCleanups)
+        transfer.setUp()
+        transfer.mode()
+        transfer.t.emit('agent.plan', assignment_id='worker', capabilities=self.cap)
+        self.assertEqual(transfer.check()['reason'], 'inflight')
+        transfer.t.emit('agent.failed', assignment_id='worker', reason='not sent')
+        self.check_guards(transfer.t, transfer.pid, False)
+        ticket = transfer.issue()
+        self.check_guards(transfer.t, transfer.pid, True)
+        transfer.bind(ticket)
+        transfer.resume()
+        self.check_guards(transfer.t, transfer.pid, False)
 
 
 if __name__ == '__main__':

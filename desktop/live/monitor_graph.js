@@ -1,7 +1,7 @@
 'use strict';
 
 // A fixed-size layout keeps links in the same coordinate system as their cards.
-// Only the finished diagram is scaled. The original router also serves the board.
+// Only the finished diagram is scaled.
 window.MonitorGraph = (() => {
   let active;
   function markup() {
@@ -36,19 +36,6 @@ window.MonitorGraph = (() => {
       <span><span class="model-name">${text}${label(model).replace(/^(GPT-[\d.]+ )/, '<span>$1</span>')}</span>${status ? pill(status) : ''}</span></button>`;
   }
 
-  function render(nodes, flow) {
-    if (flow) return TeamGraph.render(flow, key => card(nodes, key), false,
-      Object.fromEntries(Object.entries(nodes).map(([k,n]) => [k,n.title])));
-    // A dialogue records a sequence of real turns, not a planned dependency tree.
-    const keys = Object.keys(nodes);
-    return `<div class="team-graph team-graph--diagram">
-      <svg class="team-graph__wires" aria-hidden="true">${keys.slice(1).map((k,i) =>
-        `<path data-from="${i}" data-to="${k}"></path>`).join('')}</svg>
-      <div class="team-graph__layers">${keys.map(k =>
-        `<div class="team-graph__level"><div class="team-graph__node" data-team-graph-node="${k}">
-          ${card(nodes,k)}</div></div>`).join('')}</div></div>`;
-  }
-
   function inspect(nodes, key, ordered) {
     const node = nodes[key], job = node.latest;
     const names = keys => keys.map(k => esc(nodes[k].title)).join('、') || '无';
@@ -73,7 +60,7 @@ window.MonitorGraph = (() => {
     const nodes = detail.graph?.nodes || sequence(detail);
     const heading = $('chartTitle');
     heading.textContent = detail.graph ? '协作关系' : '实际执行顺序';
-    box.innerHTML = render(nodes, detail.graph);
+    box.innerHTML = TeamGraph.render(nodes, key => card(nodes, key), detail.graph);
     const stage = box.firstElementChild, layers = [...stage.querySelectorAll('.team-graph__level')];
     const cols = Math.max(...layers.map(el => el.children.length));
     const expand = chart.querySelector('[data-map=expand]');

@@ -139,6 +139,12 @@ def selection(events, pid, kind=KIND):
                 **{key: validate(event['evidence'][key] if event else defaults).copy()})
 
 
+def current_selection(db, pid, kind):
+    rows = db.execute('SELECT * FROM events WHERE project_id=? AND kind=? AND source=? ORDER BY id DESC LIMIT 1',
+                      (pid, kind, SOURCE))
+    return selection([store._event(r) for r in rows], pid, kind)
+
+
 def update(path, cmd):
     with jobs._transaction(path, write=True) as db:
         return apply_preference(db, cmd)
@@ -156,11 +162,10 @@ def apply_preference(db, cmd):
         saved['preference'] = saved.pop('dispatch')
         return saved
     key, validate, kind = ('context', check_context, CONTEXT) if 'context' in cmd else ('models', check, KIND)
-    require(set(cmd) == {'project_id', 'created_at', 'revision', key}
-            and type(cmd['revision']) is int and type(cmd['project_id']) is str,
+    require(set(cmd) == {'project_id', 'created_at', 'revision', key} and type(cmd['revision']) is int,
             '请重新读取当前项目。')
     chosen = validate(cmd[key])
-    current = selection(store.read_events(db), pid, kind)
+    current = current_selection(db, pid, kind)
     require(cmd['revision'] == current['revision'], '偏好已变化，请刷新后重选。', 'conflict')
     if chosen == current[key] and (key != 'context' or current['revision']):
         return current

@@ -35,7 +35,7 @@ test('A late Git response cannot clear or replace the active project', async () 
   const pending = [];
   const source = js.slice(js.indexOf('function gitQuery('), js.indexOf('function list()'));
   const refresh = require('node:vm').runInNewContext('let gitRead, stopped = false;\n' + source + '\nrefreshGit', {
-    URLSearchParams, $: () => box, gitLine: data => data,
+    URLSearchParams, $: () => box, gitLine: (data,full,tab) => full ? data+' '+tab : data,
     request: () => new Promise(resolve => pending.push(resolve))
   });
   const first = refresh('a', true);
@@ -56,6 +56,15 @@ test('A late Git response cannot clear or replace the active project', async () 
   pending[3]('new');
   await changed;
   assert.equal(box.innerHTML, 'new');
+  const history = refresh('b',false,true);
+  await refresh('b',false,true,{tab:'branches'});
+  assert.equal(pending.length,5);
+  pending[4]('snapshot');
+  await history;
+  assert.equal(box.innerHTML,'snapshot branches');
+  await refresh('b',false,true,{tab:'work'});
+  assert.equal(box.innerHTML,'snapshot work');
+  assert.equal(pending.length,5);
 });
 
 test('Project and global repair edits stay separate until the selected scope is saved', async () => {

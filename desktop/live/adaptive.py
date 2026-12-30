@@ -1,18 +1,16 @@
-"""Per-goal team contracts. Only the operator can change models or edit an accepted plan."""
+"""Validate historical team permissions, dependency edges and sealed handoffs."""
 from copy import deepcopy
 
 import contracts
 import jobs
 import store
 import workspaces as ws
-from contracts import PLANNER, WORKER, TEXT, obj, enum
+from contracts import PLANNER, WORKER
 from oversight import require
 
 MODELS=(PLANNER,WORKER)
 DECISION='本机控制台 · 确认自适应分工'
-PLAN=obj(status=enum('ready','blocked'),scope=enum('within_scope','needs_decision'),summary=TEXT,
-         rows={'type':'array','items':obj(key=enum('a','b','c','d'),title=TEXT,objective=TEXT,criterion=TEXT,
-                 files={'type':'array','items':TEXT},depends={'type':'array','items':enum('a','b','c','d')})})
+DIRECTED='本机主控 · 单次定向修订'
 
 
 def options(value):
@@ -36,11 +34,6 @@ def pool(template):
     return [path for group in original.values() for path in group]
 
 
-def limit(t):
-    people=min(4,len(pool(t)))
-    return 2+people+(1+people)*t['rounds']
-
-
 def workers(f):
     return tuple(f['branches']) if f.get('team') else contracts.KEYS
 
@@ -53,58 +46,8 @@ def validate(rows,d,*,custom):
         raise store.StoreError('invalid',str(exc)) from exc
 
 
-def proposed(job,d):
-    v=contracts.parse(job,PLAN)
-    require(v['scope']=='within_scope' and v['status']=='ready','请核对目标和权限 · '+v['summary'])
-    require(v['summary'].strip(),'规划须说明人数和依赖的选择理由。')
-    return v['summary'],validate(v['rows'],d,custom=False)
-
-
-def initialise(f):
-    settings=options(f['autonomy']['policy']['team'])
-    d=f['development']
-    d['pool']=deepcopy(d['targets'])
-    f['team']=dict(settings=settings,waiting=False,handoffs={})
-    f['nodes']['plan']['model']=settings['planner']
-
-
-def planning(f,j):
-    team=f['team']
-    f['summary'],team['proposed']=proposed(j,f['development'])
-    team['waiting']=team['settings']['confirm']
-    f['phase']='confirm'
-    if not team['waiting']:
-        allocate(f,team['proposed'],PLANNER)
-
-
-def allocate(f,rows,reviewer):
-    import team_rules
-    require(reviewer in MODELS,'请选择本项目已开放的验收模型。','invalid')
-    require(len(rows)+2<=f['autonomy']['policy']['max_turns'],'人数超出本次已确认回合数。')
-    team=f['team']
-    team.update(rows=rows,reviewer=reviewer,waiting=False,levels=team_rules.levels(rows))
-    f['development']['targets']={r['key']:r['files'] for r in rows}
-    f['branches']={r['key']:{k:r[k] for k in ('title','objective','criterion')} for r in rows}
-
-
 def assignment(f,k):
     return next(r for r in f['team']['rows'] if r['key']==k)
-
-
-def confirmation(db,f,cmd):
-    import orchestrator as flow
-    team=f.get('team')
-    require(team and team['waiting'] and team['settings']['confirm'] and f['phase']=='confirm'
-            and not f['paused'] and f['autonomy']['state']=='active' and set(f['nodes'])=={'plan'}
-            and type(cmd['revision']) is int and cmd['revision']==f['revision'],
-            '分工已变化或不再等待确认，请刷新。','conflict')
-    rows=validate(cmd['rows'],f['development'],custom=True)
-    allocate(f,rows,cmd['reviewer'])
-    event=flow.event(db,f,f['task_id'],'flow.assignment_confirmed',
-             dict(workflow=f['id'],request=cmd['request_id'],revision=f['revision'],
-                  plan=f['nodes']['plan']['jobs'][-1],rows=rows,reviewer=cmd['reviewer']),DECISION)
-    team['decision']=event['id']
-    flow.fork(db,f)
 
 
 def verify(f,data):
@@ -151,11 +94,6 @@ def verify(f,data):
                 '分工职责、模型或依赖不符。')
 
 
-def verify_plan(f,job):
-    summary,rows=proposed(job,f['development'])
-    require(f['team']['proposed']==rows and f['summary']==summary,'规划原件与登记版本不符。')
-
-
 def affected(f,keys):
     if not keys or not f.get('team'):
         return list(keys)
@@ -164,9 +102,6 @@ def affected(f,keys):
         return team_rules.affected(f['team']['rows'],list(keys))
     except ValueError as exc:
         raise store.StoreError('invalid',str(exc)) from exc
-
-
-DIRECTED='本机主控 · 单次定向修订'
 
 
 def approved_turns(f):
@@ -222,10 +157,9 @@ def ready(f,k):
         dep in f['reports'] for dep in assignment(f,k)['depends'])
 
 
-def upstream(db,f,k,*,live=False):
-    """Verify a direct predecessor's stopped job, artifact bytes and checks before handing it off."""
+def upstream(db,f,k):
+    """Reconstruct a direct predecessor's handoff from sealed artifacts."""
     import development as dev
-    import preset_checks
     sources=[]
     depends=assignment(f,k)['depends']
     if not depends:
@@ -243,28 +177,8 @@ def upstream(db,f,k,*,live=False):
         require(contents and {p:ws.digest(raw) for p,raw in contents.items()}=={e['path']:e['after'] for e in changes}
                 and set(contents)<=set(f['development']['targets'][parent]),'上游成果与文件归属或摘要不匹配。')
         for name,raw in sorted(contents.items()):
-            if live:
-                p=ws.location(f['id'],rid)
-                ws.directory(p)
-                require(ws.inspect(p).get(name)==raw,'上游停写副本发生变化，暂停派发。')
-                preset_checks.check(name,raw,root=f['development'].get('root'))
             sources.append(dict(branch=parent,job=rid,path=name,sha256=ws.digest(raw)))
     return sources
-
-
-def release(db,f,k):
-    """Persist a handoff before enqueueing, once per attempt, never by time or screen status."""
-    import development as dev
-    if not f.get('team') or not assignment(f,k)['depends']:
-        return False
-    rid=dev.latest(f,k)
-    records=f['team']['handoffs']
-    if rid in records:
-        return False
-    files=upstream(db,f,k,live=True)
-    require(files,'没有实际可交接的前置成果。')
-    records[rid]=dict(files=files,at=jobs._now())
-    return True
 
 
 def handoff(f,k):
@@ -274,57 +188,6 @@ def handoff(f,k):
     saved=f['team']['handoffs'].get(rid)
     require(saved and saved['files'],'缺少前置成果交接记录。')
     return saved['files']
-
-
-def bundle(f,k):
-    rid=f['nodes'][k]['jobs'][-1]
-    return ws.base(f['id'])/'handoffs'/ws.location(f['id'],rid).name
-
-
-def inputs(db,f,k):
-    import development as dev
-    sources=handoff(f,k)
-    if not sources:
-        return ()
-    require(sources==upstream(db,f,k,live=True),'前置成果版本已变化。')
-    folder=bundle(f,k)
-    material={v['path']:dev.files(db,f['id'],v['job'])[v['path']] for v in sources}
-    ws.materialize(folder,material,sources[0]['path'])
-    return tuple((folder/v['path'],v['sha256']) for v in sources)
-
-
-def check_inputs(db,f,k):
-    import development as dev
-    sources=handoff(f,k)
-    if not sources:
-        return
-    actual=ws.inspect(bundle(f,k))
-    require({p:ws.digest(raw) for p,raw in actual.items()}=={v['path']:v['sha256'] for v in sources}
-            and all(actual[v['path']]==dev.files(db,f['id'],v['job'])[v['path']] for v in sources),
-            '只读交接文件和已封存版本不一致。')
-
-
-def proof(db,f,k,job,report):
-    import development as dev
-    rid=job['request_id']
-    saved=f.get('team',{}).get('handoffs',{}).get(rid)
-    if not saved:
-        return
-    sources=saved['files']
-    require(job['receipts']['sandbox'].get('inputs_readonly')==[v['sha256'] for v in sources],
-            '未收到只读交接文件的沙箱核验回执。')
-    refs=report['references']
-    require(len(refs)==len(sources) and {p['file'] for p in refs}=={v['path'] for v in sources},
-            '下游须核对每个交接文件。')
-    docs={}
-    for v in sources:
-        require(v['job'] in f['nodes'][v['branch']]['jobs'] and v['branch'] in assignment(f,k)['depends'],
-                '交接文件来源与依赖不符。')
-        raw=dev.files(db,f['id'],v['job'])[v['path']]
-        require(ws.digest(raw)==v['sha256'],'只读交接的版本不符。')
-        docs[v['path']]=raw.decode('utf-8-sig').splitlines()
-    for ref in refs:
-        contracts.proof(ref,docs)
 
 
 def verify_handoffs(db,f):

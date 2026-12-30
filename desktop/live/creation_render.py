@@ -100,30 +100,6 @@ def make(folder, rows, manifest):
                 f.write(png)
 
 
-def source_views(folder, rows, manifest, *, local):
-    """Render HTML with current support from verified bytes. Keep historical receipts and images intact."""
-    visible = [dict(item) for item in manifest]
-    fresh = {}
-    for i, (row, meta) in enumerate(zip(rows, visible)):
-        ext = row['name'].rsplit('.', 1)[-1].lower()
-        if ext not in VISUAL or (meta.get('picture') and ext == 'svg'):
-            continue
-        require(ws.digest(row['text'].encode('utf8')) == meta['sha256'], '预览原件与验收版本不符。')
-        meta.pop('picture', None)
-        meta.pop('preview_note', None)
-        png = _capture(row, meta)
-        if png:
-            path = None
-            if local:
-                # A local CLI returns paths. The independent host consumes PNG bytes directly.
-                path = ws.directory(ws.SCRATCH / 'source-views', create=True) / (meta['picture'] + '.png')
-                ws.publish_bytes(path, png)
-            fresh[i] = (i, path, png)
-    original = [item if i not in fresh else {} for i, item in enumerate(visible)]
-    images = sorted([*pictures(folder, original), *fresh.values()], key=lambda v: v[0])
-    return visible, images
-
-
 def pictures(folder, manifest, *, runtime=None):
     if not any(v.get('picture') for v in manifest):
         return

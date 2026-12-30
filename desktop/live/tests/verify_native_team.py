@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from verify_live import LIVE
+from verify_live import LIVE as LIVE
 import dialogue
 import native_team
 import observer
@@ -65,7 +65,8 @@ class Team(unittest.TestCase):
         self.tid = record['task']
         self.close()
         self.create('simple')
-        result = native_usage.collect(self.db,record['project'],self.tid,confirmed_owner=self.owner)
+        with patch.object(native_usage.watch, 'state_file', side_effect=AssertionError('shared controller')):
+            result = native_usage.collect(self.db,record['project'],self.tid,confirmed_owner=self.owner)
         self.assertFalse(result['complete'])
         rows = operations.rows(store.snapshot(self.db),[],record['project'])
         self.assertTrue(all(r['analysis']['shared'] and r['analysis']['eligible'] for r in rows))

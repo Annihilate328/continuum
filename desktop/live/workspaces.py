@@ -186,11 +186,6 @@ def archive_location(path, runtime=None):
     return Path(local_folder.folder(str(Path(runtime)/'records/live/work'/relative)))
 
 
-def location(uid,rid):
-    require(re.fullmatch('wf-'+uid+'-(?:(?:plan|review|[a-d])-[1-3]|[a-d]-4)',rid),'无效的开发轮次')
-    return base(uid)/rid
-
-
 def inspect(folder):
     """Return exact case-sensitive relative names and bytes. Never follow links."""
     directory(folder)
@@ -235,8 +230,6 @@ class Environment:
     probe: str = PROBE
     protected: tuple = ()
     incoming: tuple = ()
-    write_model: str = 'gpt-6.2-sol'
-    continuation: bool = False
 
     @property
     def writable(self):

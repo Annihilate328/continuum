@@ -397,7 +397,10 @@ const {chromium}=require(require.resolve('playwright',{paths:[process.cwd(),path
         await request('local',{action:'resolve-job',project_id:'DEMO-P-3',task_id:'DEMO-T-3',
           job:ids.old,repair:ids.other,reason:'拒绝跨任务修复',request_id:crypto.randomUUID()});
         return false;
-      } catch { return true; }
+      } catch (error) {
+        if (error.status!==409) throw error;
+        return true;
+      }
     },ids);
     assert.equal(rejected,true,'cross-task repair must be rejected');
     await button.first().click();

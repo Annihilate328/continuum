@@ -15,7 +15,7 @@ button.danger{color:#ab2341;border-color:#e5b5bf}
 h1{font-size:22px;line-height:1.28;letter-spacing:-.45px}
 h2{font-size:15px;line-height:1.5}
 h3{font-size:14px;margin:18px 0 10px}
-code,.mono{font:12px/1.5 Consolas,monospace;color:var(--muted)}
+code{font:12px/1.5 Consolas,monospace;color:var(--muted)}
 small,.muted,time,footer,#sync{font-size:12px;color:var(--muted)}
 h1,h2,h3,p,small,code,strong,span,button,summary,.muted,dd{overflow-wrap:anywhere}
 .icon{flex:none;vertical-align:middle}
@@ -45,9 +45,7 @@ aside button{border-color:transparent;background:transparent;color:#50586a;text-
 #add{padding:5px;min-height:28px}
 nav{display:flex;flex-direction:column;gap:4px;overflow:auto;scrollbar-width:thin;min-width:0;padding:2px}
 .project-item{display:flex;align-items:center;border-radius:9px;gap:1px;min-height:42px;flex:none}
-.project-item[data-current=true]{background:#fceaf0}
 .project-item:hover,.project-item:focus-within{background:#f3f4f7}
-.project-item[data-current=true] button{color:var(--accent);font-weight:600}
 .project-item button[data-project]{min-width:0;padding:8px 0 8px 10px;gap:9px;flex:1;align-self:stretch}
 .project-item button[data-project]:hover{background:transparent;border-color:transparent}
 .project-item [data-project]>span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -67,12 +65,10 @@ nav{display:flex;flex-direction:column;gap:4px;overflow:auto;scrollbar-width:thi
 #railSize:after{background:transparent}
 #railSize:is(:hover,:focus-visible,:active):after{background:var(--accent)}
 main{min-width:0;flex:1;display:flex;flex-direction:column;padding:17px clamp(14px,1.8vw,38px) 0;max-width:1880px;margin:0 auto}
-.summary{display:flex;align-items:center;justify-content:space-between;gap:6px 14px;flex-wrap:wrap}
-.summary{margin:1px 0 16px;gap:12px}
+.summary{justify-content:space-between;flex-wrap:wrap;margin:1px 0 16px;gap:12px}
 #owner a{display:inline-flex;align-items:center;background:#252c40;color:white;padding:7px 14px;border-radius:8px}
 #owner a:hover{background:var(--accent);text-decoration:none}
 #toast{position:fixed;bottom:44px;left:50%;transform:translateX(-50%);z-index:5;background:#202639;color:white;border-radius:10px;padding:9px 16px}
-#content dd code{display:block;margin-top:4px;overflow-wrap:anywhere}
 .summary>div,#git{max-width:100%;min-width:0}
 #path{margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #linked{font-size:12px;color:#475b89;padding:1px 7px;border-radius:6px;background:#e7edf8}
@@ -98,9 +94,7 @@ dialog[open]:has(#repairForm){width:min(688px,95vw);display:flex;flex-direction:
 .repair-scope label{padding:0;border:none;font-size:13px;min-width:0}
 .repair-scope select{max-width:min(240px,55vw);min-width:0}
 #repairFields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 28px;margin:0;padding:0;border:0;min-width:0}
-#repairFields h3{font-size:14px;color:var(--accent);margin:0}
 #repairFields label{padding:7px 0;font-size:13px}
-#repairFields label.check{grid-column:1/-1}
 #repairFields select{max-width:100%;width:100%}
 #repairFields input[type=number]{max-width:76px;padding:6px 8px}
 #repairFields :disabled{opacity:1;background:#f5f6f9;color:#657084}
@@ -208,12 +202,7 @@ summary{cursor:pointer;font-weight:600;padding:6px 0}
 .viewport{position:relative;overflow:clip;background-color:#f6f8fb;background-image:radial-gradient(#dce2ed .75px,transparent 1px);background-size:16px 16px;border-radius:12px;box-shadow:inset 0 0 0 1px #e9edf4;user-select:none}
 .viewport.movable{cursor:grab;touch-action:none}
 .viewport.movable:active{cursor:grabbing}
-.viewport .team-graph{position:absolute;transform-origin:top left;top:0;left:0;padding-block:16px;background:none;--team-graph-line:#cfd9e9}
-.viewport .team-graph__layers{gap:28px}
-.viewport .team-graph__level{flex-direction:row;align-items:center;gap:16px}
-.viewport .team-graph__level>.team-graph__node{flex:0 0 var(--card);width:var(--card);border-radius:10px;box-shadow:0 1px 3px #2337660a}
-.viewport .team-graph__wires{stroke:#617da6;stroke-width:1.6px}
-.viewport .team-graph__relations{display:none}
+.viewport .team-graph{position:absolute;transform-origin:top left;top:0;left:0;padding-block:16px}
 .viewport .across .team-graph__layers{--across:1;display:flex;gap:var(--lane)}
 .viewport .across .team-graph__level{flex:none}
 .viewport .vertical{padding-block:10px}
@@ -240,7 +229,6 @@ button.work-node:hover:not(:disabled),button.work-node:focus-visible{border-colo
 .viewport .slim button.work-node{padding:8px 4px;gap:4px;text-align:center}
 .slim .work-node strong{font-size:13px}
 .slim .work-node>span{flex-direction:column;gap:5px}
-.viewport .team-graph__planning{font-size:12px}
 #screen{width:100vw;max-width:none;height:100dvh;max-height:none;border:none;border-radius:0;padding:16px 22px}
 #screen .chart{display:flex;flex-direction:column;height:100%;margin:0}
 #screen .viewport{flex:1;min-height:0}
@@ -353,7 +341,7 @@ dialog input{display:block;width:100%;border-radius:8px;border:1px solid #bfcde0
 #projects #pages{margin:3px 0 12px 13px;border:0;border-left:1px solid var(--edge);padding:3px 0 3px 7px}
 #projects #pages button{padding:7px 9px;gap:8px}
 #projects .project-item[data-current=true]{background:#f6f7fa}
-#projects .project-item[data-current=true] button{color:var(--ink)}
+#projects .project-item[data-current=true] button{color:var(--ink);font-weight:600}
 .project-tools h2{display:block;flex:1;min-width:0}
 #toggleProjects{width:100%;justify-content:space-between;padding:3px 7px 3px 0;min-height:28px;color:var(--muted)}
 #toggleProjects svg,.project-item [data-project]>svg:last-child{flex:none;transition:transform .15s ease}
@@ -432,7 +420,6 @@ div.taskRow{background:#fafbfd;color:var(--muted);font-size:12px;padding-block:8
 #preferences button+button{border-top:1px solid var(--edge)}
 #preferences button>span{flex:1}
 #preferences small{display:block;margin-top:5px}
-#content .actions{flex-wrap:wrap}
 #error{overflow:auto;max-height:35vh;flex:none}
 #error ul{margin:4px 0;padding-left:20px}
 #missing{background:white}

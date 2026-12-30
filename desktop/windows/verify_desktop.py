@@ -37,6 +37,8 @@ def wait_for(file, proc, timeout=55):
 
 
 def main(tmp, sdk):
+    if not __debug__:
+        raise RuntimeError('验收必须启用断言，请关闭 Python 优化模式。')
     root = tmp / '独立窗口 核查'
     assemble(sdk, root, probe=True)
     (root / '.desktop-probe').write_text(str(root), encoding='utf8')

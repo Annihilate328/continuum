@@ -157,7 +157,7 @@ class Operations(unittest.TestCase):
             self.assertTrue(linked['unavailable'])
             self.assertEqual(linked['ops'], [])
             cmd = dict(action='pause', project_id=link, revision=0, reason='test')
-            self.assertNotEqual(request(http, '/api/run-control', cmd, auth(http))[0], 200)
+            self.assertEqual(request(http, '/api/run-control', cmd, auth(http))[0], 409)
 
     def test_project_controls_and_identity(self):
         self.create('one')
@@ -176,7 +176,7 @@ class Operations(unittest.TestCase):
             for missing in ('Origin','X-Continuum','X-Continuum-Workspace'):
                 self.assertEqual(request(http,route,cmd,{k:v for k,v in headers.items() if k!=missing})[0],403)
             self.assertEqual(request(http,route,cmd,dict(headers,**{'X-Continuum-Workspace':'old'}))[0],403)
-            self.assertNotEqual(request(http,'/api/run-control',cmd,headers)[0],200)
+            self.assertEqual(request(http,'/api/run-control',cmd,headers)[0],400)
             self.assertEqual(request(http,route,cmd,headers)[0],200)
             self.assertEqual(request(http,route,cmd,headers)[0],409)
             self.assertEqual(panel('one')['dispatch']['history'][0]['reason'],'project pause')

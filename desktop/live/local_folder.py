@@ -232,7 +232,7 @@ def windows_folder():
     # IFileDialog creates its own top-level window inside Show. Only target
     # the active window of this dedicated picker thread, never another app.
     @c.WINFUNCTYPE(None,ptr,dword,c.c_size_t,dword)
-    def brand(hwnd, message, timer, tick):
+    def brand(_hwnd, _message, timer, _tick):
         window=ptr(user.GetActiveWindow())
         if window:
             for size in (0,1):

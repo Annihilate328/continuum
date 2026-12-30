@@ -51,9 +51,13 @@ def ledger_exists():
 
 
 def connection_events(db, pid=None):
+    """Read only the current settings. An unrelated source cannot shadow a preference."""
     events = store.Events(store._event(row) for row in db.execute(
-        "SELECT * FROM events WHERE kind='control.global' OR (project_id=? AND kind IN (?,?,?,?)) ORDER BY id",
-        (pid, agent_models.KIND, agent_models.CONTEXT, retry_policy.KIND, agent_models.DISPATCH[1])))
+        """SELECT * FROM events WHERE id IN (
+            SELECT max(id) FROM events WHERE kind='control.global' OR (project_id=? AND
+            ((source=? AND kind IN (?,?,?)) OR (source=? AND kind=?))) GROUP BY kind
+        ) ORDER BY id""", (pid, agent_models.SOURCE, agent_models.KIND, agent_models.CONTEXT,
+                          agent_models.DISPATCH[1], retry_policy.REPAIR[2], retry_policy.KIND)))
     events.settings = store.console_settings(db)
     return events
 
@@ -328,16 +332,21 @@ def main():
             result['observation'] = native_relay.check(opt.project, result.get('task'), opt)
         return result
 
+    def read_request():
+        raw = sys.stdin.buffer.read(65537)
+        require(len(raw) <= 65536, '登记内容过长。')
+        request = files.parse(raw.decode('utf-8-sig'))
+        require(type(request) is dict, '输入须为一个 JSON 对象。')
+        return request
+
     if opt.connect:
         require(all(value == parser.get_default(name) for name, value in vars(opt).items()
                     if name not in ('project', 'connect', 'request_id', 'observe_context', 'handoff_once', 'confirmed')), '接入不接受执行选项。')
         if opt.request_id is None:
             return observed(connection(opt.project))
         require(str(UUID(opt.request_id)) == opt.request_id, '请复用原生任务 UUID。')
-        raw = sys.stdin.buffer.read(65537)
-        require(len(raw) <= 65536, '登记内容过长。')
-        request = files.parse(raw.decode('utf-8-sig'))
-        require(type(request) is dict and 'goal' in request and
+        request = read_request()
+        require('goal' in request and
                 set(request) <= {'goal','profile','required','reason','origin','condition'}, '请核对目标、分工、来源与比较条件。')
         return observed(record_native(opt.project, None, dict(action='task.create', **request), request_id=opt.request_id))
     require(not watch or opt.record, '只有原生工作可申请上下文检查。')
@@ -352,8 +361,7 @@ def main():
                     dispatch=agent_models.dispatch(data['events'], pid),
                     repair=retry_policy.preferences(data['events'], pid),
                     policy=agent_models.selection(data['events'], pid, agent_models.CONTEXT))
-    request = files.parse(sys.stdin.buffer.read(65537).decode('utf-8-sig'))
-    require(type(request) is dict, '输入须为一个 JSON 对象。')
+    request = read_request()
     if opt.record:
         if request.get('action') in ('task.checkpoint','relay.accept','relay.release'):
             import native_relay

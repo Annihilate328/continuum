@@ -14,7 +14,7 @@ import sys
 import tempfile
 import uuid
 
-from verify_live import LIVE  # Set up the local module search path.
+from verify_live import LIVE as LIVE  # Set up the local module search path.
 import portable
 
 
@@ -39,9 +39,10 @@ def unpack(raw,path):
         assert set(manifest['files'])==set(files)-{portable.MANIFEST}
         assert all(hashlib.sha256((path/k).read_bytes()).hexdigest()==v for k,v in manifest['files'].items())
     assert not (path/'records').exists()
-    assert (path/'desktop/live/operator_prompt.py').is_file()
+    assert (path/'desktop/live/native_team.py').is_file()
     assert not any((path/'desktop/live'/n).exists() for n in
-                   ('index.html','app.js','decision_view.js','delivery.py','local_release.py'))
+                   ('index.html','app.js','decision_view.js','delivery.py','local_release.py','operator_prompt.py',
+                    'autonomy.py','git_commit.py','push_refs.py','push_outcome.py'))
 
 
 def python(code):

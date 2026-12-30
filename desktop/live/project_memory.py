@@ -116,21 +116,6 @@ def check_records(data, pid, notes):
                  paths=[paths[p] for p in checks[v['event']]['paths']]) for v in records]
 
 
-def preview(server, cmd):
-    import jobs
-    import orchestrator
-    import template_access as access
-    require(set(cmd)=={'project_id','events'} and type(cmd['project_id']) is str,
-            '只接受项目和验收记录编号。','invalid')
-    pid=cmd['project_id']
-    require(access.trusted(server.db,server.access) and pid==server.access.get('project_id'),
-            '请在已授权工作区核对。')
-    with server.gate,jobs._transaction(server.db) as db:
-        data=orchestrator.data_in(db)
-        notes=_selected(data,pid,cmd['events'])
-        return dict(project_id=pid,checks=check_records(data,pid,notes),checked=jobs._now())
-
-
 def resolve(data, pid, team, *, current=True, legacy=False):
     if not team or not team.get('memory'):
         return []
@@ -144,20 +129,6 @@ def resolve(data, pid, team, *, current=True, legacy=False):
                     'conflict':'所选摘录引用了不同版本'}.get(state,'交付记录不完整')
             require(state=='current', f"记忆 #{item['event']} · {reason}。请复核来源或取消引用。",'conflict')
     return compact(notes)
-
-
-def validate_for_plan(f,data):
-    team=f.get('team')
-    if team and team['settings'].get('memory'):
-        require(team.get('context')==resolve(data,f['project_id'],team['settings']),
-                '规划前复核发现交付记录已变化，请重新选择。','conflict')
-
-
-def attach(f, data):
-    team = f['team']
-    selected = resolve(data, f['project_id'], team['settings'])
-    if selected:
-        team['context'] = selected
 
 
 def verify(f, data):

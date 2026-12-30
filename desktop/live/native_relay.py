@@ -96,7 +96,7 @@ def safe_point(db, scope, request, task, history):
         return 'finish'
     if request.get('stopped') is not True:
         return 'inflight'
-    if any(a['status'] in ('issued', 'active', 'returned') for a in task['assignments']):
+    if any(a['status'] in native_team.PENDING for a in task['assignments']):
         return 'inflight'
     if type(request.get('expected_version')) is not int or request['expected_version'] != task['version']:
         return 'changed'

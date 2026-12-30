@@ -13,6 +13,8 @@ def describe(rows: list[dict], slots: int) -> dict:
             key for key, upstream in dependencies.items()
             if key not in placed and upstream <= placed
         ]
+        if not wave:
+            raise ValueError("分工依赖存在环或缺失")
         waves.append(wave)
         placed.update(wave)
 

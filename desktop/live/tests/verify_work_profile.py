@@ -2,7 +2,7 @@
 import unittest
 from uuid import uuid4
 
-from verify_live import LIVE
+from verify_live import LIVE as LIVE
 import oversight
 import work_profile as profile
 

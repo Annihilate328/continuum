@@ -11,7 +11,13 @@ import store
 
 
 def _id(value):
-    return isinstance(value, str) and str(UUID(value)) == value and UUID(value).int != 0
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = UUID(value)
+        return str(parsed) == value and parsed.int != 0
+    except ValueError:
+        return False
 
 
 def _ms(stamp):

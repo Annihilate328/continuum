@@ -51,7 +51,8 @@ class Discovery(unittest.TestCase):
 
     def test_unsafe_and_missing(self):
         self.candidate(self.other)
-        with patch.object(node.ws, 'ROOT', self.other):
+        # The protected installation root is the parent of records, also for managed installs.
+        with patch.object(node.ws, 'DATA', self.other/'records'):
             self.assertRaises(node.Unavailable, node.locate)
         os.environ['PATH'] = str(self.other/'node_modules/.bin')
         self.candidate(Path(os.environ['PATH']))
