@@ -86,22 +86,94 @@ def _samples(events, runs, pid):
                 quality, 'revise' in verdicts, job['receipts']['finished']['duration_ms'], job['used'])
 
 
+def _winner(rows, metrics):
+    """Every axis must be at least as good, with a strict advantage against each peer."""
+    if len(rows) < 2 or min(r['count'] for r in rows) < MIN_TASKS:
+        return None
+    for r in rows:
+        if all(all(a <= b for a, b in zip(metrics(r), metrics(other))) and metrics(r) != metrics(other)
+               for other in rows if other is not r):
+            return r
+
+
 def _compare(samples):
     rows = []
     for model, values in sorted(samples.items()):
         quality, revise, ms, tokens = zip(*values)
         rows.append(dict(model=model, count=len(values), good=sum(quality), revise=sum(revise),
                          ms=median(ms), tokens=median(tokens)))
-    if len(rows) < 2 or min(r['count'] for r in rows) < MIN_TASKS:
-        return rows, None
-    # No opaque weighted score. Require strictly better evidence on at least one axis.
-    def metrics(r):
-        return (-r['good'] / r['count'], r['ms'], r['tokens'])
-    for r in rows:
-        if all(all(a <= b for a, b in zip(metrics(r), metrics(other))) and metrics(r) != metrics(other)
-               for other in rows if other is not r):
-            return rows, r['model']
-    return rows, None
+    best = _winner(rows, lambda r: (-r['good'] / r['count'], r['ms'], r['tokens']))
+    return rows, best and best['model']
+
+
+def recommend(rows):
+    """One matched native cohort. Include unsuccessful attempts in every denominator."""
+    costs = ('retries', 'seconds', 'lead', 'total', 'uncached')
+    groups = defaultdict(lambda: defaultdict(list))
+    invalid = set()
+    seen = {}
+    for row in rows or ():
+        a = row.get('analysis') if isinstance(row, dict) else None
+        condition = a.get('condition') if isinstance(a, dict) else None
+        if not (isinstance(condition, str) and 0 < len(condition) <= 100 and
+                condition.isprintable() and condition.strip() == condition):
+            continue
+        task, status, mode = row.get('id'), row.get('status'), a.get('mode')
+        if not isinstance(task, str) or not task.strip():
+            invalid.add(condition)
+            continue
+        if task in seen:
+            invalid.update((condition, seen[task]))
+        seen[task] = condition
+        seconds = a.get('seconds')
+        if (a.get('complete') is not True or mode not in ('direct', 'independent', 'parallel', 'reuse')
+                or status not in ('completed', 'failed', 'cancelled')
+                or a.get('passed') is not (status == 'completed')
+                or type(seconds) not in (int, float) or not 0 < seconds <= 2**53 - 1
+                or not all(_integer(a.get(k)) for k in ('lead', 'total', 'uncached', 'retries'))
+                or not 0 < a['lead'] <= a['total'] or a['uncached'] > a['total']):
+            invalid.add(condition)
+            continue
+        groups[condition][mode].append((task, a))
+
+    def score(r):
+        return (r['failed']/r['count'], -r['firstPass']/r['count'],
+                *(r[k]/d if d else float('inf') for d in (r['count'], r['passed']) for k in costs))
+
+    options = []
+    for condition, modes in sorted(groups.items()):
+        if condition in invalid:
+            continue
+        stats = []
+        for mode, items in sorted(modes.items()):
+            passed = sum(a['passed'] for _, a in items)
+            stats.append(dict(mode=mode, ids=sorted(t for t, _ in items), count=len(items),
+                              passed=passed, failed=len(items)-passed,
+                              firstPass=sum(a['passed'] and not a['retries'] for _, a in items),
+                              **{k: sum(a[k] for _, a in items) for k in costs}))
+        winner = _winner(stats, score) if all(r["passed"] for r in stats) else None
+        options.append(dict(condition=condition, rows=stats,
+                            winner=winner['mode'] if winner and winner['passed'] else None))
+    if not options:
+        return dict(reason='同条件记录有缺测或冲突。' if invalid else '尚无标明相同条件的完整记录。',
+                    recommendation=None, samples=0, evidence=dict(condition=None, rows=[]))
+
+    def coverage(o):
+        counts = [r['count'] for r in o['rows']]
+        return len(counts) >= 2 and min(counts) >= MIN_TASKS, len(counts), min(counts), sum(counts)
+    best = max(options, key=coverage)
+    enough, _, _, n = coverage(best)
+    choice = best['winner']
+    if not enough:
+        reason = f'同一条件需至少两种方式，每种至少 {MIN_TASKS} 项完整记录。'
+    elif not choice:
+        reason = '结果相同、存在取舍，或某种方式没有成功交付。'
+    elif any(coverage(o)[0] and o['winner'] != choice for o in options):
+        choice, reason = None, '不同条件下结论不一致，请按条件单独核对。'
+    else:
+        reason = '仅限所列条件。比较通过率、一次通过率和每次尝试与每次成功交付分摊的返工、耗时、主控、总量及非缓存用量，计入失败。'
+    return dict(reason=reason, recommendation=choice, samples=n,
+                evidence=dict(condition=best['condition'], rows=best['rows']))
 
 
 def advice(events, runs, pid):

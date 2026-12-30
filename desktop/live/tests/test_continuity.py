@@ -228,7 +228,8 @@ class Continuity(unittest.TestCase):
         self.event('creation.stop', uid='two')
         self.assertEqual(self.item()['state'], 'pending')
         self.event('creation.continued', uid='two')
-        self.assertEqual(self.item()['state'], 'resumable')
+        self.assertEqual(self.item()['state'], 'pending')
+        self.assertIn('1.4', self.item()['next'])
 
     def test_no_resume_across_project_hold_or_ambiguous_owner(self):
         self.transition('paused', 2)

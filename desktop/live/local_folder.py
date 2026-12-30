@@ -22,7 +22,8 @@ def register(path, cmd):
     if add and 'initial' in cmd:
         fields.add('initial')
         initial = cmd['initial']
-        require(type(initial) is dict and initial.keys() in ({'models','repair'},{'models','context','repair'}), '请核对初始设置。')
+        require(type(initial) is dict and initial.keys() - {'context'} in ({'models','repair'},{'dispatch','repair'}),
+                '请核对初始设置。')
     require(set(cmd) == (fields if add else
             {'action','project_id','created_at','previous','name'}) and type(cmd['name']) is str,
             '请核对项目名称和目录。')
@@ -52,11 +53,13 @@ def register(path, cmd):
                     if key not in initial:
                         continue
                     agent_models.apply_preference(db, dict(base, revision=0, **{key:initial[key]}))
-                if initial['repair'] is not None:
-                    import retry_policy
-                    revision = retry_policy.preferences(store.read_events(db), pid)['revision']
-                    agent_models.apply_preference(db, dict(base, scope='project', revision=revision,
-                                                           repair=initial['repair']))
+                import retry_policy
+                for spec in (agent_models.DISPATCH, retry_policy.REPAIR):
+                    key = spec[0]
+                    if initial.get(key) is not None:
+                        revision = retry_policy.current_settings(db, pid, spec)['revision']
+                        retry_policy.update(db, pid, dict(base, scope='project', revision=revision,
+                                                          **{key: initial[key]}), spec)
         else:
             pid = store._text(cmd, 'project_id')
             row = store._require(db, 'projects', id=pid)
@@ -163,7 +166,8 @@ def folder(root):
 def choose(server,cmd,connection):
     from oversight import require
     import store
-    require(cmd=={'action':'choose'} and os.name=='nt' and server.server_port==18769,
+    import workspaces
+    require(cmd=={'action':'choose'} and os.name=='nt' and server.server_port==workspaces.PORT,
             '请在本机控制台选择，或直接粘贴路径。','invalid')
     require(PICKER.acquire(blocking=False),'已有文件夹选择框，请先完成或取消。')
     try:

@@ -58,10 +58,10 @@ def source_files():
     files = {}
     for name in sorted(names):
         require(name in SOURCE or re.fullmatch(r'(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)+'
-                r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:py|md|yaml|cmd|js|cjs|html|css|txt|cs|png|svg)', name),
+                r'[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:py|md|yaml|cmd|js|cjs|html|css|txt|cs|png|svg|ico)', name),
                 '请先核实源码清单中的非标准文件')
         raw = local(ROOT / name).read_bytes()
-        files[name] = raw if name.endswith('.png') else raw.replace(b'\r\n', b'\n')
+        files[name] = raw if name.endswith(('.png','.ico')) else raw.replace(b'\r\n', b'\n')
     require(files and len(files) == len({n.casefold() for n in names}), '源码清单为空或有重名')
     return files
 
@@ -138,8 +138,9 @@ def unique(pairs):
 
 def check_packages(release, program, version, runtime, skill, guide):
     title = f'Continuum {version}'
+    desktop_title = title + (' 试用版' if version == '1.5' else '')
     require(f'# {title}' in skill['continuum/SKILL.md'].decode().splitlines() and
-            guide.decode('utf-8-sig').split('|')[0].strip() == title, '源码版本标识不符')
+            guide.decode('utf-8-sig').split('|')[0].strip() == desktop_title, '源码版本标识不符')
     names = [f'Continuum-{kind}-{version}.zip' for kind in ('Windows-x64', 'Skill')]
     bundles = {n: local(release / n).read_bytes() for n in names}
     checks = ''.join(f'{digest(raw)}  {name}\n' for name, raw in bundles.items())
@@ -154,8 +155,9 @@ def check_packages(release, program, version, runtime, skill, guide):
     require(all(windows[k] == v for k, v in runtime.items()), '桌面程序与源码不符')
     exe = windows['Continuum.exe']
     pe = int.from_bytes(exe[60:64], 'little')
+    caption = [desktop_title + ' · ', '工作台', '演示工作台'] if version == '1.5' else [desktop_title + ' · 工作台']
     require(exe.startswith(b'MZ') and exe[pe:pe+6] == b'PE\0\0\x64\x86'
-            and (title + ' · 工作台').encode('utf-16-le') in exe,
+            and all(part.encode('utf-16-le') in exe for part in caption),
             '请核实桌面入口版本和 x64 架构')
     require('CONTINUUM_TEST_PORT'.encode('utf-16-le') not in exe,
             '桌面程序含测试入口')
@@ -174,7 +176,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('release', type=Path, help='包含两个交付包和 SHA256SUMS.txt 的目录')
     cli.add_argument('--program', required=True, type=Path, help='本次已核验的 build.py 原桌面包')
-    cli.add_argument('--version', default='1.4')
+    cli.add_argument('--version', default='1.5')
     group = cli.add_mutually_exclusive_group(required=True)
     group.add_argument('--simulate', action='store_true', help='根据当前源码创建两个临时仓库')
     group.add_argument('--repos', type=Path, nargs=2, help='两个已有的本地仓库，只读核对')

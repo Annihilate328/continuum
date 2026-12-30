@@ -22,7 +22,7 @@ LIFETIME = 600
 
 
 def idle(server, project):
-    require(server.db.resolve()==ws.DATA/'live/control.db' and server.server_port==18769 and
+    require(server.db.resolve()==ws.DATA/'live/control.db' and server.server_port==ws.PORT and
             server.access.get('project_id')==project, "该项目未开通本机 Git 写入。")
     with jobs._transaction(server.db) as conn:
         data=orchestrator.data_in(conn)

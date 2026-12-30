@@ -2,15 +2,15 @@
 
 [快速开始](../README.md#开始使用) · [对话工具与版本管理](live/LOCAL.md) · [Skill 工作机制](../docs/skill-guide.md)
 
-日常从原对话开始。主控按实际需要调用宿主的原生分工，或使用 [dialogue.py](live/dialogue.py) 提供的本机文件协作工具。两种方式都不需要启动浏览器或查看服务。
+日常从原对话开始。主控按实际需要调用宿主的原生分工。用 [原生协作登记](live/dialogue.py) 核对派发、回收和历史数据。
 
 ## 独立窗口
 
-完整解压 x64 桌面包，在可写目录打开 `Continuum.exe`，可将它固定到任务栏。启动时核对本机工作区、接口与端口，已有窗口会恢复。关闭窗口只退出界面。其他版本占用 18769 时，请先核实原服务及在途操作。不会抢占端口。同目录 `start.cmd` 用于环境诊断和备份等维护操作。
+完整解压 x64 桌面包，在可写目录打开 `Continuum.exe`，可将它固定到任务栏。启动时核对本机工作区、接口与端口，已有窗口会恢复。关闭窗口只退出界面。其他工作区占用 18775 时，请先核实原服务及在途操作。不会抢占端口。同目录 `start.cmd` 用于环境诊断和备份等维护操作。
 
 [Windows 窗口](windows/Continuum.cs) 使用 .NET Framework、WinForms 和 WebView2。Python 3.11+ 与 SQLite 负责同一查看服务。窗口只允许本机工作台和用户主动点击的 Codex 对话链接，禁用下载、弹窗和宿主对象。参考 [Microsoft WebView2 安全指南](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。窗口配置保存在本工作区的 `records/window`，不打包。桌面启动不注册后台服务，不自动审核、监测或派发。
 
-[本机构建](windows/build.py) 需要 Windows x64、.NET Framework 4.8 的 C# 编译器和已下载的 [WebView2 SDK 1.0.2903.40](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40)。在仓库根目录执行 `python -B desktop/windows/build.py <SDK包路径>`。构建器核对包摘要，将现有运行包与窗口程序、加载器和许可文件装入 `dist` 下按摘要命名的目录和 ZIP。Windows 程序和 Skill 各有自己的清单。使用 [Windows 一体包](../docs/release-1.4.md#下载) 时只需完整解压一次。自行构建时，先运行 `python -B tools/package.py`。以桌面 ZIP 和 `dist/continuum.zip` 为参数，依次运行 `desktop/windows/verify_candidate.py` 和 `desktop/windows/package_download.py`，后者还需提供一个全新的输出目录，生成一体包、单独的 Skill 包和 SHA-256 校验清单。确认入口为 `skills/continuum/SKILL.md`，并直接指定该文件或按[项目级安装](../README.md#项目级安装)联接。该入口与同目录的桌面窗口共用一套记录。源码和解压目录的记录分别保管。
+[本机构建](windows/build.py) 需要 Windows x64、.NET Framework 4.8 的 C# 编译器和已下载的 [WebView2 SDK 1.0.2903.40](https://www.nuget.org/packages/Microsoft.Web.WebView2/1.0.2903.40)。在仓库根目录执行 `python -B desktop/windows/build.py <SDK包路径>`。构建器核对包摘要，将现有运行包与窗口程序、加载器和许可文件装入 `dist` 下按摘要命名的目录和 ZIP。Windows 程序和 Skill 各有自己的清单。使用 [Windows 一体包](live/LOCAL.md#分离安装和升级) 时只需完整解压一次。自行构建时，先运行 `python -B tools/package.py`。以桌面 ZIP 和 `dist/continuum.zip` 为参数，依次运行 `desktop/windows/verify_candidate.py` 和 `desktop/windows/package_download.py`，后者还需提供一个全新的输出目录，生成一体包、单独的 Skill 包和 SHA-256 校验清单。确认入口为 `skills/continuum/SKILL.md`，并直接指定该文件或按[项目级安装](../README.md#项目级安装)联接。该入口与同目录的桌面窗口共用一套记录。源码和解压目录的记录分别保管。
 
 ## 查看与调控
 
@@ -50,7 +50,7 @@ node --test desktop/live/tests/monitor.test.cjs
 
 日常验证使用独立临时目录。依赖项目路径检查或同卷发布时，在受控目录中单独暂存，结束后释放。`verify_storage.py` 离线检查备份去重、并发、恢复、写入中断和验收附件。整版核验只向 `release_checks.finish` 传入必要结果，需保留的截图以 `png` 字节提供，沿用当前预览的 1 MiB 上限。失败节选和截图按内容保存，路径与摘要写入原验收回执。测试原始输出和个人数据不进入发布包。
 
-正式入口为 `desktop/live/monitor.html`。[运行监控](live/LOCAL.md#运行监控)按项目读取任务统计、协作与计量回执。项目管理页按需显示本地 Git 摘要。详细提交、文件差异和成果按需读取。管理脚本仍可读取原有数据库快照。文件协作与原生进度登记复用同一份任务库。查看页不会读取其他宿主对话。
+正式入口为 `desktop/live/monitor.html`。[运行监控](live/LOCAL.md#运行监控)按项目读取任务统计、协作与计量回执。项目管理页按需显示本地 Git 摘要。详细提交、文件差异和成果按需读取。管理脚本仍可读取原有数据库快照。旧文件任务只保留回执和历史核验。查看页不会读取其他宿主对话。
 
 ## 历史版本复验
 

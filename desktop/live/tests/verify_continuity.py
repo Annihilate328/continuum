@@ -1,24 +1,15 @@
 """Check actual project registration, source protection and preferences without a page or host."""
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 
 from verify_creation import LIVE, ROOT, blocked
 import agent_models
-import chat_host
 import local_folder
 import observer
 import creation_versions as versions
 
 
 def check():
-    # First delivery and subsequent edits can share a connection only at the same scope.
-    def rules(**opts):
-        policy = dict(source=None, save=True, fix=True, limit=5, run_tests=False)
-        return chat_host.instructions(SimpleNamespace(**(policy | opts)))
-
-    assert rules() == rules(source=1) == rules(source=2)
-    assert len({rules(), rules(save=False), rules(fix=False), rules(limit=3), rules(run_tests=True)}) == 5
     with tempfile.TemporaryDirectory(prefix='continuum-view-') as td:
         base = Path(td).resolve()
         root = base / 'project'

@@ -429,7 +429,80 @@ const ControlRoom = (() => {
     }
     return nodes;
   }
-  function nodeDetail(n,list,items,threads,live) {
+  const methods={direct:'主控直接完成',reuse:'同职责复用',parallel:'并行执行',independent:'独立检查'};
+  const number=n=>Number.isFinite(n)?n.toLocaleString('zh-CN'):'未知';
+  const timing=n=>Number.isFinite(n)?(n/1000).toFixed(2)+' 秒':'未知';
+  function insights(t,scoped) {
+    const a=t.analysis, advice=t.p.collaborationAdvice;
+    const issues=(t.refusals||[]).map(x=>`<p class="op-block">未派发 · ${esc(x)}</p>`).join('');
+    if (a?.shared) return issues+'<small>同一主控登记多项任务，无法分摊用量，本组不参与比较。</small>';
+    if (!a?.eligible && !a?.measured) return issues;
+    const disabled=!scoped || t.p.linked || state.readonly || state.demo || !state.canControl;
+    const lookup=!disabled && a?.eligible && ['completed','cancelled'].includes(t.status)
+      && !a.complete ? `<button class="op-link" data-op-measure="${esc(t.id)}">核对本任务用量</button>`:'';
+    const measured=a.complete ? `<div class="op-row"><b>主控 ${number(a.leadTurns)} 回合 · ${(100*a.lead/a.total).toFixed(1)}% 用量</b>
+      <span>全组 ${number(a.total)} Token · 扣除缓存 ${number(a.uncached)}</span></div>
+      <p>首轮至末轮 ${number(a.seconds)} 秒 · 子回合重叠 ${timing(a.overlap)} · 间隔 ${timing(a.gap)} · 返工 ${number(a.retryCost)} Token</p>
+      ${a.slowest?'<p>最长子回合　'+roundButton(t.agents.find(n=>n.id===a.slowest),a.slowest)+'</p>':''}
+      ${a.chain.length?'<p>实测耗时最长的依赖链　'+a.chain.map(k=>roundButton(t.agents.find(n=>n.id===k),k)).join(' → ')+'</p>':''}
+      <small>重叠时段只计一次，可能包含上级等待。间隔不代表空闲。${a.chain.length?'仅计算有前置或返工证据的链路。':'缺少依赖链证据。'}</small>`:
+      `<small>${a.measured?'已核实 '+number(a.measured)+' 个回合，整体缺测':'暂无完整计量'}。间隔、主控占比和返工用量未知。</small>`;
+    const ev=advice?.evidence;
+    const compare=advice?.recommendation && ev?.condition===a.condition
+      ? `<details><summary>同条件建议 · ${methods[advice.recommendation]} · ${advice.samples} 项</summary>
+        <p>${esc(advice.reason)}</p>${ev.rows.map(r=>`<p>${methods[r.mode]} · 一次通过 ${r.firstPass}/${r.count} · 失败 ${r.failed} · 返工 ${r.retries}
+         · 共 ${number(r.seconds)} 秒 · 主控 / 全组 / 非缓存 ${number(r.lead)} / ${number(r.total)} / ${number(r.uncached)} Token
+         <br><small>${esc(r.ids.join('、'))}</small></p>`).join('')}</details>`
+      : '<small>'+esc(advice && !advice.recommendation?advice.reason:'当前条件没有足够可比记录。')+'</small>';
+    return issues+`<section class="op-analysis"><div class="op-row"><b>协作耗时与用量</b>${lookup}</div>${measured}${compare}</section>`;
+  }
+  function dispatchInfo(a,field) {
+    const d=a.dispatch, u=a.measurement, c=u?.tokens;
+    const pair=x=>[x?.model||'继承',x?.reasoning_effort||'继承'].join(' / ');
+    return (d?field(d.scope==='project'?'项目偏好':'全局偏好',pair(d.preference))+
+      field('派发请求',d.reuse?'复用原会话':pair(d.spawn))+
+      field('上下文',({none:'独立',all:'完整继承',reuse:'复用'})[d.fork_turns]||'未知')+
+      field('会话记录',[a.sessionModel||'未知',a.sessionEffort||'未知'].join(' / '))+
+      field('执行实报',[a.model||'未知',a.actualEffort||'未知'].join(' / ')):'')+
+      (c?field('宿主回合',u.turn)+field('回合耗时',timing(u.end-u.start))+
+        field('输入 / 缓存 / 新输入',[c.inputTokens,c.cachedInputTokens,c.inputTokens-c.cachedInputTokens].map(number).join(' / '))+
+        field('输出 / 其中推理',[c.outputTokens,c.reasoningOutputTokens].map(number).join(' / '))+field('总 Token',number(c.totalTokens)):'');
+  }
+  function checkUsage(p,t) {
+    modal('核对本任务用量',`<p>${esc(p.name)} · ${esc(t.title)}</p><p>仅核对此任务主控和已登记下级的宿主回合、时间、模型与计量元数据，保存在本机记录中。缺少完整归属时不计算整体用量。</p>
+      <div class="actions"><button id="measureNow" class="primary">允许本次核对</button></div>`);
+    $('measureNow').onclick=()=>act(async()=>{
+      const v=await request('native-usage',{project:p.id,task:t.id,owner:t.owner,confirm:true});
+      $('modal').close();
+      await refresh(p.id,t.id,false,'run',false,{runTab:'team'});
+      notify(v.complete?'已核对本任务计量':'部分回合无法归属，未汇总');
+    });
+  }
+  function recovery(p,t,assignment) {
+    const key={project:p.id,task:t.id,assignment};
+    const labels={available:'可回收',archived:'已归档',scheduled:'已预约',blocked:'保留原状',cancelled:'已取消',unknown:'待核实',requested:'已请求'};
+    const actions={archive:'确认归档整棵子树',restore:'确认恢复整棵子树',schedule:'确认延迟归档',cancel:'取消预约'};
+    const show=v=>{
+      const choices=!v.revision ? [] : v.state==='available'?['archive','schedule']:v.state==='scheduled'?['cancel']:v.state==='archived'?['restore']:[];
+      modal('子对话回收 · '+(labels[v.state]||'待核实'),`<p>${esc(p.name)} · ${esc(t.title)} · ${esc(assignment)}</p>
+        ${v.thread?`<code>${esc(v.thread)}</code><p>含全部下级，共 ${number(v.count)} 个对话。</p>`:''}
+        <p>${esc(v.reason)} ${v.due?esc(stamp(v.due)):''}</p>
+        ${choices.includes('schedule')?'<label class="field">延迟分钟数（1–1440）<input type="number" id="archiveDelay" min="1" max="1440" value="30"></label><p class="muted">仅本次服务运行期间有效，到时重新核对。可提前取消。</p>':''}
+        <div class="actions">${choices.map(k=>`<button data-recovery="${k}">${actions[k]}</button>`).join('')}</div>
+        ${(v.history||[]).map(h=>`<p><small>${esc(stamp(h.at))} · ${esc(actions[h.action]||'回收')} · ${esc(labels[h.state]||'待核实')}</small></p>`).join('')}`);
+      for(const b of $('content').querySelectorAll('[data-recovery]')) b.onclick=()=>act(async()=>{
+        const action=b.dataset.recovery;
+        show(await request('native-recovery',{...key,action,revision:v.revision,confirm:true,
+          ...(action==='schedule'?{minutes:$('archiveDelay').valueAsNumber}:{})}));
+      });
+    };
+    act(async()=>show(await request('native-recovery',{...key,action:'inspect'})));
+  }
+
+  function nodeDetail(n,list,items,threads,t) {
+    const live=t.live, a=threads?n.rounds.at(-1):items.get(n.id);
+    const canRecover=!live && t.analysis?.eligible && a?.status==='accepted' && t.status==='completed' && !t.p.linked &&
+      section==='run' && state.canControl && !state.demo && !state.readonly;
     const index=new Map(list.map(a=>[a.id,a]));
     const field=(k,v)=>`<dt>${k}</dt><dd>${esc(v)}</dd>`;
     const describe=a=>a?[a.roleLabel,a.title,a.compactThread || short(a.thread)].filter(Boolean).join(' · ')+'（'+
@@ -447,7 +520,9 @@ const ControlRoom = (() => {
       ${threads ? links || (n.kind==='agent'?field('上级对话',live?'宿主未提供':'未知，缺少委派登记'):''):
         field('分工编号',n.registration)+field('派发方',from)+links+
         (!n.edges?.length?field('前置分工',n.inferred?'未登记':'无'):'')}
+      ${!threads && a?dispatchInfo(a,field):''}
       ${children}${field('最近进展',stamp(n.updated))}</dl>
+      ${canRecover?`<button class="op-link" data-op-recovery="${esc(a.id)}" data-task-id="${esc(t.id)}">核对子对话回收</button>`:''}
       ${rounds?'<ol class="op-rounds" aria-label="分工轮次">'+rounds+'</ol>':''}</div>`;
   }
   function nativeGraph(t) {
@@ -478,7 +553,7 @@ const ControlRoom = (() => {
       <svg width="${graph.width}" height="${graph.height}" xmlns="http://www.w3.org/2000/svg">
       <g class="op-wires" fill="none" stroke-width="1.6" aria-hidden="true">${graph.wires}</g>
       ${list.map(n=>topologyNode(n,n.kind==='lead',n===chosen,graph)).join('')}</svg></div>`+
-      nodeDetail(chosen,list,items,threads,t.live);
+      nodeDetail(chosen,list,items,threads,t);
   }
   function canStopLive(s,p,t) {
     return !!(s.canControl && !s.readonly && !s.demo && !p?.linked && following(t) &&
@@ -611,7 +686,7 @@ const ControlRoom = (() => {
       const nodes=t.relations.nodes, entries=t.agents.filter(n=>!isTurn(n));
       const count=nodes.filter(n=>n.thread).length;
       const note=nodes.some(n=>n.model)?'执行模型来自宿主回执。':'本任务没有执行模型回执。';
-      return header+box('协作拓扑',checkProgress(t)+nativeGraph(t),
+      return header+box('协作拓扑',checkProgress(t)+insights(t,scoped)+nativeGraph(t),
         `<small>${count} 个对话标识 · ${entries.length} 个分工</small>`)+
         '<p class="op-foot">'+note+'角色、派发和裁决来自登记。会话模型与登记模型仅供参考。</p>';
     }
@@ -880,7 +955,12 @@ const ControlRoom = (() => {
   function handle(b,section,s) {
     if (!has(section) && !['overview','run'].includes(section)) return false;
     const d=b.dataset;
-    if (d.opTab && s.project) {
+    if ((d.opRecovery || d.opMeasure) && section==='run' && s.runTab==='team') {
+      const p=choice(s), t=p?.ops?.find(r=>r.id===(d.taskId||d.opMeasure));
+      if (t && !p.linked && s.canControl && !s.demo && !s.readonly)
+        d.opMeasure?checkUsage(p,t):recovery(p,t,d.opRecovery);
+    }
+    else if (d.opTab && s.project) {
       if (section!=='run' || s.runTab!==d.opTab) refresh(s.project,s.teamTask || null,false,'run',true,{runTab:d.opTab});
     }
     else if (b.id==='projectSwitch' && section==='run') controlProject(s,choice(s));

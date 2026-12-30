@@ -268,7 +268,7 @@ class Handler(BaseHTTPRequestHandler):
             status, body = self.post_body()
             if status:
                 return self.reply(status, {})
-            if self.path not in ('/api/run-control', '/api/project-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches', '/api/native-live'):
+            if self.path not in ('/api/run-control', '/api/project-control', '/api/agent-models', '/api/project-records', '/api/local', '/api/git/branches', '/api/native-live', '/api/native-recovery', '/api/native-usage'):
                 return self.reply(404, {})
             if self.headers.get_content_type() != 'application/json':
                 return self.reply(415, {})
@@ -285,11 +285,21 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, change(self.server.db, cmd))
             if self.server.demo and not (self.path == '/api/local' and cmd.get('action') == 'stop'):
                 return self.reply(403, {'error':'演示窗口仅允许模拟暂停与恢复。'})
-            if self.path == '/api/native-live':
+            if self.path in ('/api/native-live', '/api/native-recovery', '/api/native-usage'):
                 monitor = self.server.native_monitor
                 if (not monitor or self.server.db != DB or self.server.review_only or self.server.demo
                         or self.headers.get_all('X-Continuum-Workspace') != [maintenance.identity()['workspace']]):
                     return self.reply(403, {})
+                if self.path == '/api/native-usage':
+                    import native_usage
+                    if (cmd.keys() != {'project','task','owner','confirm'} or cmd['confirm'] is not True
+                            or not native_watch.uuid(cmd['owner'])):
+                        return self.reply(400, {})
+                    reading = native_usage.collect(DB, cmd['project'], cmd['task'], confirmed_owner=cmd['owner'])
+                    return self.reply(200, dict(complete=reading['complete'], missing=reading['missing']))
+                if self.path == '/api/native-recovery':
+                    import native_recovery
+                    return self.reply(200, native_recovery.command(self.server, cmd))
                 with self.server.gate:
                     result = monitor.command(DB, self.server.nonce, cmd)
                 return self.reply(200, result)
@@ -342,8 +352,8 @@ class Handler(BaseHTTPRequestHandler):
                                **({'issue':'file'} if getattr(exc,'issue',None)=='file' else {})})
         except (TypeError, ValueError, KeyError, RecursionError, OverflowError):
             return self.reply(400, {'error':'检查字段和本机目录'})
-        except (sqlite3.Error, OSError):
-            return self.reply(503, {'error':'数据库不可用，请刷新核对'})
+        except (sqlite3.Error, OSError, bridge.Blocked):
+            return self.reply(503, {'error':'记录或宿主接口不可用，请核实后再试。'})
 
 
 def live_scope(server,data,f):
@@ -395,6 +405,8 @@ class LocalServer(ThreadingHTTPServer):
 
 
 def make_server(db, port=0):
+    if port == 18769:
+        raise ValueError('试用版不能绑定正式版端口。')
     server = LocalServer(('127.0.0.1', port), Handler)
     server.db = Path(db)
     server.native_monitor = None
@@ -421,16 +433,16 @@ def make_server(db, port=0):
     return server
 
 
-def run_local(*, on_ready=None, isolated=False, port=18769, review_only=False):
+def run_local(*, on_ready=None, isolated=False, port=workspaces.PORT, review_only=False):
     """Start a viewer without a dispatcher, even with existing execution records."""
     workspaces.directory(DB.parent,create=True)
     if review_only and (isolated or port != 0 or not DB.is_file() or DB.with_name('access.json').exists()):
         raise ValueError('单独复核需使用原有的独立工作区，不允许接入执行。')
     if isolated and DB.with_name('access.json').exists():
         raise ValueError('测试工作区不允许包含执行授权。')
-    if not isolated and not review_only and port != 18769 and (port != 0 or DB.exists() or DB.with_name('access.json').exists()):
+    if not isolated and not review_only and port != workspaces.PORT and (port != 0 or DB.exists() or DB.with_name('access.json').exists()):
         raise ValueError('临时查看服务需使用全新独立工作区。')
-    with make_server(DB, 0 if isolated and port == 18769 else port) as server:
+    with make_server(DB, 0 if isolated and port == workspaces.PORT else port) as server:
         server.review_only = review_only
         # An observer may start while a conversation owns a live turn. Never
         # reconcile another process's jobs, recover approvals or restore a queue.

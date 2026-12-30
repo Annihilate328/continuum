@@ -17,15 +17,15 @@ LIVE = Path('desktop/live')
 ENTRY = Path('skills/continuum/SKILL.md')
 
 
-def baseline(target):
+def baseline(target, tag='v1.3', commit=BASE):
     def git(*args):
         return subprocess.check_output(['git', *args], cwd=ROOT, timeout=45)
-    if git('rev-parse','v1.3^{commit}').decode().strip() != BASE:
-        raise ValueError('Check local v1.3')
-    names = [n for n in git('ls-tree','-rz','--name-only',BASE,'--',LIVE,'skills/continuum').decode().split('\0')
+    if git('rev-parse',tag+'^{commit}').decode().strip() != commit:
+        raise ValueError('Check local ' + tag)
+    names = [n for n in git('ls-tree','-rz','--name-only',commit,'--',LIVE,'skills/continuum').decode().split('\0')
              if n and Path(n).parent in (LIVE,ENTRY.parent / 'scripts',ENTRY.parent)
              and (n.endswith('.py') or n.endswith('/LOCAL.md') or n==ENTRY.as_posix())]
-    with ZipFile(BytesIO(git('archive','--format=zip',BASE,'--',*names))) as z:
+    with ZipFile(BytesIO(git('archive','--format=zip',commit,'--',*names))) as z:
         for name in names:
             dest = target/name
             dest.parent.mkdir(parents=True, exist_ok=True)

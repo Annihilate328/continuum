@@ -8,6 +8,7 @@ import sqlite3
 from uuid import UUID
 
 import store
+import agent_models
 import work_profile
 from oversight import global_hold, require
 
@@ -166,6 +167,17 @@ def guard_writer(db, pid, tid):
                     '请核对原生任务的宿主和项目。')
 
 
+def shared_owners(db, owners):
+    """Only return supplied controller IDs with more than one registered task."""
+    if not owners:
+        return set()
+    return {r[0] for r in db.execute("""SELECT owner FROM (
+        SELECT DISTINCT json_extract(evidence,'$.owner') AS owner, project_id, task_id FROM events
+        WHERE kind IN ('dialogue.native','native.accepted') AND source=?
+        AND json_extract(evidence,'$.owner') IN (SELECT value FROM json_each(?))
+        ) GROUP BY owner HAVING count(*)>1""", (SOURCE, json.dumps(list(owners))))}
+
+
 def _worker(thread, owner):
     # UUIDs are global. Agent paths are names within the controller's tree.
     key = identity(thread)
@@ -195,6 +207,7 @@ def state(history, assignments):
                  if e['kind'] == 'native.accepted' and e['source'] == SOURCE)
     plans = [native['evidence']['plan']] if 'plan' in native['evidence'] else []
     roles, starts, receipts, ended, rejected = {}, {}, {}, {}, {}
+    awaiting = set()
     kinds, relations = {}, {}
     cutoff, limit, retries = 0, '', 0
     running = False
@@ -206,6 +219,11 @@ def state(history, assignments):
         if kind == 'dialogue.extend' and event['source'] == SOURCE:
             plans.append(note)
             cutoff = event['id']
+        if kind == 'dialogue.dispatch' and event['source'] == SOURCE:
+            if note['ready']:
+                awaiting.add(note['assignment_id'])
+            else:
+                awaiting.discard(note['assignment_id'])
         if kind in ('task.transition','task.correct'):
             running = status == 'running'
         if kind == 'task.correct':
@@ -213,6 +231,7 @@ def state(history, assignments):
         if kind == 'task.transition':
             limit = note if status == 'paused' and isinstance(note, str) else ''
         if kind == 'assignment.create':
+            awaiting.discard(aid)
             role = note.get('role') if isinstance(note, dict) and event['source'] == SOURCE else None
             if isinstance(role, str) and (role in ROLES or note.get('kind') in ('work', 'check')):
                 if 'owner' in note:
@@ -268,11 +287,13 @@ def state(history, assignments):
     valid = {k: v for k, v in done.items() if len(identities[v[2]]) == 1}
     basis = max((v for k, v in valid.items() if k in checks), default=(0, None))[1]
     missing = [k for k in required if k not in valid or k in checks and valid[k][1] != basis]
-    pending = any(a['status'] in PENDING for a in agents)
-    dynamic = any(plan.get('profile') == 'custom' for plan in plans)
+    pending = bool(awaiting) or any(a['status'] in PENDING for a in agents)
+    dynamic = native['evidence'].get('edition') == '1.5' or any(plan.get('profile') == 'custom' for plan in plans)
     needs_check = bool(dynamic and agents and not set(required) & checks)
     unresolved = _unresolved(agents, accepted) if dynamic else []
     extra = dict(owner=owner, kinds=kinds, needs_check=needs_check, unresolved=unresolved)
+    if awaiting:
+        extra['awaiting'] = sorted(awaiting)
     if 'origin' in native['evidence']:
         extra['origin'] = native['evidence']['origin']
     if agents:
@@ -341,6 +362,7 @@ def workload(db_path, pid, owner):
                 counts['tasks'] += 1
                 counts['remaining'] += len(team['missing'])
                 counts['pending'] += sum(a['status'] in PENDING for a in team['agents'])
+                counts['pending'] += len(team.get('awaiting', ()))
                 counts['ready'] += int(team['ready'])
             return counts if counts['tasks'] else None
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
@@ -357,6 +379,7 @@ def closure(db, command, events):
                  if e['kind'] == 'dialogue.native' and e['source'] == SOURCE)
     owner = controller(db, command['project_id'], command['task_id'], owner)
     require(owner and actor()[0] == owner, '原生任务需由当前主控结案。')
+    require(not team.get('awaiting'), '有派发决策缺少调用结果，请核对原编号和宿主回执。')
     require(not team['needs_check'], '已有真实分工，请用 task.extend 补充独立检查职责。')
     require(not team['unresolved'], '仍有退回的执行分工未核对修复结果。')
     require(team['ready'], '尚未完成独立验收，请核对分工、版本、退回和暂停原因。'
@@ -408,7 +431,50 @@ def _relations(request, agents, aid, thread, owner):
     return dict(owner=owner, parent=parent, depends=depends, retry_of=retry)
 
 
-def change(db, scope, owner, request, paused):
+def _decision(db, scope, aid):
+    event = db.execute("""SELECT evidence FROM events WHERE project_id=? AND task_id=? AND source=?
+                       AND kind='dialogue.dispatch' AND json_extract(evidence,'$.assignment_id')=?
+                       ORDER BY id DESC LIMIT 1""", (scope['project_id'], scope['task_id'], SOURCE, aid)).fetchone()
+    return json.loads(event[0]) if event else None
+
+
+def prepare(db, scope, owner, request, pref, paused):
+    """Record an intended call or a confirmed refusal. Neither creates an assignment."""
+    pid, tid = scope['project_id'], scope['task_id']
+    aid = store._text(request, 'assignment_id')
+    task = store._require(db, 'tasks', project_id=pid, id=tid)
+    require(not store._find(db, 'assignments', project_id=pid, task_id=tid, id=aid),
+            '此分工已有派发回执，请回读原分工。')
+    prior = _decision(db, scope, aid)
+    if request['action'] == 'agent.failed':
+        reason = store._text(request, 'reason')
+        require(prior and prior['ready'] and prior['owner'] == owner and len(reason) <= 400,
+                '请核对本轮派发编号和未派出的依据。')
+        plan = dict(prior, ready=False, reason=reason, failed=True)
+    else:
+        require(not paused and task['status'] == 'running', '请先核对暂停状态和任务。')
+        require(not prior, '此编号已有派发决策，先核实原调用和回执，勿重复派发。')
+        team = read(db, pid, tid)
+        require(team, '旧任务请先按当前范围补充分工计划。')
+        host = agent_models.capabilities(db, pid, request['capabilities'])
+        reuse, proof = {}, None
+        if 'reuse' in request:
+            from native_usage import proof as measured
+            previous = store._text(request, 'reuse')
+            agents = team['agents']
+            worker = next((a for a in agents if a['id'] == previous), None)
+            require(worker and worker.get('owner') == owner and worker['status'] in ('accepted','rejected')
+                    and worker['thread'] and next(a for a in reversed(agents) if a['thread'] == worker['thread']) == worker
+                    and not any(_decision(db, scope, key).get('thread') == worker['thread']
+                                for key in team.get('awaiting', ())), '请核对同一主控下该对话已交回、空闲的最近一轮分工。')
+            reuse = dict(reuse=previous, thread=worker['thread'])
+            proof = measured(db, pid, tid, previous)
+        plan = dict(agent_models.resolve(pref, host, request, proof), assignment_id=aid, owner=owner, **reuse)
+    store.apply_in(db, dict(scope, action='event.record', kind='dialogue.dispatch', evidence=plan))
+    return dict(task=tid, dispatch=plan)
+
+
+def change(db, scope, owner, request, paused, pref=None):
     """Two atomic receipts wrap the existing assignment lifecycle. No synthetic host usage."""
     pid, tid = scope['project_id'], scope['task_id']
     task = store._require(db, 'tasks', project_id=pid, id=tid)
@@ -444,6 +510,22 @@ def change(db, scope, owner, request, paused):
     require(identity(thread) not in leads, '请使用真实子分工的标识。')
     if action in ('assignment.create','agent.start') or request.get('status') == 'active':
         require(not paused, '已全局暂停，不开始新分工。')
+    if action in ('assignment.create','agent.start'):
+        if team:
+            require(all(not a['thread'] or a.get('owner', owner) != owner or
+                        a['role'] == request.get('role', 'work') or a['thread'].startswith('/') == thread.startswith('/') for a in team['agents']),
+                    '同一主控在本任务内请统一用路径或 UUID 登记，避免同一执行者重复署名。')
+        plan = _decision(db, scope, store._text(request, 'assignment_id'))
+        if plan:
+            require(action == 'agent.start' and plan['owner'] == owner and plan['ready']
+                    and plan['fork_turns'] == request.get('fork_turns')
+                    and plan['spawn'].get('model') == request.get('model')
+                    and plan['spawn'].get('reasoning_effort') == request.get('reasoning')
+                    and ('thread' not in plan or plan['thread'] == identity(thread)),
+                    '核对同一主控的派发决策与实际请求，受阻或不一致不能确认生效。')
+        else:
+            require('fork_turns' not in request and (not pref or pref['preference'] == agent_models.DEFAULT_DISPATCH),
+                    '请先通过 agent.plan 核对原生派发偏好。')
     if team and (action == 'agent.finish' or action == 'assignment.transition' and request['status'] != 'active'):
         aid = store._text(request, 'assignment_id')
         require(not any(a.get('parent') == aid and a['status'] in PENDING for a in team['agents']),
@@ -473,6 +555,13 @@ def change(db, scope, owner, request, paused):
         require(not any(a['thread'] and _worker(a['thread'], a.get('owner', owner)) == _worker(thread, owner)
                         and a['role'] != role for a in team['agents']), '同一执行者不能兼任不同角色。')
         links = _relations(request, team['agents'], common['assignment_id'], thread, owner)
+        if plan:
+            links['dispatch'] = plan
+            if 'reuse' in plan:
+                previous = store._require(db, 'assignments', project_id=pid, task_id=tid, id=plan['reuse'])
+                paths, _ = store._write_paths(dict(write_paths=request.get('write_paths', [])),
+                                              store._require(db, 'projects', id=pid))
+                require(set(paths) == set(json.loads(previous['write_paths'])), '写入范围已变化，请另行派发。')
         store.apply_in(db, dict(common, action='assignment.create', title=store._text(request, 'title'),
                                 model=request.get('model'), reasoning=request.get('reasoning'),
                                 write_paths=request.get('write_paths', []), evidence=dict(role=role, kind=kind, **links)))

@@ -18,7 +18,7 @@ import workspaces as ws
 APP = 'Continuum.app'
 INDEX = 'INSTALL.json'
 SKILL = 'skills/continuum/SKILL.md'
-VERSION = '1.4'
+VERSION = ws.VERSION
 
 
 def local(value):
@@ -71,19 +71,6 @@ def package(root):
     return result
 
 
-def binding(slot, records):
-    ws.safe(slot, directory=True)
-    ws.safe(records, directory=True)
-    for part in (slot, records):
-        ws.safe(part / '.binding', limit=32)
-    key = (records / '.binding').read_bytes()
-    if not re.fullmatch(rb'[0-9a-f]{32}', key) or (slot / '.binding').read_bytes() != key:
-        raise ValueError('该程序与记录不属于同一安装。')
-    if os.path.lexists(slot / 'records'):
-        raise ValueError('程序目录出现第二套记录，请先核对归属。')
-    return key
-
-
 def stage(folder, files, key):
     folder.mkdir()
     for name, data in files.items():
@@ -102,7 +89,7 @@ def create(home, files, backup):
         records = base / 'records'
         live = records / 'live'
         live.mkdir(parents=True)
-        key = uuid4().hex.encode()
+        key = ws.BINDING + uuid4().hex.encode()
         (records / '.binding').write_bytes(key)
         stage(base / APP, files, key)
         target = live / 'control.db'
@@ -133,7 +120,7 @@ def update(home, previous=None):
         if not re.fullmatch('saved-[0-9a-f]{32}', previous):
             raise ValueError('请提供该安装的 saved- 回退编号。')
         candidate = home / previous
-        binding(candidate, records)
+        ws.binding(candidate, records)
         verified = package(candidate)
         # Only activate a retained program slot with an exact set of ordinary files.
         expected = {candidate / k for k in verified} | {candidate / '.binding'}
@@ -143,7 +130,7 @@ def update(home, previous=None):
             if any(item not in expected and item not in parents for item in folder.iterdir()):
                 raise ValueError('旧程序目录有未登记内容。保留原件，暂不切换。')
     if not previous or os.path.lexists(app):
-        key = binding(app, records)
+        key = ws.binding(app, records)
         if not previous:
             package(app)
     ws.safe(ledger.parent, directory=True)
@@ -173,25 +160,27 @@ def update(home, previous=None):
         return old.name
 
 
-def deploy(directory, *, backup=None, previous=None):
+def deploy(directory, *, backup=None, previous=None, upgrade=False):
     home = local(directory)
     if home.is_relative_to(ws.ROOT) or ws.ROOT.is_relative_to(home):
         raise ValueError('请从独立解压的一体包操作，目标目录不能包含安装介质。')
+    if any(os.path.lexists(p / '.binding') or os.path.lexists(p / APP / '.binding') for p in home.parents):
+        raise ValueError('请在既有安装及记录目录之外新建试用安装。')
     with socket.socket() as lock:
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             lock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
-            lock.bind(('127.0.0.1', 18769))
+            lock.bind(('127.0.0.1', ws.PORT))
         except OSError:
-            raise ValueError('请先确认 18769 上的程序，在空闲时停止查看服务再升级。')
+            raise ValueError(f'试用端口 {ws.PORT} 已占用。请核对对应工作区后再安装。')
         saved = None
         if os.path.lexists(home):
             ws.safe(home, directory=True)
-            if backup:
-                raise ValueError('迁移只能使用不存在的新目录，原库保持不变。')
+            if not (upgrade or previous) or backup:
+                raise ValueError('安装或迁移需要全新的目录。已有安装保持不变。')
             saved = update(home, previous)
-        elif previous:
-            raise ValueError('回退目标不存在。')
+        elif previous or upgrade:
+            raise ValueError('升级或回退目标不存在。')
         else:
             create(home, package(ws.ROOT), backup)
     return dict(program=str(home / APP / 'Continuum.exe'), data=str(home / 'records'), rollback=saved)
@@ -206,10 +195,10 @@ def diagnose(endpoint, skill=None, workspace=None):
         problems.append('记录工作区不同。请先核对项目归属，不要重新建档。')
     if not expected.is_file():
         problems.append('没有同源 Skill。请核对是否仅安装了桌面组件。')
-    elif expected.resolve() != expected or '# Continuum 1.4' not in expected.read_text('utf8').splitlines():
+    elif expected.resolve() != expected or '# Continuum ' + VERSION not in expected.read_text('utf8').splitlines():
         problems.append('Skill 版本或位置不同，请恢复同版目录。')
     if endpoint in ('occupied', 'unknown'):
         problems.append('无法核对服务，请检查占用程序和工作区，勿直接结束进程。')
     return dict(version=VERSION, program=str(ws.ROOT), skill=str(expected), ledger=str(maintenance.DB),
-                workspace=maintenance.identity()['workspace'], service=endpoint, port=18769,
+                workspace=maintenance.identity()['workspace'], service=endpoint, port=ws.PORT,
                 managed=ws.MANAGED, issues=problems)

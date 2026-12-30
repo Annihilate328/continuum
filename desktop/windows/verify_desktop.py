@@ -20,7 +20,7 @@ def free_port():
     with closing(socket.socket()) as sock:
         sock.bind(('127.0.0.1',0))
         port = sock.getsockname()[1]
-        assert port != 18769
+        assert port not in (18769, 18775)
         return port
 
 
@@ -62,7 +62,7 @@ def main(tmp, sdk):
         assert failed.is_file()
         failed.unlink()
 
-    for invalid in ('1024', '18769', '65536', 'abc'):
+    for invalid in ('1024', '18769', '18775', '65536', 'abc'):
         rejected_demo(invalid)
     marker = root / '.continuum-demo'
     marker.write_text(str(root) + '\n', encoding='utf8')
@@ -115,9 +115,10 @@ def main(tmp, sdk):
                 assert run().wait(12)==0
                 assert wait_for(restored,proc,6)==handle
                 if metrics is cold:
+                    assert (root/'records/window/Trial-1.5').is_dir()
                     assert run(busy).wait(15)==1
                     assert '其他工作区' in (busy/'failed.txt').read_text('utf-8-sig')
-                    assert not (busy/'records/live/control.db').exists()
+                    assert not (busy/'records').exists()
                 if metrics is warm:
                     proc.kill()
                     proc.wait(6)

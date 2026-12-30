@@ -114,6 +114,8 @@ class DynamicTeam(unittest.TestCase):
                          title='nested', model=None, reasoning=None, write_paths=paths)
         self.blocked(self.t.start, 'work', '/root/a/b')
         self.blocked(self.t.start, 'work', '/root/a/b', write_paths=['docs'])
+        self.blocked(self.t.start, 'work', '/root/a', write_paths=['docs'])
+        self.create(['test'])
         self.t.finish(self.t.start('work', '/root/a', write_paths=['docs']))
 
     def test_single_lead_who_delegates_must_add_check(self):
@@ -220,7 +222,7 @@ class DynamicTeam(unittest.TestCase):
         self.t.finish(leaf)
         self.t.finish(child)
         self.t.finish(parent)
-        self.t.finish(self.t.start('test', depends=[parent['assignment_id']]))
+        self.t.finish(self.t.start('test', '/root/test', depends=[parent['assignment_id']]))
         self.assertEqual(self.t.close()['status'], 'completed')
 
     def test_links_must_be_real_same_task_prior_records(self):
@@ -238,7 +240,7 @@ class DynamicTeam(unittest.TestCase):
         self.blocked(self.t.start, 'work', parent=aid)
         self.blocked(self.t.start, 'work', retry_of=aid)
         self.blocked(self.t.start, 'work', depends=[aid, aid])
-        t = self.t.start('review', depends=[aid])
+        t = self.t.start('review', '/root/review', depends=[aid])
         self.assertEqual(self.t.finish(t)['agents'][-1]['depends'], [aid])
 
     def test_reversed_thread_cycle_between_rounds(self):

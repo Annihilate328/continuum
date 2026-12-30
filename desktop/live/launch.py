@@ -21,7 +21,7 @@ import maintenance
 import server
 import workspaces as ws
 
-PORT=18769
+PORT=ws.PORT
 
 
 def inspect_endpoint(port=PORT, *, timeout=3):
@@ -132,7 +132,8 @@ def main():
     mode.add_argument('--doctor',action='store_true',help='核对版本、工作区、Skill 与服务')
     cli.add_argument('--skill',help='实际 Skill 入口文件，供 --doctor 核对')
     cli.add_argument('--workspace',help='实际包含 records 的文件夹，供 --doctor 核对')
-    mode.add_argument('--install',metavar='HOME',help='从独立一体包安装或升级')
+    mode.add_argument('--install',metavar='HOME',help='从独立一体包全新安装试用版')
+    mode.add_argument('--upgrade',metavar='HOME',help='只升级同版试用安装')
     mode.add_argument('--migrate',nargs=3,metavar=('HOME','BACKUP_DIR','SHA256'),help='用已验证备份创建新安装')
     mode.add_argument('--rollback',nargs=2,metavar=('HOME','SAVED'),help='恢复同版兼容程序，保留记录')
     mode.add_argument('--continuity',action='store_true',help='只读核对中断状态')
@@ -140,11 +141,11 @@ def main():
     args=cli.parse_args()
     if (args.skill or args.workspace) and not args.doctor:
         cli.error('请配合 --doctor 核对')
-    if args.install or args.migrate or args.rollback:
+    if args.install or args.upgrade or args.migrate or args.rollback:
         if args.isolated_port is not None:
             cli.error('安装不可指定端口')
-        if args.install:
-            result = installation.deploy(args.install)
+        if args.install or args.upgrade:
+            result = installation.deploy(args.install or args.upgrade, upgrade=bool(args.upgrade))
         elif args.migrate:
             result = installation.deploy(args.migrate[0], backup=args.migrate[1:])
         else:
@@ -164,7 +165,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
         return
     if args.isolated_port is not None:
-        if (args.isolated_port == PORT or not 1024 < args.isolated_port <= 65535
+        if (args.isolated_port in (PORT, 18769) or not 1024 < args.isolated_port <= 65535
                 or server.DB.with_name('access.json').exists()
                 or not (ws.ROOT / '.desktop-probe').is_file()
                 or (ws.ROOT / '.desktop-probe').read_text('utf8') != str(ws.ROOT)
@@ -176,8 +177,8 @@ def main():
         return
     port = args.isolated_port or PORT
     state,mismatch=inspect_endpoint(port)
-    reason={'occupied':'端口 18769 上是其他工作区、旧版本或其他服务。请先核对原窗口，未启动第二个服务。',
-            'unknown':'端口 18769 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
+    reason={'occupied':f'端口 {port} 上是其他工作区、旧版本或其他服务。请先核对原窗口，未启动第二个服务。',
+            'unknown':f'端口 {port} 暂不能绑定，服务身份也未确认。请检查本机端口或稍后再试。'}
     if state=='occupied' and mismatch in ('version','workspace'):
         reason[state] = ("端口指向其他工作区。" if mismatch=="workspace" else "服务版本不同。")+"请核实在途任务，空闲后在原窗口停止查看服务。"
     if args.doctor:
@@ -189,7 +190,7 @@ def main():
         return 2 if detail['issues'] else 0
     if args.desktop:
         if state in reason:
-            raise ValueError(reason[state].replace(str(PORT), str(port)))
+            raise ValueError(reason[state])
         check()
         if state == 'free':
             start_background(args.isolated_port)

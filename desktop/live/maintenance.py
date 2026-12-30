@@ -32,7 +32,7 @@ def stamp():
 
 def identity():
     # No project paths, account information, database content, or action credentials.
-    return dict(service='Continuum', api=15, version='1.4', workspace=ws.digest(os.path.normcase(str(ws.ROOT)).encode('utf-8')))
+    return dict(service='Continuum', api=15, version=ws.VERSION, workspace=ws.digest(os.path.normcase(str(ws.ROOT)).encode('utf-8')))
 
 
 def _ordinary(path):

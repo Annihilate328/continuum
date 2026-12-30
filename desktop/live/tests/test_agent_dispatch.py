@@ -1,0 +1,158 @@
+"""Exercise native preferences on a disposable ledger. No host or model calls."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_native_team
+import agent_models
+import dialogue
+import local_folder
+import native_usage
+import observer
+import store
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        self.t = t = verify_native_team.Team('test_retry')
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        result = t.create('development')
+        self.pid, t.tid = result['project'], result['task']
+        self.initial = result['dispatch']
+        self.created = store.snapshot(t.db)['projects'][0]['created_at']
+        self.cap = dict(models={'a':['low'], 'b':['high']}, parent='a', allow_model=True, allow_effort=True)
+
+    def view(self):
+        return observer.read(self.t.db, self.pid)['dispatch']
+
+    def save(self, value, scope='project', revision=None):
+        return agent_models.update(self.t.db, dict(project_id=self.pid, created_at=self.created,
+            scope=scope, revision=revision or self.view()['revision'], dispatch=value))
+
+    def plan(self, aid, cap=None, **kw):
+        return self.t.emit('agent.plan', assignment_id=aid, capabilities=cap or self.cap, **kw)['dispatch']
+
+    def start(self, aid, thread='/root/test', **kw):
+        result = self.t.emit('agent.start', assignment_id=aid, thread_id=thread, title=aid, role='test', **kw)
+        return dict(assignment_id=aid, thread_id=thread, expected_version=result['version'])
+
+    def test_default_project_global_revisions(self):
+        self.assertEqual(self.initial, self.view())
+        first = dict(model='b', reasoning_effort='inherit')
+        second = dict(model='auto', reasoning_effort='low')
+        self.save(first, 'global')
+        self.assertRaises(store.StoreError, self.save, second, revision=self.initial['revision'])
+        self.save(second)
+        other = self.t.project/'other'
+        other.mkdir()
+        self.assertEqual(dialogue.connection(str(other))['dispatch']['preference'], first)
+        self.assertEqual(dialogue.connection(str(self.t.project))['dispatch']['preference'], second)
+        pid = local_folder.register(self.t.db, dict(action='add', name='', root=str(other),
+            initial=dict(dispatch=None, repair=None)))['project']
+        self.assertEqual(observer.read(self.t.db, pid)['dispatch']['preference'], first)
+        self.assertEqual(self.save(None)['preference'], first)
+        self.assertEqual(self.save(first, 'global'), self.view())
+        self.assertRaises(store.StoreError, self.save, None, 'global')
+        self.assertRaises(store.StoreError, self.save, dict(first, reasoning_effort=False))
+
+    def test_condition_matches_replay_and_is_not_implicit(self):
+        request = dict(action='task.create', goal='offline')
+        rid = str(uuid4())
+        create = lambda data: dialogue.record_native(str(self.t.project), None, data, request_id=rid)
+        for value in (None, '', 'x'*101, 'a\nb', ' 带前置空格'):
+            self.assertRaises(store.StoreError, create, dict(request, condition=value))
+        tagged = dict(request, condition='v1')
+        first = create(tagged)
+        self.assertEqual(create(tagged)['task'], first['task'])
+        self.assertRaises(store.StoreError, create, request)
+        self.assertRaises(store.StoreError, create, dict(request, condition='v2'))
+        events = [e['evidence'] for e in store.snapshot(self.t.db)['events'] if e['kind']=='dialogue.native']
+        self.assertNotIn('condition', events[0])
+        self.assertEqual(events[1]['condition'], 'v1')
+
+    def test_strict_request_not_a_host_receipt(self):
+        self.save(dict(model='b', reasoning_effort='auto'))
+        self.assertRaises(store.StoreError, self.start, 'direct')
+        plan = self.plan('p', choice=dict(model='a', reasoning_effort='high'))
+        self.assertEqual(plan['spawn'], dict(model='b', reasoning_effort='high', fork_turns='none'))
+        self.assertEqual(self.view()['catalog']['models'], self.cap['models'])
+        self.assertRaises(store.StoreError, self.plan, 'p')
+        self.assertRaises(store.StoreError, self.start, 'p', fork_turns='none')
+        self.assertRaises(store.StoreError, self.start, 'p', model='a', reasoning='high', fork_turns='none')
+        self.assertFalse(store.snapshot(self.t.db)['tasks'][0]['assignments'])
+        self.start('p', model='b', reasoning='high', fork_turns='none')
+        data = store.snapshot(self.t.db)
+        self.assertEqual(data['tasks'][0]['assignments'][0]['model'], 'b')
+        self.assertEqual(next(e['evidence']['dispatch'] for e in data['events']
+                              if e['kind']=='assignment.create'), plan)
+        self.assertRaises(store.StoreError, self.t.emit, 'agent.failed', assignment_id='p', reason='refused')
+
+    def test_unsupported_block_and_user_override(self):
+        self.save(dict(model='b', reasoning_effort='high'))
+        for aid, cap in [('effort',dict(self.cap, allow_effort=False)), ('model',dict(self.cap, allow_model=False)),
+                         ('unknown',dict(self.cap, models={})), ('bad',dict(self.cap, models={'b':['low']}))]:
+            blocked = self.plan(aid, cap)
+            self.assertFalse(blocked['ready'] or blocked['spawn'])
+            self.assertTrue(blocked['reason'])
+            self.assertRaises(store.StoreError, self.start, aid)
+        self.assertFalse(self.plan('all', fork_turns='all')['ready'])
+        override = dict(model='a', reasoning_effort='low')
+        self.assertEqual(self.plan('user', override=override)['spawn'], dict(override, fork_turns='none'))
+        self.assertFalse(self.t.emit('agent.failed', assignment_id='user', reason='refused')['dispatch']['ready'])
+        self.assertRaises(store.StoreError, self.start, 'user', model='a', reasoning='low', fork_turns='none')
+        self.save(dict(model='inherit', reasoning_effort='inherit'))
+        self.assertEqual(self.plan('inherit', choice=override, fork_turns='all')['spawn'], dict(fork_turns='all'))
+        self.assertEqual(self.plan('one', override=dict(reasoning_effort='low'))['spawn'],
+                         dict(fork_turns='none', reasoning_effort='low'))
+        self.assertFalse(self.plan('no-parent',dict(self.cap, parent=None),override=dict(reasoning_effort='low'))['ready'])
+        events = store.snapshot(self.t.db)['events']
+        self.assertLess(sum(e['kind']==agent_models.CATALOG for e in events), sum(e['kind']=='dialogue.dispatch' for e in events))
+
+    def test_reuse_requires_matching_evidence_and_thread(self):
+        first = self.start('original')
+        self.assertRaises(store.StoreError, self.plan, 'active', reuse='original')
+        self.t.finish(first)
+        self.save(dict(model='b', reasoning_effort='high'))
+        self.assertFalse(self.plan('unknown', reuse='original')['ready'])
+        record = dict(turns=[dict(assignment='original')], route=dict(model='b', effort='high'))
+        store.apply(self.t.db, dict(action='event.record', project_id=self.pid, task_id=self.t.tid,
+            kind=native_usage.KIND, source=native_usage.SOURCE, evidence=dict(records=[record])))
+        plan = self.plan('next', reuse='original')
+        self.assertTrue(plan['ready'])
+        self.assertEqual(plan['thread'], first['thread_id'])
+        self.assertEqual(plan['spawn'], {})
+        self.assertRaises(store.StoreError, self.plan, 'pending', reuse='original')
+        self.assertRaises(store.StoreError, self.start, 'next', '/root/other', fork_turns='reuse')
+        self.t.finish(self.start('next', fork_turns='reuse'))
+        self.assertRaises(store.StoreError, self.plan, 'stale', reuse='original')
+
+    def test_budget_and_invalid_inputs(self):
+        self.assertFalse(self.plan('short', remaining=2, reserve=2)['ready'])
+        self.assertTrue(self.plan('ok', remaining=3, reserve=2)['ready'])
+        before = store.snapshot(self.t.db)
+        for fields in (dict(remaining=1), dict(reserve=0, remaining=True), dict(reserve=-1, remaining=1),
+                       dict(fork_turns='reuse'), dict(choice=dict(model='invalid id')), dict(cap={'test':'x'})):
+            self.assertRaises(store.StoreError, self.plan, 'invalid', **fields)
+        with patch.dict('os.environ', CODEX_THREAD_ID=str(uuid4())):
+            self.assertRaises(store.StoreError, self.plan, 'wrong-owner')
+        self.assertEqual(store.snapshot(self.t.db), before)
+        self.t.emit('task.transition', status='paused', expected_version=2, evidence='paused')
+        self.assertRaises(store.StoreError, self.plan, 'paused')
+
+    def test_unconfirmed_launch_blocks_closure(self):
+        self.t.tid = self.t.create('simple')['task']
+        self.assertFalse(self.plan('blocked', remaining=0, reserve=0)['ready'])
+        self.assertTrue(self.plan('pending')['ready'])
+        self.assertRaises(store.StoreError, self.t.close)
+        team = dialogue.connection(str(self.t.project))['tasks'][0]['team']
+        self.assertEqual(team['awaiting'], ['pending'])
+        self.t.emit('agent.failed', assignment_id='pending', reason='refused')
+        self.assertEqual(self.t.close()['status'], 'completed')
+
+
+if __name__ == '__main__':
+    unittest.main()

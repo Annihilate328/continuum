@@ -56,12 +56,15 @@ def _local(db, links, selected):
         db, include_results=False, project_id=pid)
 
 
-def snapshot(path, *, links=False, selected=None):
+def snapshot(path, *, links=False, selected=None, agents=False):
     if path.is_file():
         with closing(store._connect(path, readonly=True)) as db:
             db.execute('BEGIN')
             if store._schema(db):
-                return _local(db, links, selected)
+                data, runs = _local(db, links, selected)
+                if agents:
+                    data['shared'] = operations.shared_owners(data, db)
+                return data, runs
     return dict(projects=[], tasks=[], flows=[], queue=[], events=[]), []
 
 
@@ -272,6 +275,7 @@ def _operations(project, data, runs, pid):
     for event in events:
         if event['project_id'] == pid:
             histories[event['task_id']].append(event)
+    project['collaborationAdvice'] = team_insights.recommend(project['ops'])
     for row in project['ops']:
         view = context_view(histories[row['id']])
         # Expose only the meter fields. Never copy transfer payloads to the dashboard.
@@ -312,10 +316,10 @@ def _attach_session_models(item, models):
     for row in item['ops']:
         scope = (item['id'], row['id'])
         if row['owner'] and not row['ownerModel']:
-            row['ownerSessionModel'] = models.get((*scope, '', row['owner'], row['started']))
+            row['ownerSessionModel'] = row.get('ownerSessionModel') or models.get((*scope, '', row['owner'], row['started']))
         for agent in row['agents']:
             if agent['thread'] and not agent['model'] and agent['collaboration'] == '原生协作':
-                agent['sessionModel'] = models.get((*scope, agent['id'], agent['thread'], agent['started']))
+                agent['sessionModel'] = agent.get('sessionModel') or models.get((*scope, agent['id'], agent['thread'], agent['started']))
         operations._relation_models(row)
 
 
@@ -331,6 +335,7 @@ def _source_paused(db, linked, foreign):
 def operations_view(path):
     """One local snapshot and at most one read per linked project, with no host polling."""
     data, runs = snapshot(path, links=True)
+    data['shared'] = operations.shared_owners(data)
     session_models = _session_models(path)
     projects, trash = [], []
     for item in data['projects']:
@@ -346,6 +351,7 @@ def operations_view(path):
         try:
             with project_links.source(path, item['root'], item['runtime'], item) as (db, foreign):
                 linked, work = project_links.records(db, foreign)
+                linked['shared'] = operations.shared_owners(linked, db)
                 item['sourcePaused'] = _source_paused(db, linked, foreign)
             _operations(item, linked, work, foreign['id'])
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
@@ -354,11 +360,12 @@ def operations_view(path):
     return dict(projects=projects, trash=trash, tasks=[], detail=None, ledger=str(path),
                 control=control, paused=control['paused'], roles=agent_models.ROLES, channels=oversight.CHANNELS,
                 initial=dict(models=contract.DEFAULTS, context=agent_models.DEFAULT_CONTEXT,
+                             dispatch=agent_models.dispatch(data['events'], None),
                              repair=retry_policy.preferences(oversight._DisplayEvents(data['events']), None)))
 
 
 def read(path, pid=None, tid=None, *, home=False, agents=False):
-    data, runs = snapshot(path, links=True, selected=None if home else (pid or ''))
+    data, runs = snapshot(path, links=True, selected=None if home else (pid or ''), agents=agents)
     events = oversight._DisplayEvents(data['events'])
     projects, trash = [], []
     for item in data['projects']:
@@ -366,6 +373,7 @@ def read(path, pid=None, tid=None, *, home=False, agents=False):
     response = dict(projects=projects, trash=trash, tasks=[], detail=None, roles=agent_models.ROLES, ledger=str(path),
                     channels=oversight.CHANNELS, paused=oversight.global_hold(events)['paused'])
     response['initial'] = dict(models=contract.DEFAULTS, context=agent_models.DEFAULT_CONTEXT,
+                               dispatch=agent_models.dispatch(events, None),
                                repair=retry_policy.preferences(events, None))
     if home:
         for project in projects:
@@ -406,6 +414,7 @@ def _view(path, data, runs, response, project, tid, *, summary=False, agents=Fal
             with project_links.source(path, project['root'], project['runtime'], project) as (db, foreign):
                 data, runs = project_links.records(db, foreign)
                 if agents:
+                    data['shared'] = operations.shared_owners(data, db)
                     project['sourcePaused'] = _source_paused(db, data, foreign)
             return render(foreign['id'], data, runs)
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError):
@@ -437,6 +446,7 @@ def context_view(history):
 def project_view(data, runs, response, pid, tid, *, summary=False):
     events = oversight._DisplayEvents(data['events'])
     response = dict(response, tasks=[], preference=agent_models.selection(events, pid),
+                    dispatch=agent_models.dispatch(events, pid, catalog=True),
                     repair=retry_policy.preferences(events, pid),
                     policy=agent_models.selection(events, pid, agent_models.CONTEXT))
     response.update(context_view(e for e in events if e['project_id']==pid))

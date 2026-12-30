@@ -49,7 +49,7 @@ EXTRA = ((), ('desktop/windows/Continuum.cs', 'desktop/windows/verify_desktop.py
 RELATED = (
     (
         ('desktop/live',
-         'app.js decision_view.js home_approvals.py chat_host.py schedule_export.py '
+         'app.js decision_view.js home_approvals.py native_usage.py schedule_export.py '
          'receipt_export.py resource_pool.py team_load.py resources.py wait_metrics.py '
          'tracking_state.py share_monitor.py project_inventory.py tests/verify_issue_view.py '
          'tests/verify_links.py tests/verify_native_team.py tests/verify_work_profile.py '

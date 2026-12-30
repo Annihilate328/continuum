@@ -1,4 +1,4 @@
-"""Exercise the combined archive with disposable 1.3 records, no real service or hook."""
+"""Exercise the combined archive with disposable 1.3/1.4 records, no real service or hook."""
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
@@ -18,9 +18,12 @@ sys.path.insert(0, str(ROOT/'tests'))
 from compare_14 import baseline, LIVE, ENTRY
 
 
-def verify(tmp, archive):
+def verify(tmp, archive, tag):
     old, media, home, project = (tmp/n for n in ('旧版','新包','固定入口','隔离项目'))
-    baseline(old)
+    if tag == 'v1.3':
+        baseline(old)
+    else:
+        baseline(old, tag, '98e65272428bb24c138128b9dbe7930e8e31a7b0')
     project.mkdir()
     with ZipFile(archive) as package:
         names = package.namelist()
@@ -56,7 +59,7 @@ def verify(tmp, archive):
     real = socket.socket
     class Isolated(real):
         def bind(self, addr):
-            assert addr == ('127.0.0.1',18769)
+            assert addr == ('127.0.0.1',18775)
             return super().bind(('127.0.0.1',0))
     def deploy(*args, **kw):
         with patch.object(setup.socket, 'socket', Isolated):
@@ -68,8 +71,23 @@ def verify(tmp, archive):
             return
         raise AssertionError('should have refused')
     fresh = tmp/'空安装'
+    blocked(lambda: deploy(fresh, upgrade=True))
     deploy(fresh)
+    blocked(lambda: deploy(fresh))
+    blocked(lambda: deploy(fresh/'nested'))
+    blocked(lambda: deploy(fresh/'records'/'nested'))
     assert call(fresh/setup.APP/LIVE/'launch.py',['--continuity'])['items']==[]
+    # A matching 1.4 program/data pair is still not a valid trial binding.
+    initial = (fresh/'records/live/control.db').read_bytes()
+    for slot in (fresh/setup.APP, fresh/'records'):
+        (slot/'.binding').write_bytes(b'a'*32)
+    blocked(lambda: deploy(fresh, upgrade=True))
+    call(fresh/setup.APP/LIVE/'launch.py',['--continuity'],refuse=True)
+    assert (fresh/'records/live/control.db').read_bytes() == initial
+    assert launch.PORT == setup.ws.PORT == 18775 and setup.VERSION == '1.5'
+    with patch.object(launch.server, 'LocalServer') as listener:
+        blocked(lambda: launch.server.make_server(tmp/'blocked.db',18769))
+        listener.assert_not_called()
     blocked(lambda: deploy(home,backup=(folder,'0'*64)))
     assert not home.exists()
     backup = (folder,snapshot['sha256'])
@@ -113,7 +131,7 @@ print(json.dumps(True))'''
     # Distinguish releases by the quick guide, with its matching manifest.
     guide=media/'快速开始.txt'
     guide.write_bytes(guide.read_bytes()+b'\r\n')
-    blocked(lambda: deploy(home))
+    blocked(lambda: deploy(home, upgrade=True))
     index=media/setup.INDEX
     obj=json.loads(index.read_bytes())
     obj['files'][guide.name]=sha256(guide.read_bytes()).hexdigest()
@@ -127,10 +145,10 @@ print(json.dumps(True))'''
         return rename(path,target)
     prior=ledger.read_bytes()
     with patch.object(Path,'rename',fail):
-        blocked(lambda: deploy(home))
+        blocked(lambda: deploy(home, upgrade=True))
     assert injected and (app/guide.name).read_bytes()!=guide.read_bytes()
     replay()
-    saved=deploy(home)['rollback']
+    saved=deploy(home,upgrade=True)['rollback']
     connect(home/saved,refuse=True)
     assert (app/guide.name).read_bytes()==guide.read_bytes()
     replay()
@@ -164,17 +182,21 @@ print(json.dumps(True))'''
         thread=Thread(target=http.serve_forever,daemon=True)
         thread.start()
         try:
-            for field, value in [('workspace','other'),('version','1.3')]:
+            for field, value in [('workspace','other'),('version','1.4')]:
                 http.info=dict(launch.maintenance.identity(),**{field:value})
                 assert launch.inspect_endpoint(http.server_port)==('occupied',field)
         finally:
             http.shutdown()
             thread.join()
-    print('Fresh install, migration, hash mismatch, original request, slot failure, rollback, interruption, service conflicts OK')
+    print(tag, 'Fresh trial, stable binding refused, migration, hash mismatch, original request, slot failure, rollback, interruption, service conflicts OK')
 
 
 if __name__ == '__main__':
     if not __debug__ or os.name!='nt':
         raise SystemExit('Run with Windows and assertions enabled')
-    with TemporaryDirectory() as tmp:
-        verify(Path(tmp).resolve(),Path(sys.argv[1]).resolve())
+    if len(sys.argv)==2:
+        for tag in ('v1.3','v1.4'):
+            subprocess.run([sys.executable,'-I','-B','-X','utf8',__file__,sys.argv[1],tag],check=True)
+    else:
+        with TemporaryDirectory() as tmp:
+            verify(Path(tmp).resolve(),Path(sys.argv[1]).resolve(),sys.argv[2])

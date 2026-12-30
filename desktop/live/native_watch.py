@@ -98,6 +98,24 @@ def state_reader(path):
         raise
 
 
+def child_project(db, expected, actual, tid, parent, agent):
+    """A native child can omit the project. Require a second, exact host lineage proof."""
+    if actual == expected:
+        return True
+    if actual is not None or not uuid(expected):
+        return False
+    try:
+        return bool(db.execute("""SELECT 1 FROM threads WHERE id=? AND json_valid(source)
+            AND json_extract(source,'$.subagent.thread_spawn.parent_thread_id')=?
+            AND json_extract(source,'$.subagent.thread_spawn.agent_path')=?
+            AND json_extract(source,'$.subagent.thread_spawn.depth')=?
+            AND json_type(source,'$.subagent.thread_spawn.depth')='integer'
+            AND (SELECT COUNT(*) FROM thread_spawn_edges WHERE child_thread_id=?)=1""",
+            (tid, parent, agent, agent.count('/')-1, tid)).fetchone())
+    except sqlite3.Error:
+        return False  # Older metadata schemas lack the independent source record.
+
+
 def branches(path, owner, root, since, now):
     """Follow only proven edges, never infer a parent from a name, order or project."""
     if not uuid(owner) or not root or now < since:
@@ -125,11 +143,12 @@ def branches(path, owner, root, since, now):
                 if i >= MAX_AGENTS or len(found) >= MAX_AGENTS:
                     truncated = True
                     break
-                if (not uuid(tid) or tid in tree or root_key(cwd) != root or project_id != lead[1]
+                if (not uuid(tid) or tid in tree or root_key(cwd) != root
                         or type(created) is not int or type(updated) is not int
                         or edge not in ('open','closed') or archived not in (0,1)
                         or not isinstance(agent,str) or len(agent)>255 or not PATH.fullmatch(agent)
-                        or agent.rpartition('/')[0] != prefix):
+                        or agent.rpartition('/')[0] != prefix
+                        or not child_project(db, lead[1], project_id, tid, parent, agent)):
                     continue
                 tree[tid] = (agent,created)
                 stack.append(tid)

@@ -129,7 +129,7 @@ def _classify(db, task, events, held, paused, now):
         if 'creation.stop' in kinds or 'creation.reject' in kinds:
             return decision('pending', '文件任务已停写或退回', '核对原稿与返工条件，不重新制作。')
         if 'creation.candidate' in kinds:
-            return decision('resumable', '已保存候选记录', '在当前主控按原编号核对候选、验收和预算。')
+            return decision('pending', '旧文件候选仅供核对', '核对候选、验收与保存回执。未结案的工作留在 1.4 原环境按原编号收尾。')
         return decision('pending', '制作结果未完整登记', '核对原工具及回合回执，不重新发起制作。')
     if task['jobs']:
         if all(j['stage'] == 'unsent' for j in task['jobs']):

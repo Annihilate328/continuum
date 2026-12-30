@@ -6,7 +6,7 @@ const esc = value => String(value ?? '').replace(/[<>&"']/g, c => ({
 })[c]);
 const {icon} = Visual;
 const models = {'gpt-6.2-sol': 'GPT-6.2 Sol', 'gpt-6.3-astra': 'GPT-6.3 Astra'};
-const label = id => esc(models[id] || id || '未指定');
+const label = id => esc(Object.hasOwn(models,id) ? models[id] : id || '未指定');
 const modelReport = (id, effort) => label(id) + (effort ? ' ' + esc(effort === 'high' ? 'High' : effort) : '');
 const statusText = {
   running:'进行中', executing:'执行中', queued:'排队中', starting:'启动中', open:'待开始', pending:'待验收',
@@ -646,7 +646,7 @@ function displaySection(force) {
   $('path').hidden = home || room;
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
-  document.title = [pageNames[section],p?.name,'Continuum 1.4'].filter(Boolean).join(' · ');
+  document.title = [pageNames[section],p?.name,'Continuum 1.5 试用版'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));
@@ -666,8 +666,8 @@ function displaySection(force) {
   else if (section==='overview' && p && !error) update('overview',overview(state.tasks));
   else if (section==='settings' && p && !error) {
     const rule = state.repair?.repair, pref = contextSummary(state);
-    const descriptions = {models: Object.entries(state.preference?.models || {}).map(([k,v])=>esc(state.roles[k])+' · '+label(v)).join('　'),
-      editRepair:rule && `${state.repair.inherited ? '继承全局' : '项目独立'} · 自检 ${rule.checks} 次 · ${rule.turns} 个子回合 · 失败 ${rule.pause} 次暂停`,
+    const descriptions = {models: state.dispatch && dispatchSummary(state.dispatch),
+      editRepair:rule && `${state.repair.inherited ? '继承全局' : '项目独立'} · 连续失败 ${rule.after} 次评审 · 累计 ${rule.pause} 次暂停`,
       context:pref && esc(pref) +
         (state.lastReading?.window ? ' · 历史读数 '+(100*state.lastReading.used/state.lastReading.window).toFixed(1)+'%' : '')};
     for (const [id,title,glyph] of [['models','Agent 模型','models'],['editRepair','纠错策略','sliders'],['context','上下文与交接','context']]) {
@@ -989,7 +989,7 @@ const folderAction = cmd => request('project-records', cmd);
 const openFolder = (p, receipt=0) => act(() => folderAction({action:'open', ...identity(p), receipt}));
 
 function addProject() {
-  const {initial,roles,channels}=state;
+  const {initial}=state;
   const pathField = (id,title,hint)=>`<label class="field">${title}<span class="pick">
     <input required id="${id}" placeholder="${hint}" autocomplete="off"><button type="button" data-choose="${id}">${icon('folder',16)}选择目录</button></span></label>`;
   modal('添加项目',`<div id="setup">
@@ -999,13 +999,14 @@ function addProject() {
     <div id="linkFields" hidden>${pathField('runtime','对应的安装目录','含 records/live/control.db 的目录')}
       <p class="muted">只读取匹配的记录和已验收文件，沿用原项目设置。</p></div>
     <div id="localHelp"><h3>初始协作设置</h3>
-      <details open><summary>${icon('models')} Agent 模型</summary><div class="modelGrid">${modelFields(roles,channels,initial.models)}</div></details>
+      <details open><summary>${icon('models')} Agent 模型</summary><div id="initialDispatch"></div></details>
       <details><summary>${icon('context')} 上下文与交接 <small id="modeSummary"></small></summary>${contextFields(initial.context,true)}</details>
       <details><summary>${icon('sliders')} 纠错策略 <small id="repairSummary"></small></summary><div id="initialRepair"></div></details>
       <p class="muted">仅保存新项目偏好。重复添加保留原设置。调用 Skill 时默认监测上下文并提醒，建聊需单独授权。</p>
     </div></div><div class="actions"><button class="primary" id="register">添加项目</button></div>`);
+  const dispatch=settings(initial,true);
   const context=bindContext(initial.context);
-  const repair=repairSettings({channels,repair:initial.repair},true);
+  const repair=repairSettings(initial,true);
   $('link').onchange = () => {
     const linked = $('link').checked;
     $('linkFields').hidden = !linked;
@@ -1030,7 +1031,7 @@ function addProject() {
       }
     }
     const action = linked ? {action:'link', runtime:$('runtime').value} :
-      {action:'add',initial:{models:selectedModels(),context:context(),repair:repair()}};
+      {action:'add',initial:{dispatch:dispatch(),context:context(),repair:repair()}};
     const {project,existing} = await folderAction({...action,root:$('root').value,name:$('alias').value});
     $('modal').close();
     notify(existing?'项目已存在，保留原设置':linked?'已关联只读项目':'已添加项目');
@@ -1045,15 +1046,15 @@ function saveSettings(project, fields, message) {
     } catch (error) {
       if (error.status !== 409) throw error;
       const latest = await projectView(project);
-      const key = fields.scope ? 'repair' : fields.models ? 'preference' : 'policy';
+      const key = 'dispatch' in fields ? 'dispatch' : fields.scope ? 'repair' : 'policy';
       const pref = latest[key], global = fields.scope === 'global';
-      const actual = fields.scope ? global ? pref.shared : pref.repair : pref.models || pref.context;
-      const draft = fields.scope ? fields.repair ?? pref.shared : fields.models || fields.context;
+      const actual = global ? pref.shared : pref.preference || pref.repair || pref.context;
+      const draft = fields.scope ? fields[key] ?? pref.shared : fields.context;
       const names = {...latest.roles, mode:'方式', warn:'提醒阈值', at:'交接阈值', checks:'自检上限', turns:'总预算',
-        minutes:'时限', after:'评审阈值', pause:'暂停阈值', audits:'评审上限', model:'评审模型', early:'提前评审'};
+        minutes:'时限', after:'评审阈值', pause:'暂停阈值', audits:'评审上限', model:'模型', reasoning_effort:'推理强度', early:'提前评审'};
       const diff = Object.keys(actual).filter(k => actual[k] !== draft[k]).map(k =>
         `<li>${esc(names[k] || k)}　${esc(actual[k])} → ${esc(draft[k])}</li>`);
-      if (fields.scope === 'project' && pref.inherited !== (fields.repair === null))
+      if (fields.scope === 'project' && pref.inherited !== (fields[key] === null))
         diff.unshift(`<li>继承全局　${pref.inherited ? '是 → 否' : '否 → 是'}</li>`);
       const box = $('error');
       box.hidden = false;
@@ -1061,8 +1062,8 @@ function saveSettings(project, fields, message) {
         <ul>${diff.join('')}</ul><div class="row"><button id="reloadPref">载入最新值</button>
         ${diff.length ? '<button id="applyDraft">按所示草稿保存</button>' : ''}</div>`;
       $('reloadPref').onclick = () => {
-        ({repair:repairSettings, preference:settings, policy:contextSettings})[key](latest);
-        if (global) { $('repairScope').value = 'global'; $('repairScope').onchange(); }
+        ({repair:repairSettings, dispatch:settings, policy:contextSettings})[key](latest);
+        if (global) { $(key+'Scope').value = 'global'; $(key+'Scope').onchange(); }
       };
       if ($('applyDraft')) $('applyDraft').onclick = () => saveSettings(project,{...fields,revision:pref.revision},message);
       box.scrollIntoView({block:'nearest'});
@@ -1138,15 +1139,9 @@ function lockSettings(view) {
   return true;
 }
 
-function modelFields(roles,channels,models) {
-  return Object.entries(roles).map(([role, title]) => `<label>${esc(title)}
-      <select data-role="${esc(role)}">${channels.map(model =>
-        `<option value="${esc(model)}" ${model === models[role] ? 'selected' : ''}>${label(model)} High</option>`
-      ).join('')}</select></label>`).join('');
-}
-
-function selectedModels() {
-  return Object.fromEntries([...$('content').querySelectorAll('[data-role]')].map(s => [s.dataset.role, s.value]));
+function dispatchSummary({preference,inherited}) {
+  const show=v=>v==='inherit'?'继承':v==='auto'?'智能':label(v);
+  return `${inherited?'全局默认':'项目独立'} · 模型 ${show(preference.model)} · 推理 ${show(preference.reasoning_effort)}`;
 }
 
 function modelAdvice(view) {
@@ -1170,22 +1165,75 @@ function modelAdvice(view) {
     '<p>制作看两项检查都通过的比例。测试和验收看两项结论的一致率，一致仍可能出错。耗时和扣除缓存后的 Token 取中位数。三项均不差且至少一项领先、其他可比组无冲突才建议。任务难度仍可能有差异。</p></details></section>';
 }
 
-function settings(view=state) {
-  const project = choice(view), pref = view.preference;
-  modal('Agent 模型', `<p><strong>${esc(project.name)}</strong> · 下一次对话协作</p>
-    <p>本次正在运行的任务保持原模型。已有对话的主控由宿主决定。用户单独指定的模型优先。</p>` +
-    modelFields(view.roles,view.channels,pref.models) + modelAdvice(view) + `<p class="muted">偏好不代表套餐可用。任务详情按宿主回执显示实际模型。</p>
-      <div class="actions"><button class="primary" id="saveModels">保存偏好</button></div>`);
+function settings(view=state,initial=false) {
+  const project=initial?{name:'新项目'}:choice(view), {preference,shared,revision,inherited,catalog}=view.dispatch;
+  const fields={model:'模型', reasoning_effort:'推理强度'};
+  const html=`<div class="repair-scope">
+    <label ${initial?'hidden':''}>设置范围<select id="dispatchScope"><option value="project">项目 · ${esc(project.name)}</option><option value="global">全局默认</option></select></label>
+    <label id="inheritDispatchRow" class="check"><input type="checkbox" id="inheritDispatch">继承全局策略</label></div>
+    <div class="modelGrid">${Object.entries(fields).map(([key,title])=>`<div>
+      <label>${title}<select id="mode-${key}" data-role="${key}">
+        <option value="auto">智能</option><option value="inherit">继承宿主</option><option value="pin">严格指定</option>
+      </select></label>
+      <label class="field" hidden>指定${title}标识<input required id="pin-${key}" maxlength="96" list="list-${key}" autocomplete="off"></label>
+      <datalist id="list-${key}"></datalist></div>`).join('')}</div>
+    <p>只影响后续派发的原生子 Agent，当前主控保持不变。智能由主控按需选择，继承由宿主决定。当次用户要求优先。</p>
+    <p class="muted" id="dispatchHint"></p>`;
+  if (initial) $('initialDispatch').innerHTML=html;
+  else modal('Agent 模型', html + (Object.values(view.advice || {}).some(group=>group?.rows?.length)
+      ? '<details><summary>历史文件协作对照</summary>'+modelAdvice(view)+'</details>' : '') +
+    '<div class="actions"><button class="primary" id="saveModels">保存偏好</button></div>');
+  const scope=$('dispatchScope'), inherit=$('inheritDispatch'), keys=Object.keys(fields);
+  const drafts={project:preference,global:shared};
+  const pinned=k=>$('mode-'+k).value==='pin';
+  const value=k=>pinned(k)?$('pin-'+k).value.trim():$('mode-'+k).value;
+  const read=()=>Object.fromEntries(keys.map(k=>[k,value(k)]));
+  let current, linked;
+  function update() {
+    const options=catalog?.models||{}, model=value('model'), effort=value('reasoning_effort');
+    const target=model==='inherit'?catalog?.parent:model;
+    const levels=model==='auto'?new Set(Object.values(options).flat()):new Set(Object.hasOwn(options,target)?options[target]:[]);
+    for (const key of keys) {
+      const mode=$('mode-'+key), pin=$('pin-'+key);
+      mode.disabled=linked;
+      pin.closest('label').hidden=mode.value!=='pin';
+      pin.disabled=linked||mode.value!=='pin';
+      pin.setCustomValidity(!/^[a-zA-Z0-9][a-zA-Z0-9./_:+-]{0,95}$/.test(value(key)) || ['auto','inherit'].includes(value(key))?'请填写宿主提供的标识。':'');
+      const choices=key==='model'?(catalog?.allow_model?Object.keys(options):[]):catalog?.allow_effort?[...levels]:[];
+      $('list-'+key).innerHTML=choices.map(v=>`<option value="${esc(v)}"></option>`).join('');
+    }
+    const unsupported=(pinned('model')&&(!catalog?.allow_model||!Object.hasOwn(options,model))) ||
+      (pinned('reasoning_effort')&&(!catalog?.allow_effort||!levels.has(effort)));
+    $('dispatchHint').textContent=(catalog?'选项来自本项目 '+date(catalog.at)+' 的主控能力登记。':'首次派发时登记宿主能力后显示可选项，也可先填写标识。')+
+      (unsupported?'当前无法确认支持此指定。':'')+'每次派发前重新核对。设置不授予权限，指定无法满足时停止派发。';
+  }
+  inherit.checked=inherited;
+  scope.onchange=inherit.onchange=()=>{
+    if (current&&!linked) drafts[current]=read();
+    current=scope.value;
+    $('inheritDispatchRow').hidden=current==='global';
+    linked=current==='project'&&inherit.checked;
+    for (const [key,v] of Object.entries(linked?shared:drafts[current])) {
+      const mode=$('mode-'+key), pin=$('pin-'+key);
+      mode.value=['auto','inherit'].includes(v)?v:'pin';
+      pin.value=mode.value==='pin'?v:'';
+      mode.onchange=pin.oninput=update;
+    }
+    update();
+  };
+  scope.onchange();
+  const result=()=>linked?null:read();
+  if (initial) return result;
   if (lockSettings(view)) return;
-  $('saveModels').onclick = () => {
-    saveSettings(project, {revision:pref.revision, models:selectedModels()}, '模型偏好已保存');
+  $('saveModels').onclick=()=>{
+    for (const k of keys) if (!$('pin-'+k).reportValidity()) return;
+    saveSettings(project, {revision, scope:current, dispatch:result()}, '原生派发偏好已保存');
   };
 }
 
 function repairSettings(view, initial=false) {
   const p = initial ? {name:'新项目'} : choice(view), pref = view.repair;
-  const titles = {checks:'每回合自检上限', turns:'子回合总预算', minutes:'时限（分钟，0 不限）',
-    after:'连续失败几次后评审', audits:'评审上限（0 关闭）', pause:'累计失败几次后暂停'};
+  const titles = {minutes:'时限（分钟，0 不限）', after:'连续失败几次后评审', pause:'累计失败几次后暂停'};
   const number = key => {
     const [min,max] = pref.ranges[key];
     return `<label>${titles[key]}<input type="number" required name="${key}" min="${min}" max="${max}"></label>`;
@@ -1195,13 +1243,10 @@ function repairSettings(view, initial=false) {
     <label class="check" id="inheritRow"><input type="checkbox" id="inheritRepair">继承全局策略</label></div>
     <form id="repairForm"><div class="repair-body">
     <fieldset id="repairFields">
-      <section><h3>执行预算</h3>${number('checks')}${number('turns')}${number('minutes')}</section>
-      <section><h3>返工失败处理</h3>${number('after')}${number('pause')}${number('audits')}</section>
-      <label class="field">独立评审方式<select name="mode"><option value="auto">自动选择</option>
-        <option value="agent">附检查报告</option><option value="blind">独立分析，不附结论</option></select></label>
-      <label class="field">评审模型<select name="model"><option value="review">沿用独立验收模型</option>
-        ${view.channels.map(m=>`<option value="${esc(m)}">${label(m)} High</option>`).join('')}</select></label>
-      <label class="check"><input name="early" type="checkbox">重复提交失败稿时提前评审，无评审余量则暂停</label>
+      <section>${number('after')}${number('pause')}</section>
+      <section>${number('minutes')}
+        <label class="field">独立评审方式<select name="mode"><option value="auto">自动选择</option>
+          <option value="agent">附检查报告</option><option value="blind">独立分析，不附结论</option></select></label></section>
     </fieldset>
     <p id="repairHint" role="status"></p>
     <p class="muted" id="repairApplies"></p></div>
@@ -1214,33 +1259,32 @@ function repairSettings(view, initial=false) {
   const form = $('repairForm'), scope = $('repairScope'), inherit = $('inheritRepair');
   const control = k => form.elements.namedItem(k);
   const drafts = {project:pref.repair, global:pref.shared};
-  const values = () => Object.fromEntries(Object.keys(pref.defaults).map(k =>
-    [k, k === 'early' ? control(k).checked : control(k).value]));
+  const keys = [...Object.keys(titles),'mode'];
+  // Retain legacy file-work settings exactly; native work has no fixed turn count.
+  const values = () => ({...drafts[current],...Object.fromEntries(keys.map(k =>
+    [k,k==='mode'?control(k).value:control(k).valueAsNumber]))});
   let current;
   function update() {
     const linked = current === 'project' && inherit.checked;
     $('repairFields').disabled = linked;
-    if (initial) $('repairSummary').textContent=(linked?'继承全局':'项目独立')+' · '+control('turns').value+' 个子回合';
+    if (initial) $('repairSummary').textContent=(linked?'继承全局':'项目独立')+' · 累计失败 '+control('pause').value+' 次暂停';
     if ($('resetRepair')) $('resetRepair').disabled = linked;
     const n = k => Number(control(k).value);
-    const budget = 3 + 2*n('pause') + Math.min(n('audits'), Math.max(0,n('pause')-1));
-    const bad = n('audits') > 0 && n('after') >= n('pause');
+    const bad = n('after') >= n('pause');
     control('after').setCustomValidity(bad ? '请将评审阈值设在人工暂停之前。' : '');
-    if (!n('audits') && !control('after').validity.valid) control('after').value = pref.defaults.after;
-    for (const k of ['after','mode','model']) control(k).disabled = !n('audits');
     const invalid = Object.keys(titles).some(k => !control(k).validity.valid);
-    $('repairHint').classList.toggle('warning', invalid || budget > n('turns'));
+    $('repairHint').classList.toggle('warning', invalid);
     $('repairHint').textContent = bad ? '评审阈值需小于人工暂停阈值。' : invalid ? '请按字段范围填写整数。' :
-      `每稿测试一次、最后验收一次，预计最多需 ${budget} 个子回合。预算 ${n('turns')} 个${budget > n('turns') ? '，可能无法完成复测或验收。' : '。'}`;
+      '供原生主控判断何时复核、暂停。以用户上限为准，返工前预留复测和独立验收回合。';
     const other = current === 'global' ? 'project' : 'global';
     const unsaved = Object.keys(drafts[other]).some(k => String(drafts[other][k]) !== String((other === 'global' ? pref.shared : pref.repair)[k])) ||
       (other === 'project' && inherit.checked !== pref.inherited);
     $('repairApplies').textContent = (unsaved ? '另一范围有草稿，保存后仅保留当前范围。' : '') +
-      (!n('audits') && control('early').checked ? '评审已关闭，遇到重复失败稿将直接暂停。' : '') + (current === 'global' ? '适用于继承全局策略的项目。' :
+      (current === 'global' ? '适用于继承全局策略的项目。' :
       linked ? '继承已保存的全局策略。取消继承后可单独调整。' : '仅适用于当前项目。') + '保存只影响新任务，不增加权限或恢复已暂停的任务。';
   }
   function fill(values) {
-    for (const [k,v] of Object.entries(values)) control(k)[k === 'early' ? 'checked' : 'value'] = v;
+    for (const k of keys) control(k).value = values[k];
     update();
   }
   inherit.checked = pref.inherited;
@@ -1252,12 +1296,7 @@ function repairSettings(view, initial=false) {
   };
   form.oninput = update;
   scope.onchange();
-  const readRepair = () => {
-    if (current==='project' && inherit.checked) return null;
-    const repair=values();
-    for (const key of Object.keys(titles)) repair[key] = Number(repair[key]);
-    return repair;
-  };
+  const readRepair = () => current==='project' && inherit.checked ? null : values();
   if (initial) {
     form.onsubmit=e=>e.preventDefault();
     return readRepair;

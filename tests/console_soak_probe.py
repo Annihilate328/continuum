@@ -149,7 +149,7 @@ def probe():
             (root / ".continuum-demo").write_text(str(root), encoding="utf8")
             ledger = demo.build(root / "records/live/control.db", root)
             with server.make_server(ledger, 0) as service:
-                if service.server_port == 18769 or service.server_address[0] != "127.0.0.1":
+                if service.server_port in (18769, 18775) or service.server_address[0] != "127.0.0.1":
                     raise RuntimeError("unexpected bind")
                 service.review_only = True
                 thread = threading.Thread(target=service.serve_forever, daemon=True)

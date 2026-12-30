@@ -11,6 +11,9 @@ from pathlib import Path
 from oversight import require
 
 ROOT=Path(__file__).resolve().parents[2]
+VERSION = '1.5'
+PORT = 18775
+BINDING = b'trial-1.5-'
 MANAGED = ROOT.name.casefold() == 'continuum.app'
 DATA = (ROOT.parent if MANAGED else ROOT) / 'records'
 SCRATCH = DATA / 'live/work'
@@ -35,21 +38,28 @@ def safe(path,*,directory=False,limit=MAX_BYTES):
     return info
 
 
+def binding(slot, records):
+    """A trial never adopts the unprefixed binding of a stable installation."""
+    safe(slot, directory=True)
+    safe(records, directory=True)
+    for part in (slot, records):
+        safe(part / '.binding', limit=len(BINDING)+32)
+    key = (records / '.binding').read_bytes()
+    if (not re.fullmatch(re.escape(BINDING) + rb'[0-9a-f]{32}', key)
+            or (slot / '.binding').read_bytes() != key or os.path.lexists(slot / 'records')):
+        raise ValueError('程序与记录不属于同一试用安装。')
+    return key
+
+
 def check_binding():
     # An inactive slot or a copy without its original data must never open a new ledger.
     marker = ROOT / '.binding'
-    if not MANAGED and not os.path.lexists(marker):
+    if not MANAGED and not os.path.lexists(marker) and not os.path.lexists(DATA / '.binding'):
         return
     try:
-        if not MANAGED or os.path.lexists(ROOT / 'records'):
+        if not MANAGED:
             raise ValueError
-        safe(DATA, directory=True)
-        safe(marker, limit=2048)
-        safe(DATA / '.binding', limit=2048)
-        value = marker.read_bytes()
-        if (value != (DATA / '.binding').read_bytes()
-                or not re.fullmatch(rb'[0-9a-f]{32}', value)):
-            raise ValueError
+        binding(ROOT, DATA)
         safe(DATA / 'live', directory=True)
         safe(DATA / 'live/control.db', limit=1024**3)
         for ext in ('-wal','-shm','-journal'):

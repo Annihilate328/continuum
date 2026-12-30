@@ -12,9 +12,11 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 from zipfile import ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'live/tests'))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT/'desktop/live/tests'), str(ROOT/'tools')]
 from verify_portable import service
 import portable
+from package import read_inputs
 
 
 def unpack(program, skill, output):
@@ -33,13 +35,13 @@ def unpack(program, skill, output):
                 assert raw==manifest[name], name
         assert 'CONTINUUM_TEST_PORT'.encode('utf-16-le') not in package.read('Continuum.exe')
         package.extractall(output)
-    source = Path(__file__).resolve().parents[2] / 'skills'
+    source = read_inputs()
     with ZipFile(skill) as package:
-        assert len(package.namelist())==23 and len(set(package.namelist()))==23
+        assert package.namelist() == list(source)
         for name in package.namelist():
             parts = Path(name).parts
             assert parts[0]=='continuum' and not any(part.startswith('.') or ':' in part for part in parts)
-            assert package.read(name)==(source/name).read_bytes(), name
+            assert package.read(name) == source[name], name
         package.extractall(output/'skills')
 
 

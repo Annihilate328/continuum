@@ -16,17 +16,18 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: AssemblyTitle("Continuum")]
-[assembly: AssemblyProduct("Continuum")]
-[assembly: AssemblyDescription("Continuum 1.4")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
-[assembly: AssemblyInformationalVersion("1.4.0")]
+[assembly: AssemblyTitle("Continuum 1.5 试用版")]
+[assembly: AssemblyProduct("Continuum Trial")]
+[assembly: AssemblyDescription("Continuum 1.5 试用版")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
+[assembly: AssemblyInformationalVersion("1.5.0-trial")]
 
 internal static class Desktop
 {
     internal static readonly string Root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\');
-    internal static int Port = 18769;
+    internal const int TrialPort = 18775;
+    internal static int Port = TrialPort;
     internal static bool Demo;
     internal static string Address { get { return "http://127.0.0.1:" + Port + "/"; } }
     internal static string Workspace
@@ -42,19 +43,28 @@ internal static class Desktop
     [DllImport("user32.dll")]
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+
+    internal static bool IsTestPort(int port)
+    {
+        return port > 1024 && port <= 65535 && port != TrialPort && port != 18769;
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
         try
         {
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) {}
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID("Continuum.Trial.1.5"));
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length != 0)
             {
                 int port;
                 if (args.Length != 2 || args[0] != "--demo" || !int.TryParse(args[1], out port)
-                    || port == 18769 || port < 1025 || port > 65535)
+                    || !IsTestPort(port))
                     throw new Exception("演示参数无效。");
                 byte[] expected = Encoding.UTF8.GetBytes(Root);
                 foreach (string marker in new [] {".desktop-probe", ".continuum-demo"})
@@ -73,10 +83,10 @@ internal static class Desktop
             if (!Demo)
             {
                 Port = int.Parse(Environment.GetEnvironmentVariable("CONTINUUM_TEST_PORT"));
-                if (Port == 18769 || Port <= 1024 || Port >= 65536) throw new Exception("测试端口无效。");
+                if (!IsTestPort(Port)) throw new Exception("测试端口无效。");
             }
 #endif
-            string key = @"Local\Continuum-Desktop-" + Workspace + (Demo ? "-demo-" + Port : "");
+            string key = @"Local\Continuum-Trial-1.5-" + Workspace + (Demo ? "-demo-" + Port : "");
             bool first;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-show"))
             using (var mutex = new Mutex(false, key, out first))
@@ -164,7 +174,7 @@ internal static class Desktop
     private static bool Identity(Dictionary<string, object> response)
     {
         return (string)response["workspace"] == Workspace && (string)response["service"] == "Continuum"
-            && (int)response["api"] == 15;
+            && (int)response["api"] == 15 && (string)response["version"] == "1.5";
     }
 
     internal static bool Available()
@@ -202,7 +212,7 @@ internal sealed partial class Workbench : Form
 
     internal Workbench(EventWaitHandle signal)
     {
-        Text = Desktop.Demo ? "Continuum 1.4 · 演示工作台" : "Continuum 1.4 · 工作台";
+        Text = "Continuum 1.5 试用版 · " + (Desktop.Demo ? "演示工作台" : "工作台");
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -295,9 +305,14 @@ internal sealed partial class Workbench : Form
     {
         if (String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()))
             throw new Exception("未检测到 WebView2 Runtime。");
+        if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER")))
+            throw new Exception("检测到外部窗口缓存设置，无法确认试用版缓存隔离。");
+        // Validate the installed slot and its records before creating any cache.
+        started = await Task.Run(() => Desktop.Start());
+        if (IsDisposed) return;
         string profile = String.Equals(Path.GetFileName(Desktop.Root), "Continuum.app", StringComparison.OrdinalIgnoreCase)
             ? Path.GetDirectoryName(Desktop.Root) : Desktop.Root;
-        foreach (var name in new [] {"records", "window"}) {
+        foreach (var name in new [] {"records", "window", "Trial-1.5"}) {
             profile = Path.Combine(profile, name);
             if ((Directory.CreateDirectory(profile).Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new Exception("窗口缓存目录不能是链接，请核对工作区。");
@@ -343,8 +358,6 @@ internal sealed partial class Workbench : Form
             }
         };
         core.ProcessFailed += (s,e) => { status.Text = "界面进程异常。请重新打开窗口，核实任务状态后继续。"; };
-        started = await Task.Run(() => Desktop.Start());
-        if (IsDisposed) return;
         connected = true;
         status.Text = (started ? "本机查看服务已启动" : "已复用本机查看服务") +
             "   ·   服务可能被其他窗口使用，关闭窗口会保留服务和任务。";

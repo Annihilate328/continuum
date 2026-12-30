@@ -1,6 +1,5 @@
 """Real repository documents and code in disposable folders. No jobs or artificial receipts."""
 from pathlib import Path
-from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import patch
 import json
@@ -12,11 +11,7 @@ import creation
 import creation_check
 import creation_versions as versions
 import creation_contract as contract
-import chat_host
-import dialogue
-import dialogue_relay
 import project_tests
-from dialogue import arguments, next_checks, revision_reason
 
 
 def self_check(rows):
@@ -108,23 +103,6 @@ def projections(rows, manifest):
     old = contract.assignment('test', name, stages)
     assert '共享模拟对象' not in old and contract.encode(joins) not in old
 
-    session = object.__new__(dialogue.Session)
-    session.owner, session.turn, session.host = html, name, True
-    def preview(reuse=True, excerpt=text[:8192]):
-        item = dict(name=name, excerpt=excerpt, truncated=True)
-        session._remember(dict(text=[item]), reuse=reuse)
-        return item
-    assert preview()['excerpt'] and preview()['same_prefix_chars'] == 8192
-    assert preview(False)['excerpt'] and preview(excerpt=text[1:8193])['excerpt']
-    assert preview()['excerpt']
-    session.turn = html
-    assert preview()['excerpt']
-    session.owner = name
-    assert preview()['excerpt']
-    session.host = False
-    assert preview()['excerpt']
-
-
 def repair(first, second):
     """Exercise feedback projection separately from the immutable checks."""
     previous = dict(manifest=first, digest=contract.stamp(first))
@@ -162,21 +140,6 @@ def repair(first, second):
     assert contract.findings(full)['test']['previous'] == previous
     assert 'older detail' not in contract.encode(contract.findings(full, compact=True))
     assert contract.findings(full, compact=True)['test']['evidence'] == report['evidence']
-    schema = next(t['inputSchema'] for t in chat_host.specs(None) if t['name'] == 'revise_files')
-    assert 'focus' in schema['properties'] and not schema['required']
-    for args in ({}, {'focus': ''}, {'focus': ' '}):
-        arguments('revise_files', args)
-        blocked(revision_reason, steps, args)
-        blocked(revision_reason, dict(steps, test=dict(report, verdict='pass')), args)
-        blocked(revision_reason, dict(steps, verification=dict(run, passed=False)), args)
-        failed = dict(run, passed=False, digest=current['digest'], exit_code=1)
-        blocked(revision_reason, dict(steps, verification=failed), args)
-        assert not revision_reason(dict(steps, verification=dict(failed, outcome='failed')), args)
-        for role in ('test', 'review'):
-            assert not revision_reason(dict(steps, **{role: report}), args)
-    for args in ({'focus': None}, {'focus': '\0'}, {'focus': goal * 32769}, {'summary': goal}):
-        blocked(arguments, 'revise_files', args)
-    assert revision_reason(steps, dict(focus=goal)) == dict(focus=goal)
     without = {k: v for k,v in feedback.items() if k != 'focus'}
     prompt = contract.assignment('build', goal, dict(steps, start=dict(start, feedback=without)))
     assert '"focus":' not in prompt and contract.encode(report) in prompt
@@ -185,60 +148,6 @@ def repair(first, second):
         legacy = dict(steps, start=dict(start, contract=version))
         assert contract.encode(run) in contract.assignment('build', goal, legacy)
         assert ('previous/' in contract.check_context(legacy)) == (version == 4)
-
-
-def views(first, second, rows, edited):
-    """Both entry points share the projection. A fresh reader gets both versions."""
-    prior = dict(manifest=first, digest=contract.stamp(first), uid=contract.stamp(first)[:20])
-    current = dict(manifest=second, digest=contract.stamp(second), uid=contract.stamp(second)[:20])
-    session = object.__new__(dialogue.Session)
-    session.group = dict(feedback=dict(candidate=prior))
-    session.owner, session.turn, session.task = first[0]['name'], first[1]['name'], first[2]['name']
-    session.fix = session.save = True
-    run = dict(digest=current['digest'], runner='unittest', passed=True, evidence=contract.encode(second))
-    steps = dict(start=session.group, candidate=current, verification=run)
-    session._state = lambda db, *, observed=None: (steps, 2, edited)
-    seen = (session.owner, session.turn, prior['digest'])
-    with patch.object(dialogue.jobs, '_transaction', return_value=nullcontext()), \
-            patch.object(creation, '_task_jobs', return_value=[]), patch.object(creation, '_output', return_value=rows):
-        for host, marker, revised in ((False, seen, True), (True, None, True), (True, seen, False),
-                                      (True, seen[::-1], True), (True, seen, True)):
-            session.host, session.presented = host, marker
-            view = session.inspect(revised=revised)
-            assert ('text' not in view['previous']) == (host and marker == seen and revised)
-            assert 'evidence' not in view['verification'] and run['evidence']
-            assert json.loads(chat_host.content(view)[0]['text'])['verification'] == view['verification']
-        steps['verification'] = dict(run, passed=False)
-        assert session.inspect(checks_only=True)['verification'] == steps['verification']
-        session.group.update(contract=contract.CURRENT, feedback=dict(candidate=prior, digest=prior['digest']))
-        session.presented, session.presented_rows = seen, rows
-        delta = session.inspect(revised=True, generated=True)
-        assert delta['compared_to'] == prior['digest'] and delta['removed'] == [rows[-1]['name']]
-        assert 'text' not in delta['previous']
-        for key in ('owner', 'turn', 'host'):
-            original = getattr(session, key)
-            session.presented, session.presented_rows = seen, rows
-            setattr(session, key, False if key == 'host' else 'next')
-            full = session.inspect(revised=True, generated=True)
-            assert 'compared_to' not in full and full['previous']['text'] and full['line_changes']
-            setattr(session, key, original)
-        assert session.inspect()['previous']['text']
-
-    session.group = dict(uid=current['uid'])
-    issue = dict(test=dict(verdict='revise', evidence=run['evidence']), start=session.group, candidate=current)
-    assert 'revise_files({})' in session._view(issue, 3, None)['next']
-    session.frozen = False
-    session.server = SimpleNamespace(db=None)
-    session._state = lambda db, *, observed=None: (dict(start=session.group, candidate=current), 3, rows)
-    watch = dialogue_relay.Watch(session, {}, True, None)
-    with patch.object(dialogue.jobs, '_transaction', return_value=nullcontext()), \
-            patch.object(creation, '_turn') as dispatch:
-        assert watch.transfer(session, 'revise_files', {}) is None
-        with patch.object(dialogue.dispatch_queue, 'data_in', return_value={}):
-            assert watch.transfer(session, 'revise_files', dict(focus=run['evidence'], restore='invalid')) is None
-        reply, value = chat_host.tool_output(session, 'revise_files', {})
-        assert not reply['success'] and 'focus' in reply['contentItems'][0]['text']
-        assert value is None and not session.frozen and not dispatch.called
 
 
 def materials():
@@ -258,13 +167,6 @@ def materials():
     for first, count, start, length in reversed(index['a.py']):
         old[first-1:first-1+count] = new[start-1:start-1+length]
     assert old == new
-    view = dict(text=[dict(name=r['name'], excerpt=r['text'][:8192], truncated=len(r['text'])>8192)
-                      for r in after])
-    dialogue.Session._revision_text(view, before, after, 'prior')
-    patch_text = view['text'][0]['diff']
-    assert '+v0 = 9\r\n' in patch_text and '-removed' in patch_text and '+added' in patch_text
-    assert view['removed'] == ['c.py'] and view['text'][1]['unchanged']
-    assert view['text'][2]['excerpt'] == 'new' and view['compared_to'] == 'prior'
     a, b = [row('a\n'*3000)], [row('b\n'*3000)]
     assert versions.revision_changes(a, b)['a.py'] == 'modified'
     a, b = [row('a\nb\n'*80)], [row('c\nb\n'*80)]
@@ -275,12 +177,9 @@ def materials():
              uid='u', project_id='p', task_id='t', version=1, models=contract.DEFAULTS, requested=['a.py'])
     steps = dict(start=g, candidate=dict(manifest=[], summary='maker-only'))
     for role in ('test', 'review'):
-        request = creation._request(g, role, goal, steps, rows=after, previous=before)
-        assert contract.encode(index) in request['instruction'] and 'maker-only' not in request['instruction']
-        assert request['instruction'].endswith('\n'+goal)
-        legacy = dict(g, contract=11)
-        assert contract.encode(index) not in creation._request(
-            legacy, role, goal, dict(steps, start=legacy), rows=after, previous=before)['instruction']
+        prompt = contract.assignment(role, goal, dict(steps, line_changes=index))
+        assert contract.encode(index) in prompt and 'maker-only' not in prompt and prompt.endswith('\n'+goal)
+        assert contract.encode(index) not in contract.assignment(role, goal, steps)
     assert 'line_changes' not in steps
     passed = dict(digest='d', runner='unittest', files=['a.py'], passed=True, tests=8,
                   exit_code=0, duration_ms=321, scope='scope')
@@ -294,48 +193,6 @@ def materials():
     assert 'failure' in contract.correction('build', dict(report, verification=failed), contract.CURRENT)
 
 
-def repeat_checks():
-    session = object.__new__(dialogue.Session)
-    session.host, session.owner, session.task, session.turn = True, 'owner', 'task', 'turn'
-    session.group = dict(uid='uid', contract=contract.CURRENT)
-    session.shown_checks = None
-    test = dict(verdict='pass', summary='test', evidence='source'*100,
-                previous=dict(verdict='revise', summary='earlier', evidence='previous'*50))
-    run = dict(digest='digest', passed=True, runner='unittest', tests=3, exit_code=0)
-    review = dict(verdict='pass', evidence='fresh', previous=dict(verdict='revise'))
-    first = dict(test=test, verification=run, candidate=dict(digest='digest'))
-    original = contract.stamp(first)
-    def check(reused=False, **changes):
-        value = dict(first, review=review) | changes
-        session._reuse_checks(value, 'review_files')
-        assert ('same_checks' in value) == reused
-        assert value['review'] == changes.get('review', review)
-        if reused:
-            assert value['test']['previous']['verdict'] == 'revise' and 'evidence' not in value['test']
-            assert value['verification']['digest'] == 'digest'
-        else:
-            assert value['test'] == changes.get('test', test)
-    check()
-    session._reuse_checks(first, 'test_files')
-    check(True)
-    check(test=dict(test, evidence='changed'))
-    check(review=dict(review, verdict='revise'))
-    check(review=dict(review, previous=dict(verdict='pass')))
-    check(candidate=dict(digest='other'))
-    check(verification=dict(run, tests=4))
-    check(verification=dict(run, passed=False))
-    check(audit=dict(verdict='revise'))
-    check(stopped=True)
-    for field in ('owner', 'task', 'turn', 'host'):
-        old = getattr(session, field)
-        setattr(session, field, False if field == 'host' else 'other')
-        check()
-        setattr(session, field, old)
-    session.group['uid'] = 'new'
-    check()
-    assert contract.stamp(first) == original
-
-
 def compare(first, second):
     """Exercise the selection rule separately from host receipts or file writes."""
     old, new = contract.stamp(first), contract.stamp(second)
@@ -344,27 +201,11 @@ def compare(first, second):
     start = dict(feedback=dict(candidate=previous))
     steps = dict(start=start, candidate=candidate)
     assert not creation.eligible(steps)
-    first_pass = dict(start=dict(run_tests=True), candidate=candidate)
-    assert next_checks(first_pass, 2, False) == {'test_files'}
-    assert not next_checks(first_pass, 1, True)
-    assert next_checks(steps, 1, False) == {'review_files'}
-    retry = dict(steps, start=dict(feedback=dict(test=dict(verdict='revise'))))
-    assert next_checks(retry, 2, True) == {'test_files'}
-    # A green suite can still leave an independent finding. Preserve the retest budget.
-    finding = dict(first_pass, verification=dict(passed=True, digest=new), test=dict(verdict='revise'))
-    assert next_checks(finding, 3, True) == {'revise_files'}
-    assert not next_checks(finding, 2, True) and not next_checks(finding, 3, False)
-    assert not next_checks(dict(finding, test=dict(verdict='blocked')), 3, True)
-    assert not next_checks(dict(finding, test=dict(verdict='pass'), verification=dict(passed=False)), 1, True)
     for test in ('pass', 'revise', 'blocked'):
         for review in ('pass', 'revise', 'blocked'):
             checks = dict(test=dict(verdict=test, previous=dict(verdict=review)),
                           review=dict(verdict=review, previous=dict(verdict='pass')))
             state = dict(steps, **checks)
-            assert not next_checks(state, 3, True)
-            pending = dict(steps, test=checks['test'])
-            assert ('review_files' in next_checks(pending, 1, True)) == ('pass' in (test, review))
-            assert ('review_files' in next_checks(dict(pending, candidate=previous), 1, True)) == (test == 'pass')
             expected = ([new] if test == review == 'pass' else []) + ([old] if review == 'pass' else [])
             assert creation.eligible(state) == expected
             for accepted in expected:
@@ -445,7 +286,6 @@ def revision_evidence():
 def check():
     revision_evidence()
     materials()
-    repeat_checks()
     inputs = [ROOT / 'README.md', LIVE / 'monitor.html', LIVE / 'monitor.js',
               LIVE / 'monitor.css', LIVE / 'creation_files.py', LIVE / 'LOCAL.md']
     rows, manifest = actual(inputs)
@@ -492,7 +332,6 @@ def check():
         assert edited[1:-1] == rows[1:-1]
         checks = files.candidates(edited, [i['name'] for i in edited])
         repair(manifest, checks)
-        views(manifest, checks, rows, edited)
         compare(manifest, checks)
         assert [x['change'] for x in versions.changes(group, checks)] == [
             'modified', 'same', 'same', 'same', 'same', 'added', 'omitted']

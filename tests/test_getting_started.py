@@ -107,11 +107,13 @@ class GettingStartedTests(unittest.TestCase):
         self.assertTrue(read("README.md").splitlines()[0].endswith(" " + name))
         self.assertEqual(read("desktop/live/LOCAL.md").splitlines()[0], "# " + name + " 本机使用手册")
         self.assertIn('display_name: "' + name + '"', read("skills/continuum/agents/openai.yaml"))
-        self.assertIn(name + '</title>', read("desktop/live/monitor.html"))
-        self.assertIn('class="versionBadge">' + version + '<', read("desktop/live/monitor.html"))
-        self.assertIn("'" + name + "'", read("desktop/live/monitor.js"))
+        app = name + ' 试用版'
+        self.assertIn(app + '</title>', read("desktop/live/monitor.html"))
+        self.assertIn('class="versionBadge">' + version + ' 试用版<', read("desktop/live/monitor.html"))
+        self.assertIn("'" + app + "'", read("desktop/live/monitor.js"))
         self.assertIn(".versionBadge{", read("desktop/live/monitor.css"))
-        self.assertIn(name + " · 工作台", read("desktop/windows/Continuum.cs"))
+        self.assertIn('Text = "' + app + ' · " + (Desktop.Demo ? "演示工作台" : "工作台")',
+                      read("desktop/windows/Continuum.cs"))
         for path in ("README.md", "skills/continuum/SKILL.md"):
             self.assertEqual(set(re.findall(r"\$(continuum[\w-]*)", read(path))), {"continuum"})
 

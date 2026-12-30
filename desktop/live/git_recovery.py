@@ -98,7 +98,7 @@ def observe(repo, item, auth):
 def check(server, project, number, signature, auth, *, automatic=False):
     require(type(project) is str and type(number) is int and type(signature) is str and type(auth) is bool,
             '选择一条有效的推送记录。')
-    require(server.db.resolve()==ws.DATA/'live/control.db' and server.server_port==18769
+    require(server.db.resolve()==ws.DATA/'live/control.db' and server.server_port==ws.PORT
             and server.access.get('project_id')==project,'此工作区未开通目标核验。')
     events=records(server.db,project)
     rows=timeline(events)

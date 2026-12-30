@@ -12,7 +12,7 @@ internal sealed partial class Workbench
     {
         if (WindowState != FormWindowState.Maximized) throw new Exception("Window did not start maximized.");
         string route = Environment.GetEnvironmentVariable("CONTINUUM_TEST_ROUTE");
-        if (Desktop.Port == 18769 || !route.StartsWith("#task?")) throw new Exception("错误的测试目标。");
+        if (!Desktop.IsTestPort(Desktop.Port) || !route.StartsWith("#task?")) throw new Exception("错误的测试目标。");
         core.Navigate(Desktop.Address + route);
         string view = "";
         for (int i=0; i<100; ++i) {

@@ -50,6 +50,43 @@ class Team(unittest.TestCase):
         return self.emit('task.transition', status='completed', expected_version=version,
                          evidence=self.owner, basis=basis)
 
+    def test_elevate_simple_task_after_delegation(self):
+        self.tid = self.create('simple')['task']
+        self.assertTrue(self.finish(self.start('work','/root/w'))['needs_check'])
+        self.assertRaises(store.StoreError, self.start, 'test')
+        self.assertRaises(store.StoreError, self.close)
+        self.emit('task.extend', expected_version=2, profile='development', reason=self.owner)
+        self.finish(self.start('test','/root/test'))
+        self.assertEqual(self.close()['status'], 'completed')
+
+    def test_shared_controller_has_no_whole_task_measurement(self):
+        import native_usage, operations
+        record = self.create('simple')
+        self.tid = record['task']
+        self.close()
+        self.create('simple')
+        result = native_usage.collect(self.db,record['project'],self.tid,confirmed_owner=self.owner)
+        self.assertFalse(result['complete'])
+        rows = operations.rows(store.snapshot(self.db),[],record['project'])
+        self.assertTrue(all(r['analysis']['shared'] and r['analysis']['eligible'] for r in rows))
+
+    def test_project_tab_excludes_cross_project_reuse(self):
+        record = self.create('simple')
+        pid = record['project']
+        self.tid = record['task']
+        self.close()
+        other = self.project/'other'
+        other.mkdir()
+        dialogue.record_native(str(other), None, dict(action='task.create', goal='hidden', profile='simple',
+                               reason='hidden'), request_id=str(uuid4()))
+        tab = observer.read(self.db, pid, agents=True)
+        full = observer.operations_view(self.db)
+        for view in (tab, full):
+            row, = next(p for p in view['projects'] if p['id']==pid)['ops']
+            self.assertTrue(row['analysis']['shared'] and row['analysis']['eligible'])
+            self.assertFalse(row['analysis']['complete'])
+        self.assertNotIn('hidden', str(tab))
+
     def test_separation(self):
         self.tid = self.create('sensitive')['task']
         self.assertRaises(store.StoreError, self.start, 'test', self.owner.upper())

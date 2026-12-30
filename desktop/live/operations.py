@@ -266,6 +266,9 @@ def _relations(row, history):
         if kind == 'assignment.create' and a:
             owner = _identity(body.get('owner'))
             owner = owner if owner and owner == controller else None
+            a['check'] = body.get('kind') == 'check'
+            if isinstance(body.get('dispatch'), dict):
+                a['dispatch'] = body['dispatch']
             parent_id = body.get('parent')
             n = node(a['thread'], scope=owner)
             if n:
@@ -324,6 +327,11 @@ def _relations(row, history):
         if (a['updated'] or '') >= (n['updated'] or ''):
             n.update({k:a[k] for k in ('updated','status','roleLabel','title','collaboration')})
     row['relations'] = dict(nodes=list(nodes.values()), events=timeline)
+    import native_usage
+    try:
+        native_usage.project(row, initial, history, starts)
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        row['analysis'] = dict(complete=False, coverage='missing')
     _relation_models(row, by_round)
 
 
@@ -335,11 +343,24 @@ def _relation_models(row, by_round=None):
         by_round = {a['nodeKey']:a for a in row['agents']}
     for n in row['relations']['nodes']:
         if n['kind'] == 'lead':
-            n['sessionModel'] = row.get('ownerSessionModel')
+            n.update(sessionModel=row.get('ownerSessionModel'), model=row.get('ownerModel'))
         elif n['rounds']:
             values = {tuple(by_round[k].get(name) for name in ('model','sessionModel','requested'))
                       for k in n['rounds']}
             n['model'], n['sessionModel'], n['requested'] = values.pop() if len(values) == 1 else (None,)*3
+
+
+def shared_owners(data, db=None):
+    # A controller's whole-session receipt cannot be apportioned across separate tasks.
+    owners = defaultdict(set)
+    for e in data.get('events', ()):
+        if e.get('source') == native_team.SOURCE and e.get('kind') in ('dialogue.native','native.accepted'):
+            body = e.get('evidence')
+            if isinstance(body, dict) and isinstance(body.get('owner'), str):
+                owners[body['owner']].add((e.get('project_id'), e.get('task_id')))
+    if db is not None:
+        return native_team.shared_owners(db, owners)
+    return {key for key, tasks in owners.items() if len(tasks)>1}
 
 
 def rows(data, runs, pid, *, file_status=None):
@@ -368,6 +389,9 @@ def rows(data, runs, pid, *, file_status=None):
             seen.add(tid)
             tid = parents[tid]
         return tid
+    shared = data.get('shared')
+    if shared is None:
+        shared = shared_owners(data)
     by_task, histories, by_queue, members = (defaultdict(list) for _ in range(4))
     by_member, by_flow = defaultdict(list), defaultdict(list)
     by_request = {j.get('request_id'): j for j in jobs}
@@ -649,4 +673,9 @@ def rows(data, runs, pid, *, file_status=None):
                            started=_time(t.get('created_at')), updated=max(filter(None, timestamps), default=None),
                            owner=_identity(owner), agents=agents, transfers=transfers, alerts=alerts, repairs=repairs))
         _relations(result[-1], by_member[tid])
+        row = result[-1]
+        if 'analysis' in row and row['owner'] in shared:
+            stats = row['analysis']
+            row['analysis'] = dict(condition=stats.get('condition'), eligible=stats.get('eligible', False),
+                                   shared=True, complete=False)
     return sorted(result, key=lambda r: r['updated'] or '', reverse=True)

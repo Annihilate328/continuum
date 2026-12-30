@@ -98,6 +98,21 @@ class NativeWatch(unittest.TestCase):
             self.assertEqual(len(data['relations']['events']),2)
             self.assertEqual([n['status'] for n in data['relations']['nodes']],['observed','closed','closed'])
 
+    def test_child_project_omission_requires_a_proven_host_edge(self):
+        tid = self.add(self.owner, '/root/a', pid=None)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE threads SET project_id=? WHERE id=?', (uid(), self.owner))
+        self.assertEqual(self.read()[0], [])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('ALTER TABLE threads ADD COLUMN source TEXT')
+            proof = dict(parent_thread_id=self.owner, depth=1, agent_path='/root/a')
+            db.execute('UPDATE threads SET source=? WHERE id=?',
+                       (json.dumps(dict(subagent=dict(thread_spawn=proof))), tid))
+        self.assertEqual([r[0] for r in self.read()[0]], [tid])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE threads SET project_id=? WHERE id=?', (uid(),tid))
+        self.assertEqual(self.read()[0], [])
+
     def test_root_and_schema_fail_closed(self):
         for root in (str(self.tmp), None):
             self.assertRaises(ValueError,nw.branches,self.path,self.owner,root,self.since,nw.millis())

@@ -60,7 +60,7 @@ test('A late Git response cannot clear or replace the active project', async () 
 
 test('Project and global repair edits stay separate until the selected scope is saved', async () => {
   const defaults = {checks:4, turns:10, minutes:0, after:2, audits:1, pause:3, early:true, mode:'auto', model:'review'};
-  const fields = Object.fromEntries(Object.keys(defaults).map(k => [k, {validity:{valid:true}, setCustomValidity() {}}]));
+  const fields = Object.fromEntries(Object.keys(defaults).map(k => [k, {validity:{valid:true}, get valueAsNumber(){return Number(this.value)}, setCustomValidity() {}}]));
   const ui = {repairForm:{elements:{namedItem:k => fields[k]}}, repairScope:{value:'project'},
     repairFields:{}, inheritRow:{}, inheritRepair:{}, repairHint:{classList:{toggle() {}}},
     repairApplies:{}, resetRepair:{}, modal:{close() {}}};
@@ -76,22 +76,23 @@ test('Project and global repair edits stay separate until the selected scope is 
   const save = () => ui.repairForm.onsubmit({preventDefault() {}});
   assert(ui.repairFields.disabled);
   inherit(false);
-  fields.checks.value = '6';
+  fields.pause.value = '6';
   inherit(true);
   scope('global');
-  fields.checks.value = '7';
+  fields.pause.value = '7';
   save();
-  assert.equal(saved[0].repair.checks,7);
+  assert.equal(saved[0].repair.pause,7);
   scope('project');
   assert(ui.repairFields.disabled);
   inherit(false);
-  assert.equal(fields.checks.value,'6');
-  fields.audits.value = '0';
+  assert.equal(fields.pause.valueAsNumber,6);
+  fields.after.value = '5';
   ui.repairForm.oninput();
-  assert(fields.after.disabled && fields.mode.disabled && fields.model.disabled);
   save();
-  assert.equal(saved[1].repair.checks,6);
-  assert.equal(saved[1].repair.audits,0);
+  assert.equal(saved[1].repair.pause,6);
+  assert.equal(saved[1].repair.after,5);
+  assert.equal(saved[1].repair.audits,1);
+  assert.equal(saved[1].repair.checks,4);
   inherit(true);
   save();
   assert.equal(saved[2].repair,null);

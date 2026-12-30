@@ -26,37 +26,56 @@ def validate(value):
     return value.copy()
 
 
-def preferences(events, pid):
-    revision, raw = getattr(events, 'settings', {}).get(KIND, (0, None))
-    shared = validate(json.loads(raw) if raw else DEFAULT)
-    event = next((e for e in reversed(events) if e['project_id'] == pid and e['kind'] == KIND
-                  and e['source'] == '本机 · 自主纠错'), None)
-    local = event and event['evidence']['repair']
-    return dict(shared=shared, repair=validate(local) if local else shared.copy(), inherited=local is None,
-                revision=[revision, event['id'] if event else 0], defaults=DEFAULT, ranges=RANGES)
+REPAIR = ('repair', KIND, '本机 · 自主纠错', validate, DEFAULT)
 
 
-def update(db, pid, cmd):
-    require(cmd.keys() == {'project_id','created_at','revision','scope','repair'}
+def preferences(events, pid, spec=REPAIR):
+    """One revision pair for a console default and an optional project override."""
+    key, kind, source, check, default = spec
+    revision, raw = getattr(events, 'settings', {}).get(kind, (0, None))
+    shared = check(json.loads(raw) if raw else default)
+    event = next((e for e in reversed(events) if e['project_id'] == pid and e['kind'] == kind
+                  and e['source'] == source), None)
+    local = event and event['evidence'][key]
+    result = dict(shared=shared, inherited=local is None, revision=[revision, event['id'] if event else 0])
+    result[key] = check(local) if local is not None else shared.copy()
+    if spec == REPAIR:
+        result.update(defaults=DEFAULT, ranges=RANGES)
+    return result
+
+
+def current_settings(db, pid, spec):
+    """Saving one preference only needs the last matching row and the global revisions."""
+    _, kind, source, *_ = spec
+    events = store.Events(store._event(r) for r in db.execute(
+        'SELECT * FROM events WHERE project_id=? AND kind=? AND source=? ORDER BY id DESC LIMIT 1',
+        (pid, kind, source)))
+    events.settings = store.console_settings(db)
+    return preferences(events, pid, spec)
+
+
+def update(db, pid, cmd, spec=REPAIR):
+    key, kind, source, check, _ = spec
+    require(cmd.keys() == {'project_id','created_at','revision','scope',key}
             and cmd['scope'] in ('project','global') and type(cmd['revision']) is list
-            and all(type(i) is int for i in cmd['revision']), '请重新读取纠错策略。')
-    current = preferences(store.read_events(db), pid)
-    require(current['revision'] == cmd['revision'], '纠错策略已被更新，请刷新后再保存。', 'conflict')
+            and all(type(i) is int for i in cmd['revision']), '请重新读取协作设置。')
+    current = current_settings(db, pid, spec)
+    require(current['revision'] == cmd['revision'], '协作设置已被更新，请刷新后再保存。', 'conflict')
     if cmd['scope'] == 'global':
-        chosen = validate(cmd['repair'])
+        chosen = check(cmd[key])
         if chosen == current['shared']:
             return current
         db.execute('CREATE TABLE IF NOT EXISTS console_settings('
                    'key TEXT PRIMARY KEY, revision INTEGER NOT NULL, value INTEGER NOT NULL)')
         db.execute('INSERT OR REPLACE INTO console_settings VALUES (?,?,?)',
-                   (KIND, current['revision'][0] + 1, json.dumps(chosen)))
+                   (kind, current['revision'][0] + 1, json.dumps(chosen)))
     else:
-        chosen = None if cmd['repair'] is None else validate(cmd['repair'])
-        if chosen == (None if current['inherited'] else current['repair']):
+        chosen = None if cmd[key] is None else check(cmd[key])
+        if chosen == (None if current['inherited'] else current[key]):
             return current
-        store.apply_in(db, dict(action='event.record', project_id=pid, kind=KIND,
-                                source='本机 · 自主纠错', evidence=dict(repair=chosen)))
-    return preferences(store.read_events(db), pid)
+        store.apply_in(db, dict(action='event.record', project_id=pid, kind=kind,
+                                source=source, evidence={key: chosen}))
+    return current_settings(db, pid, spec)
 
 
 def history(steps):
