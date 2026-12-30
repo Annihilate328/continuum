@@ -165,7 +165,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
         return
     if args.isolated_port is not None:
-        if (args.isolated_port in (PORT, 18769) or not 1024 < args.isolated_port <= 65535
+        if (args.isolated_port in (PORT, 18769, 18775) or not 1024 < args.isolated_port <= 65535
                 or server.DB.with_name('access.json').exists()
                 or not (ws.ROOT / '.desktop-probe').is_file()
                 or (ws.ROOT / '.desktop-probe').read_text('utf8') != str(ws.ROOT)

@@ -9,7 +9,7 @@ Continuum 1.5 试用版  |  Windows x64 一体包
 5. 在 Codex 打开该项目，指定安装根下 Continuum.app\skills\continuum\SKILL.md 的完整路径并描述目标。
    保留全局 Skill 入口原样。直接输入 $continuum 可能仍会使用正式版。
 
-进入项目的“运行监控 → Agent 协作”查看当前对话和下级关系。试用服务使用本机独立端口 18775。
+进入项目的“运行监控 → Agent 协作”查看当前对话和下级关系。试用服务使用本机独立端口 18776。
 安装根下的 records 保留试用记录、备份和窗口缓存。请勿换用正式库或移动单独的程序目录。
 
 在 Continuum.app 中运行 .\start.cmd --doctor 核对入口与端口，--check 检查环境，--continuity 查看中断状态。

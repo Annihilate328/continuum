@@ -59,7 +59,7 @@ def verify(tmp, archive, tag):
     real = socket.socket
     class Isolated(real):
         def bind(self, addr):
-            assert addr == ('127.0.0.1',18775)
+            assert addr == ('127.0.0.1',18776)
             return super().bind(('127.0.0.1',0))
     def deploy(*args, **kw):
         with patch.object(setup.socket, 'socket', Isolated):
@@ -77,16 +77,18 @@ def verify(tmp, archive, tag):
     blocked(lambda: deploy(fresh/'nested'))
     blocked(lambda: deploy(fresh/'records'/'nested'))
     assert call(fresh/setup.APP/LIVE/'launch.py',['--continuity'])['items']==[]
-    # A matching 1.4 program/data pair is still not a valid trial binding.
+    # Neither stable nor the previous trial owns this installation.
     initial = (fresh/'records/live/control.db').read_bytes()
-    for slot in (fresh/setup.APP, fresh/'records'):
-        (slot/'.binding').write_bytes(b'a'*32)
-    blocked(lambda: deploy(fresh, upgrade=True))
-    call(fresh/setup.APP/LIVE/'launch.py',['--continuity'],refuse=True)
+    for prefix in (b'', b'trial-1.5-'):
+        for slot in (fresh/setup.APP, fresh/'records'):
+            (slot/'.binding').write_bytes(prefix + b'a'*32)
+        blocked(lambda: deploy(fresh, upgrade=True))
+        call(fresh/setup.APP/LIVE/'launch.py',['--continuity'],refuse=True)
     assert (fresh/'records/live/control.db').read_bytes() == initial
-    assert launch.PORT == setup.ws.PORT == 18775 and setup.VERSION == '1.5'
+    assert launch.PORT == setup.ws.PORT == 18776 and setup.VERSION == '1.5'
     with patch.object(launch.server, 'LocalServer') as listener:
-        blocked(lambda: launch.server.make_server(tmp/'blocked.db',18769))
+        for port in (18769, 18775):
+            blocked(lambda: launch.server.make_server(tmp/'blocked.db',port))
         listener.assert_not_called()
     blocked(lambda: deploy(home,backup=(folder,'0'*64)))
     assert not home.exists()

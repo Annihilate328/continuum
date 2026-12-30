@@ -8,7 +8,7 @@
 
 1. 已安装时双击独立目录内的 **Continuum.app/Continuum.exe**。从本地包开始时，核对 SHA256SUMS.txt，完整解压 `Continuum-Windows-x64-1.5.zip`，用 `start.cmd --install <新安装根>` 安装到不存在的新目录。需要 Windows x64、.NET Framework 4.8、WebView2 Runtime 和 Python 3.11+（含 SQLite）。
 2. 首次试用是空库。点击 **我的项目** 旁的 **＋**，添加独立试验目录。在 Codex 打开同一目录，明确指定这份安装里的 `Continuum.app/skills/continuum/SKILL.md`。如果全局 `$continuum` 仍指向稳定版，请保留原设置。
-3. 交付物、问题和续改都回到原对话。关窗保留查看服务。彻底退出时先核对在途操作，在试用窗口底部点 **停止查看服务**，再关窗。试用端口 18775，正式版仍用 18769。
+3. 交付物、问题和续改都回到原对话。关窗保留查看服务。彻底退出时先核对在途操作，在试用窗口底部点 **停止查看服务**，再关窗。R4 用 18776，上一试用版和正式版保留 18775、18769。
 
 ## 给 Agent 选模型
 

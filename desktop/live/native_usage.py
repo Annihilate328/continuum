@@ -114,7 +114,7 @@ def proof(db, pid, tid, aid):
 
 def collect(path, pid, task, *, confirmed_owner=None):
     def ledger(db):
-        team = native_team.read(db, pid, task)
+        team = native_team.read(db, pid, task, detailed=False)
         row = store._require(db, 'tasks', project_id=pid, id=task)
         active = db.execute("SELECT 1 FROM events WHERE project_id=? AND task_id=? AND kind='dialogue.native' "
                             "AND json_extract(evidence,'$.edition')=? AND source=?",
@@ -140,14 +140,16 @@ def collect(path, pid, task, *, confirmed_owner=None):
             bridge.Channel(str(local_service.installed_codex()), watch.ws.ROOT)) as client:
         bridge.initialize(client)
         known = {tid: node for tid, *node in tree}
-        roles = {}
+        roles, resolved = {}, {None: owner}
         members = {owner: []}
         for agent in team['agents']:
             tid = recovery.resolve(host, owner, agent['thread'], root)
-            if (tid not in known or agent.get('owner') != owner
+            parent = resolved.get(agent.get('parent'))
+            if (tid not in known or not parent or known[tid][0] != parent or agent.get('owner') != owner
                     or roles.setdefault(tid, agent['role']) != agent['role']):
                 missing.append(agent['id'])
             else:
+                resolved[agent['id']] = tid
                 members.setdefault(tid, []).append(agent['id'])
         # branches() intentionally suppresses uncertain edges on screen. They preclude a full total.
         for parent in members:

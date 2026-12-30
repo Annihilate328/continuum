@@ -91,14 +91,13 @@ def connection(path):
                             if len(tasks) == 10:
                                 break
     pid = project['id'] if project else None
+    hold = global_hold(events)
     return dict(project=pid, status=project['status'] if project else 'unregistered', tasks=tasks,
-                paused=global_hold(events)['paused'] or bool(project and project['status'] != 'active'),
+                paused=hold['paused'] or bool(project and project['status'] != 'active'),
                 dispatch=agent_models.dispatch(events, pid),
                 models=agent_models.selection(events, pid)['models'],
                 repair=retry_policy.preferences(events, pid)['repair'],
-                context=agent_models.selection(events, pid, agent_models.CONTEXT)['context'],
-                revision=agent_models.selection(events, pid, agent_models.CONTEXT)['revision'],
-                hold_revision=global_hold(events)['revision'])
+                hold_revision=hold['revision'], **agent_models.selection(events, pid, agent_models.CONTEXT))
 
 
 def native_record(db, pid, tid, owner):
@@ -111,34 +110,39 @@ def native_record(db, pid, tid, owner):
     return body
 
 
-def record_native(root, tid, request, *, request_id=None):
+def _action(request, tid):
+    action = request.get('action')
+    fields = {
+        'task.create': ('goal', 'profile reason required origin condition'),
+        'task.extend': ('reason expected_version', 'profile required'),
+        'task.transition': ('status expected_version evidence', 'basis'),
+        'assignment.create': ('assignment_id title thread_id model reasoning write_paths', ''),
+        'assignment.transition': ('assignment_id thread_id status expected_version evidence', ''),
+        'agent.plan': ('assignment_id capabilities', 'override choice fork_turns reuse remaining reserve'),
+        'agent.failed': ('assignment_id reason', ''),
+        'agent.start': ('assignment_id thread_id role title', 'model reasoning write_paths kind parent depends retry_of fork_turns'),
+        'agent.finish': ('assignment_id thread_id status expected_version basis report evidence', 'then'),
+    }
+    message = '请按原对话实际状态登记。'
+    require(isinstance(action, str) and action in fields and (action == 'task.create') == (not tid), message)
+    required, optional = fields[action]
+    require(set(request) - set(optional.split()) == {'action', *required.split()}, message)
+    return action
+
+
+def record_native(root, tid, request, *, request_id=None, brief=False):
     """Log an existing conversation's work, never launch, impersonate host proof or adopt old tasks."""
     owner, server_project = native_team.actor()
     require(owner and str(UUID(owner)) == owner, '缺少原对话标识。')
     root = ws.external_project(Path(local_folder.folder(root)))
     source = native_team.SOURCE
-    fields = {'task.create': {'goal'}, 'task.transition': {'status', 'expected_version', 'evidence'},
-              'assignment.create': {'assignment_id', 'title', 'thread_id', 'model', 'reasoning', 'write_paths'},
-              'assignment.transition': {'assignment_id', 'thread_id', 'status', 'expected_version', 'evidence'}}
-    fields.update({'agent.plan': {'assignment_id','capabilities'},
-                   'agent.failed': {'assignment_id','reason'},
-                   'agent.start': {'assignment_id','thread_id','role','title'},
-                   'agent.finish': {'assignment_id','thread_id','status','expected_version','basis','report','evidence'},
-                   'task.extend': {'reason','expected_version'}})
-    action = request.get('action')
-    if action == 'agent.plan':
-        fields[action].update({'override','choice','fork_turns','reuse','remaining','reserve'}.intersection(request))
-    if action == 'agent.start':
-        fields[action].update({'model','reasoning','write_paths','kind','parent','depends','retry_of','fork_turns'}
-                              .intersection(request))
-    if action == 'task.transition' and 'basis' in request:
-        fields[action].add('basis')
-    if action in ('task.create', 'task.extend'):
-        fields[action].update({'profile','reason','required'}.intersection(request))
-    if action == 'task.create':
-        fields[action].update({'origin','condition'}.intersection(request))
-    require(isinstance(action, str) and action in fields and set(request) == fields[action] | {'action'}
-            and (action == 'task.create') == (not tid), '请按原对话实际状态登记。')
+    action = _action(request, tid)
+    follow = request.get('then')
+    if 'then' in request:
+        require(request['status'] == 'accepted' and type(follow) is dict
+                and (_action(follow, tid) == 'agent.plan' or
+                     follow['action'] == 'task.transition' and follow['status'] == 'completed'
+                     and follow.get('basis') == request['basis']), '只可在验收后衔接派发决策或同版结案。')
     if not tid:
         goal = store._text(request, 'goal')
         require(len(goal) <= 1200, '请简明登记目标。')
@@ -223,7 +227,25 @@ def record_native(root, tid, request, *, request_id=None):
             if action in ('agent.plan','agent.failed'):
                 return native_team.prepare(db, scope, owner, request, dispatch, paused)
             result = native_team.change(db, scope, owner, request, paused, dispatch)
-            extra = dict(team=native_team.read(db, pid, tid))
+            brief = brief and action in ('agent.start','agent.finish')
+            extra = {}
+            if follow:
+                if follow['action'] == 'agent.plan':
+                    extra['dispatch'] = native_team.prepare(db, scope, owner, follow, dispatch, paused)['dispatch']
+                else:
+                    closed = native_team.change(db, scope, owner, follow, paused)
+                    extra['completed'] = result['task_version'] = closed['version']
+            team = extra['team'] = native_team.read(db, pid, tid, detailed=not brief)
+            if brief:
+                extra['task_version'] = result['task_version']
+                member, = (a for a in team['agents'] if a['id'] == result['id'])
+                for key in ('version', 'status', 'label'):
+                    del member[key]
+                team.update(brief=True, agents=[member])
+                for key in ('plans', 'required', 'kinds'):
+                    del team[key]
+                if paused:
+                    team['paused'] = True
         if not tid and origin:
             extra['origin'] = origin
         if request_id is not None:
@@ -342,13 +364,7 @@ def main():
             require(not watch, '接管不能同时申请采样或再次换聊。')
             action = native_relay.resume if request['action'] == 'relay.accept' else native_relay.release
             return action(opt.project, opt.task, request)
-        result = observed(record_native(opt.project, opt.task, request))
-        team = result.get('team')
-        if opt.brief and team and request.get('action') in ('agent.start','agent.finish'):
-            team['agents'] = [a for a in team['agents'] if a['id']==result['id']]
-            team['brief'] = True
-            team.pop('plans', None)
-        return result
+        return observed(record_native(opt.project, opt.task, request, brief=opt.brief))
     require(opt.stop and opt.task and set(request) == {'reason'}, '请指定待停止的任务和原因。')
     return legacy(opt.project, opt.task, store._text(request, 'reason'))
 

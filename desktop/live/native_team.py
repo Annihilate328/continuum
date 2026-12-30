@@ -115,9 +115,11 @@ def instruction(plan, *, resumed=None):
     if set(todo) - checks and checks:
         order = ('、'.join(label(k) for k in todo if k not in checks)
                  + '，回收并固定版本后再派' + '、'.join(label(k) for k in todo if k in checks))
-    return dict(plan=plan, next=('请用宿主的子 Agent 工具按依赖派发 ' + order
-                                 + '。按真实回执登记。受限时保留待验收状态并记录原因。'
-                                 if todo else '主控直接核验。范围扩大时重新评估。'))
+    if not todo:
+        return dict(plan=plan, next='主控直接核验。范围扩大时重新评估。')
+    when = '主控完成并固定候选后' if len(checks) == len(todo) else '按依赖'
+    return dict(plan=plan, next=when + '用宿主子 Agent 派发' + order
+                + '。按真实回执登记。受限时保留待验收状态并记录原因。')
 
 
 def identity(value):
@@ -196,7 +198,7 @@ def _unresolved(agents, accepted):
     return list(outstanding)
 
 
-def state(history, assignments):
+def state(history, assignments, *, detailed=True):
     """Derive missing roles from the ledger. Old native tasks keep their original contract."""
     native = next((e for e in history if e['kind'] == 'dialogue.native' and e['source'] == SOURCE), None)
     if not native:
@@ -296,10 +298,10 @@ def state(history, assignments):
         extra['awaiting'] = sorted(awaiting)
     if 'origin' in native['evidence']:
         extra['origin'] = native['evidence']['origin']
-    if agents:
-        upstream = [a for a in agents if a['role'] not in checks and a['status'] in PENDING]
-        stale = [a['id'] for a in agents if a['role'] in checks and a['status'] in ('accepted','active','returned')
-                 and starts.get(a['id'], 0) <= cutoff]
+    stale = [a['id'] for a in agents if a['role'] in checks and a['status'] in ('accepted','active','returned')
+             and starts.get(a['id'], 0) <= cutoff]
+    if agents and detailed:
+        upstream = any(a['role'] not in checks and a['status'] in PENDING for a in agents)
         hint = ''
         if needs_check:
             hint = '已有真实分工，请先用 task.extend 补充必需的独立检查。'
@@ -315,19 +317,21 @@ def state(history, assignments):
             hint = '先按原条件核实退回原因和修复证据，再补独立检查。'
         extra['profile'] = dict(registered_us=work_profile.registrations(history, agents),
                                 before_cutoff=stale, hint=hint if running and not limit else '')
+    elif stale:
+        extra['profile'] = dict(before_cutoff=stale)
     return dict(plans=plans, required=required, missing=missing, agents=agents, basis=basis, **extra,
                 pending=pending, restriction=limit, rejections=retries,
                 ready=not (missing or pending or limit or needs_check or unresolved))
 
 
-def read(db, pid, tid, events=None):
+def read(db, pid, tid, events=None, *, detailed=True):
     args = (pid, tid)
     if events is None:
         events = [store._event(r) for r in db.execute(
             'SELECT * FROM events WHERE project_id=? AND task_id=? ORDER BY id', args)]
     rows = [store._assignment(r) for r in db.execute(
         'SELECT * FROM assignments WHERE project_id=? AND task_id=? ORDER BY rowid', args)]
-    return state(events, rows)
+    return state(events, rows, detailed=detailed)
 
 
 def workload(db_path, pid, owner):
@@ -356,7 +360,7 @@ def workload(db_path, pid, owner):
             for tid, in rows:
                 if controller(db, pid, tid, owner) != owner:
                     continue
-                team = read(db, pid, tid)
+                team = read(db, pid, tid, detailed=False)
                 if not team or team['owner'] != owner:
                     return None
                 counts['tasks'] += 1
@@ -372,7 +376,7 @@ def workload(db_path, pid, owner):
 def closure(db, command, events):
     if not any(e['kind']=='dialogue.native' for e in events):
         return
-    team = read(db, command['project_id'], command['task_id'], events)
+    team = read(db, command['project_id'], command['task_id'], events, detailed=False)
     if team is None:
         return
     owner = next(e['evidence']['owner'] for e in events
@@ -454,7 +458,7 @@ def prepare(db, scope, owner, request, pref, paused):
     else:
         require(not paused and task['status'] == 'running', '请先核对暂停状态和任务。')
         require(not prior, '此编号已有派发决策，先核实原调用和回执，勿重复派发。')
-        team = read(db, pid, tid)
+        team = read(db, pid, tid, detailed=False)
         require(team, '旧任务请先按当前范围补充分工计划。')
         host = agent_models.capabilities(db, pid, request['capabilities'])
         reuse, proof = {}, None
@@ -478,7 +482,7 @@ def change(db, scope, owner, request, paused, pref=None):
     """Two atomic receipts wrap the existing assignment lifecycle. No synthetic host usage."""
     pid, tid = scope['project_id'], scope['task_id']
     task = store._require(db, 'tasks', project_id=pid, id=tid)
-    team = read(db, pid, tid)
+    team = read(db, pid, tid, detailed=False)
     action = request['action']
     if 'status' in request:
         request = dict(request, status=store._text(request, 'status'))
@@ -565,13 +569,16 @@ def change(db, scope, owner, request, paused, pref=None):
         store.apply_in(db, dict(common, action='assignment.create', title=store._text(request, 'title'),
                                 model=request.get('model'), reasoning=request.get('reasoning'),
                                 write_paths=request.get('write_paths', []), evidence=dict(role=role, kind=kind, **links)))
-        return store.apply_in(db, dict(common, action='assignment.transition', status='active',
-                                      expected_version=1, evidence='已核对原生分工标识。'))['entity']
-    require(request['status'] in ('accepted','rejected'), '请按主控裁决验收或退回。')
-    basis = store._text(request, 'basis')
-    require(len(basis) <= 200, '检查版本标识过长。')
-    returned = store.apply_in(db, dict(common, action='assignment.transition', status='returned',
-        expected_version=request['expected_version'], evidence=dict(
-            basis=basis, report=store._text(request, 'report'))))['entity']
-    return store.apply_in(db, dict(common, action='assignment.transition', status=request['status'],
-        expected_version=returned['version'], evidence=store._text(request, 'evidence')))['entity']
+        status, version, evidence = 'active', 1, '已核对原生分工标识。'
+    else:
+        status = request['status']
+        require(status in ('accepted','rejected'), '请按主控裁决验收或退回。')
+        basis = store._text(request, 'basis')
+        require(len(basis) <= 200, '检查版本标识过长。')
+        version = store.apply_in(db, dict(common, action='assignment.transition', status='returned',
+            expected_version=request['expected_version'], evidence=dict(
+                basis=basis, report=store._text(request, 'report'))))['entity']['version']
+        evidence = store._text(request, 'evidence')
+    result = store.apply_in(db, dict(common, action='assignment.transition', status=status,
+                           expected_version=version, evidence=evidence))['entity']
+    return dict(result, task_version=task['version'])

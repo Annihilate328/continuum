@@ -6,7 +6,7 @@
 
 ## 独立窗口
 
-完整解压 x64 桌面包，在可写目录打开 `Continuum.exe`，可将它固定到任务栏。启动时核对本机工作区、接口与端口，已有窗口会恢复。关闭窗口只退出界面。其他工作区占用 18775 时，请先核实原服务及在途操作。不会抢占端口。同目录 `start.cmd` 用于环境诊断和备份等维护操作。
+完整解压 x64 桌面包，在可写目录打开 `Continuum.exe`，可将它固定到任务栏。启动时核对本机工作区、接口与端口，已有窗口会恢复。关闭窗口只退出界面。其他工作区占用 18776 时，请先核实原服务及在途操作。不会抢占端口。同目录 `start.cmd` 用于环境诊断和备份等维护操作。
 
 [Windows 窗口](windows/Continuum.cs) 使用 .NET Framework、WinForms 和 WebView2。Python 3.11+ 与 SQLite 负责同一查看服务。窗口只允许本机工作台和用户主动点击的 Codex 对话链接，禁用下载、弹窗和宿主对象。参考 [Microsoft WebView2 安全指南](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security)。窗口配置保存在本工作区的 `records/window`，不打包。桌面启动不注册后台服务，不自动审核、监测或派发。
 

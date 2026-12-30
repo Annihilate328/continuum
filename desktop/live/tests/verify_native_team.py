@@ -128,6 +128,32 @@ class Team(unittest.TestCase):
         self.assertEqual(done['profile']['hint'], '')
         self.assertTrue(done['ready'])
 
+    def test_brief_after_rejection(self):
+        task = self.create('development')
+        self.tid = task['task']
+        work, check = self.start('work'), self.start('test')
+        self.finish(check)
+        self.emit('agent.plan', assignment_id='pending', capabilities=dict(
+            models={}, parent=None, allow_model=False, allow_effort=False))
+        self.emit('task.transition', expected_version=2, status='paused', evidence='待核')
+        store.apply(self.db, dict(action='event.record', project_id=task['project'],
+                                  kind='control.global', source='local', evidence=dict(paused=True)))
+        request = dict(action='agent.finish', **work, status='rejected', basis='v2', report='差异', evidence='退回')
+        with patch.object(native_team.work_profile, 'registrations', side_effect=AssertionError):
+            self.assertRaises(store.StoreError, dialogue.record_native, str(self.project), self.tid,
+                              dict(request, evidence=''), brief=True)
+            reply = dialogue.record_native(str(self.project), self.tid, request, brief=True)
+        team = reply['team']
+        self.assertEqual((reply['task_version'], reply['version'], reply['status']), (3, 4, 'rejected'))
+        self.assertTrue(team['paused'] and team['pending'] and not team['ready'])
+        self.assertEqual(team['profile'], dict(before_cutoff=[check['assignment_id']]))
+        self.assertEqual(team['unresolved'], [work['assignment_id']])
+        self.assertEqual(team['awaiting'], ['pending'])
+        full = dialogue.connection(str(self.project))['tasks'][0]['team']
+        for key in ('missing','pending','basis','needs_check','restriction','rejections','unresolved','ready'):
+            self.assertEqual(team[key], full[key])
+        self.assertEqual(full['profile']['registered_us']['measured'], 2)
+
     def test_research(self):
         self.tid = self.create('research')['task']
         early = self.start('review')

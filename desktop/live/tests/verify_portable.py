@@ -77,7 +77,7 @@ except KeyboardInterrupt:
         try:
             url=proc.stdout.readline().strip()
             port=urlsplit(url).port
-            assert 1024<port<65536 and port not in (18769,18775) and url=='http://127.0.0.1:'+str(port)+'/'
+            assert 1024<port<65536 and port not in (18769,18775,18776) and url=='http://127.0.0.1:'+str(port)+'/'
             def state():
                 with urlopen(url+'api/state',timeout=6) as r:
                     return json.load(r)

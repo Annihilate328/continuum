@@ -4,10 +4,10 @@
 
 ## 分离安装和升级
 
-核对本地一体包与 SHA256SUMS.txt 后完整解压。Windows x64 需 .NET Framework 4.8、WebView2 Runtime 和可由 PATH 找到的 Python 3.11+（含 SQLite）。从解压目录运行 `start.cmd --install <新安装根>`。必须选择不存在的独立目录。双击安装根内 `Continuum.app/Continuum.exe`，使用端口 18775 和专属窗口缓存。只要有其他工作区占用此端口就停止。保留两处 .binding 文件。试用不需要停止 1.4 或迁移任何数据。
+核对本地一体包与 SHA256SUMS.txt 后完整解压。Windows x64 需 .NET Framework 4.8、WebView2 Runtime 和可由 PATH 找到的 Python 3.11+（含 SQLite）。从解压目录运行 `start.cmd --install <新安装根>`。必须选择不存在的独立目录。双击安装根内 `Continuum.app/Continuum.exe`，使用端口 18776 和专属窗口缓存。只要有其他工作区占用此端口就停止。保留两处 .binding 文件。窗口标题带 R4。无需停止 1.4 或上一试用版，无需迁移数据。
 
 - 新安装从空记录开始。双击解压目录里的程序则是便携模式，记录在解压目录内。两处记录互不合并。
-- 已有试用版先在原窗口核对待办、备份并停服。从新介质用 `start.cmd --upgrade <试用安装根>` 更新。回退用 `start.cmd --rollback <试用安装根> <saved-编号>`，仅限同版程序。断电或回执不明时先检查原编号和清单。
+- 仅同一 R4 安装可原地更新。旧试用版保持原目录和端口。更新 R4 先在原窗口核对待办、备份并停服。从新介质用 `start.cmd --upgrade <试用安装根>` 更新。回退用 `start.cmd --rollback <试用安装根> <saved-编号>`，仅限同版程序。断电或回执不明时先检查原编号和清单。
 - 另获旧库迁移许可时才用 `start.cmd --migrate <全新安装根> <旧版备份目录> <SHA256>`。仅使用核准的 1.3 或 1.4 备份副本。不会迁移项目文件、工作副本、附件或原有执行授权。核对任务编号、状态、历史回执和原口径。不得让新旧程序共用库。未结案的旧文件工作留在原环境收尾。
 
 ## 核对现场与续办

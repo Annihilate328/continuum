@@ -26,7 +26,7 @@ using Microsoft.Web.WebView2.WinForms;
 internal static class Desktop
 {
     internal static readonly string Root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\');
-    internal const int TrialPort = 18775;
+    internal const int TrialPort = 18776;
     internal static int Port = TrialPort;
     internal static bool Demo;
     internal static string Address { get { return "http://127.0.0.1:" + Port + "/"; } }
@@ -48,7 +48,7 @@ internal static class Desktop
 
     internal static bool IsTestPort(int port)
     {
-        return port > 1024 && port <= 65535 && port != TrialPort && port != 18769;
+        return port > 1024 && port <= 65535 && port != TrialPort && port != 18769 && port != 18775;
     }
 
     [STAThread]
@@ -57,7 +57,7 @@ internal static class Desktop
         try
         {
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) {}
-            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID("Continuum.Trial.1.5"));
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID("Continuum.Trial.1.5.R4"));
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length != 0)
@@ -86,7 +86,7 @@ internal static class Desktop
                 if (!IsTestPort(Port)) throw new Exception("测试端口无效。");
             }
 #endif
-            string key = @"Local\Continuum-Trial-1.5-" + Workspace + (Demo ? "-demo-" + Port : "");
+            string key = @"Local\Continuum-Trial-1.5-R4-" + Workspace + (Demo ? "-demo-" + Port : "");
             bool first;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-show"))
             using (var mutex = new Mutex(false, key, out first))
@@ -212,7 +212,7 @@ internal sealed partial class Workbench : Form
 
     internal Workbench(EventWaitHandle signal)
     {
-        Text = "Continuum 1.5 试用版 · " + (Desktop.Demo ? "演示工作台" : "工作台");
+        Text = "Continuum 1.5 试用版 · R4 · " + (Desktop.Demo ? "演示工作台" : "工作台");
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -312,7 +312,7 @@ internal sealed partial class Workbench : Form
         if (IsDisposed) return;
         string profile = String.Equals(Path.GetFileName(Desktop.Root), "Continuum.app", StringComparison.OrdinalIgnoreCase)
             ? Path.GetDirectoryName(Desktop.Root) : Desktop.Root;
-        foreach (var name in new [] {"records", "window", "Trial-1.5"}) {
+        foreach (var name in new [] {"records", "window", "Trial-1.5-R4"}) {
             profile = Path.Combine(profile, name);
             if ((Directory.CreateDirectory(profile).Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new Exception("窗口缓存目录不能是链接，请核对工作区。");

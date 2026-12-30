@@ -44,6 +44,24 @@ def data():
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_refresh_scopes_readings_but_checks_owners_and_pause_across_projects(self):
+        import observer
+        d = data()
+        d['projects'] = [dict(id=p, status='active', created_at=A) for p in ('p', 'q')]
+        d['tasks'].append(task('q', 'root'))
+        d['events'] = [event(1, 'dialogue.native', dict(owner=OWNER)),
+                       event(2, 'dialogue.native', dict(owner=OWNER), pid='q'),
+                       event(3, 'dialogue.context', dict(used=5, window=10, ticket='hidden')),
+                       event(4, 'dialogue.context', dict(used=9, window=10), pid='q'),
+                       event(5, 'control.global', dict(paused=True), tid=None, pid='q')]
+        with patch.object(observer, 'snapshot', side_effect=lambda *a, **kw: (deepcopy(d), [])):
+            view = observer.operations_view(Path('fixture.db'))
+            home = observer.read(Path('fixture.db'), home=True)
+        rows = [p['ops'][0] for p in view['projects']]
+        self.assertTrue(view['paused'] and home['paused'] and all(r['analysis']['shared'] for r in rows))
+        self.assertEqual([r['monitoring']['lastReading']['used'] for r in rows], [5, 9])
+        self.assertNotIn('hidden', str(view))
+
     def test_same_task_different_steps_and_pending_retry(self):
         d = data()
         d['flows'] = [dict(project_id='p', task_id='root', nodes={
@@ -305,7 +323,7 @@ class ProjectionTests(unittest.TestCase):
                 d = data()
                 d['events'] = [event(1, 'dialogue.native', dict(owner=OWNER)),
                                event(2, 'dialogue.context', dict(owner=OWNER, reason=reason,
-                                                                detail='private ticket'))]
+                                                                used=8, window=10, detail='private ticket'))]
                 row = operations.rows(d, [], 'p')[0]
                 self.assertEqual([a['kind'] for a in row['alerts']], [kind])
                 self.assertNotIn('private ticket', str(row))
@@ -313,6 +331,7 @@ class ProjectionTests(unittest.TestCase):
                                     event(4, 'native.accepted', dict(owner=NEXT, source=OWNER))])
                 row = operations.rows(d, [], 'p')[0]
                 self.assertEqual(row['alerts'], [])
+                self.assertEqual([t['percent'] for t in row['transfers']], [80, 80])
                 self.assertEqual(row['owner'], NEXT)
 
     def test_release_and_project_scoping(self):

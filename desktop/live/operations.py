@@ -115,7 +115,7 @@ def _signal(value):
 def _transfer(history, root):
     owner = None
     transfers = []
-    contexts = {}
+    contexts, pending = {}, {}
     for e in history:
         k, b = e['kind'], e.get('evidence')
         if not isinstance(b, dict):
@@ -123,6 +123,7 @@ def _transfer(history, root):
         tid = e.get('task_id')
         if k == 'dialogue.context' and e.get('source') in (native_team.SOURCE, '原对话 · 文件协作'):
             contexts[tid] = b
+            pending[tid] = e
             continue
         native = k.startswith('native.') and e.get('source') == native_team.SOURCE
         if k == 'dialogue.native' and e.get('source') == native_team.SOURCE:
@@ -137,6 +138,8 @@ def _transfer(history, root):
         elif (native and k in ('native.frozen', 'native.accepted', 'native.released')
               or e.get('source') == '原对话 · 文件协作'
               and k in ('dialogue.frozen', 'dialogue.accepted', 'dialogue.transferred')):
+            # Keep the reading for transfer history, but retire its current alert.
+            pending.pop(tid, None)
             stage = k.split('.')[1]
             if stage == 'frozen':
                 source, target = b.get('owner'), b.get('target')
@@ -169,7 +172,7 @@ def _transfer(history, root):
                                   remaining=(0 if k.startswith('dialogue.') else
                                              _number(b.get('remaining', context.get('remaining')))),
                                   percent=_percent(reading)))
-    return owner, transfers
+    return owner, transfers, pending.values()
 
 
 def _percent(body):
@@ -363,10 +366,12 @@ def shared_owners(data, db=None):
     return {key for key, tasks in owners.items() if len(tasks)>1}
 
 
-def rows(data, runs, pid, *, file_status=None):
+def rows(data, runs, pid, *, file_status=None, monitoring=None):
     """Return root task rows for exactly pid; input objects are never modified."""
     if not pid:
         return []
+    if file_status is None:
+        file_status = _file_state
     tasks = [t for t in data.get('tasks', ()) if t.get('project_id') == pid]
     flows = [f for f in data.get('flows', ()) if f.get('project_id') == pid]
     events = sorted((e for e in data.get('events', ()) if e.get('project_id') == pid),
@@ -411,7 +416,6 @@ def rows(data, runs, pid, *, file_status=None):
     approvals = defaultdict(list)
     for request in oversight.requests(display_events):
         approvals[rootof(request.get('task_id'))].append(request)
-    project_cap = _number(oversight.policy(display_events, pid).get('cap'))
     cap_row = max((t for t in tasks if rootof(t['id']) == t['id']),
                   key=lambda t: _time(t.get('updated_at')) or '', default={}).get('id')
     result = []
@@ -420,7 +424,7 @@ def rows(data, runs, pid, *, file_status=None):
         if rootof(tid) != tid:
             continue
         history, work = histories[tid], by_task[tid]
-        owner, transfers = _transfer(history, tid)
+        owner, transfers, context_pending = _transfer(history, tid)
         group_flows = by_flow[tid]
         collaboration, profile, owner_model, file_roles = _collaboration(history, tid, owner, bool(group_flows))
         agents = []
@@ -507,10 +511,15 @@ def rows(data, runs, pid, *, file_status=None):
             if job:
                 item['job'] = job
             alerts.append(item)
-        obsolete_before = {}
-        for item in history:
-            if item.get('kind') == 'creation.superseded':
-                obsolete_before[item.get('task_id')] = item.get('id')
+        obsolete_before, latest_transition, latest_reviews = {}, {}, {}
+        for e in history:
+            kind, body = e.get('kind'), e.get('evidence')
+            if kind == 'creation.superseded':
+                obsolete_before[e.get('task_id')] = e.get('id')
+            elif kind in ('task.transition', 'task.correct'):
+                latest_transition[e.get('task_id')] = e
+            elif kind in ('job.finding', 'job.review', 'job.resolved') and isinstance(body, dict) and body.get('job'):
+                latest_reviews[body['job']] = e
         obsolete_jobs = {item['evidence'].get('job') for item in history
                          if item['kind'] in ('job.finding', 'job.review')
                          and item['id'] < obsolete_before.get(item.get('task_id'), 0)
@@ -536,21 +545,7 @@ def rows(data, runs, pid, *, file_status=None):
                     alert(*signal, e.get('recorded_at'))
                 else:
                     alert('approval', '审批待核对', '核对原审批回执', e.get('recorded_at'))
-        # Only the latest reading for each actual task can describe a current
-        # restriction. A subsequent freeze/acceptance supersedes that reading.
-        context_pending = {}
-        for e in history:
-            k, b, task_id = e.get('kind'), e.get('evidence'), e.get('task_id')
-            if not isinstance(b, dict):
-                continue
-            if k == 'dialogue.context' and e.get('source') in (native_team.SOURCE, '原对话 · 文件协作'):
-                context_pending[task_id] = e
-            elif (k in ('native.frozen', 'native.accepted', 'native.released')
-                  and e.get('source') == native_team.SOURCE or
-                  k in ('dialogue.frozen', 'dialogue.accepted', 'dialogue.transferred')
-                  and e.get('source') == '原对话 · 文件协作'):
-                context_pending.pop(task_id, None)
-        for e in context_pending.values():
+        for e in context_pending:
             reason = e['evidence'].get('reason')
             if t.get('status') in ('completed', 'cancelled'):
                 continue
@@ -561,15 +556,6 @@ def rows(data, runs, pid, *, file_status=None):
                           else _signal(reason))
                 if signal:
                     alert(*signal, e.get('recorded_at'))
-        latest_reviews = {}
-        latest_transition = {}
-        for e in history:
-            if e.get('kind') in ('task.transition', 'task.correct'):
-                latest_transition[e.get('task_id')] = e
-        for e in history:
-            b = e.get('evidence')
-            if e.get('kind') in ('job.finding', 'job.review', 'job.resolved') and isinstance(b, dict) and b.get('job'):
-                latest_reviews[b['job']] = e
         for e in history:
             kind, b = e.get('kind'), e.get('evidence')
             if kind == 'task.transition' and e.get('status') in ('paused', 'blocked'):
@@ -589,8 +575,7 @@ def rows(data, runs, pid, *, file_status=None):
         # Caps use billable tokens, excluding cached input, just as oversight does.
         scopes = [tid] + ([None] if tid == cap_row else [])
         for scope in scopes:
-            policy = oversight.policy(display_events, pid, scope)
-            cap = project_cap if scope is None else _number(policy.get('cap'))
+            cap = _number(oversight.policy(display_events, pid, scope).get('cap'))
             if cap is None:
                 continue
             measured = [j for j in (jobs if scope is None else work)
@@ -620,10 +605,7 @@ def rows(data, runs, pid, *, file_status=None):
             _time(e.get('recorded_at')) for e in history]
         status = t.get('status')
         local_history = by_member[tid]
-        if file_status is not None:
-            file_state = file_status(local_history)
-        else:
-            file_state = _file_state(local_history)
+        file_state = file_status(local_history)
         if status not in ('completed', 'cancelled', 'paused') and file_state:
             status = file_state
         if status not in ('completed', 'cancelled') and file_state == 'blocked':
@@ -678,4 +660,6 @@ def rows(data, runs, pid, *, file_status=None):
             stats = row['analysis']
             row['analysis'] = dict(condition=stats.get('condition'), eligible=stats.get('eligible', False),
                                    shared=True, complete=False)
+        if monitoring:
+            row['monitoring'] = monitoring(local_history)
     return sorted(result, key=lambda r: r['updated'] or '', reverse=True)

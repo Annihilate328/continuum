@@ -12,8 +12,8 @@ from oversight import require
 
 ROOT=Path(__file__).resolve().parents[2]
 VERSION = '1.5'
-PORT = 18775
-BINDING = b'trial-1.5-'
+PORT = 18776
+BINDING = b'trial-1.5-r4-'
 MANAGED = ROOT.name.casefold() == 'continuum.app'
 DATA = (ROOT.parent if MANAGED else ROOT) / 'records'
 SCRATCH = DATA / 'live/work'

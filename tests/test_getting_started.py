@@ -112,7 +112,7 @@ class GettingStartedTests(unittest.TestCase):
         self.assertIn('class="versionBadge">' + version + ' 试用版<', read("desktop/live/monitor.html"))
         self.assertIn("'" + app + "'", read("desktop/live/monitor.js"))
         self.assertIn(".versionBadge{", read("desktop/live/monitor.css"))
-        self.assertIn('Text = "' + app + ' · " + (Desktop.Demo ? "演示工作台" : "工作台")',
+        self.assertIn('Text = "' + app + ' · R4 · " + (Desktop.Demo ? "演示工作台" : "工作台")',
                       read("desktop/windows/Continuum.cs"))
         for path in ("README.md", "skills/continuum/SKILL.md"):
             self.assertEqual(set(re.findall(r"\$(continuum[\w-]*)", read(path))), {"continuum"})

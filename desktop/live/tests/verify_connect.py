@@ -78,7 +78,7 @@ def verify(tmp):
     call(record, create, who=str(uuid4()), fail=True)
     assigned = call(record+['--brief'], create)
     assert assigned['team']['brief'] and assigned['team']['agents'][0]['id']==part['assignment_id']
-    assert assigned['team']['pending'] and 'plans' not in assigned['team']
+    assert assigned['team']['pending'] and not {'plans','required','kinds','profile'} & assigned['team'].keys()
     assert assigned['status'] == 'active'
     close = dict(action='task.transition', status='completed', expected_version=2, evidence=goal)
     call(record, close, fail=True)
@@ -121,8 +121,10 @@ def verify(tmp):
         member, = receipt['team']['agents']
         assert member['owner'] == owner and member['parent'] is None and member['depends'] == depends
         assert member['kind'] == ('check' if index else 'work')
+        assert not {'version','status','label'} & member.keys()
         done = call(command, dict(action='agent.finish', expected_version=receipt['version'], **part,
                                   status='accepted', report=goal, evidence=goal, basis=rid))
+        assert done['task_version'] == receipt['task_version'] == task['version'] != done['version']
         assert len(done['team']['agents']) == 1 and done['team']['origin'] == origin
     assert done['team']['ready'] and call(command, dict(close, basis=rid))['status'] == 'completed'
 

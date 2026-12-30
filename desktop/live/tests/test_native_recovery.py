@@ -11,6 +11,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_native_team
 import native_recovery as rec
+import native_usage as meter
 import native_watch as watch
 import server
 import store
@@ -86,6 +87,24 @@ class Recovery(unittest.TestCase):
         result = rec.command(self.env, dict(self.info, action=action, **fields))
         self.assertNotIn('SECRET', str(result))
         return result
+
+    def test_measured_parent_must_match_registration(self):
+        t, pid = self.t, self.info['project']
+        self.add(t.owner, '/root/check')
+        def sample(client, host, tid):
+            return dict(thread=tid, turns=[dict(turn=uid(), start=self.now, end=self.now)])
+        # A UUID alone does not establish that the child is a direct worker.
+        original = meter.native_team.read
+        for parent in (None, 'unknown', self.info['assignment']):
+            def ledger(*args, **kwargs):
+                team = original(*args, **kwargs)
+                child = team['agents'][1]
+                child.update(thread=self.last, parent=parent)
+                return team
+            with patch.object(meter.native_team, 'read', ledger), patch.object(meter, 'measure', sample):
+                result = meter.collect(t.db, pid, t.tid)
+            self.assertEqual(result['complete'], parent == self.info['assignment'])
+            self.assertEqual(self.last in {r['thread'] for r in result['records']}, result['complete'])
 
     def test_roundtrip_with_non_cascading_restore(self):
         before = store.snapshot(self.t.db)['projects']

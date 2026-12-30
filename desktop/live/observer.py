@@ -267,22 +267,28 @@ def attempts(rows, details, history, prior):
             turn = prior.get((d['owner'], turn))
 
 
+def _project_views(data, projects):
+    """Partition one local snapshot. Global switches and shared owners span projects."""
+    histories = defaultdict(store.Events)
+    for event in data['events']:
+        histories[event['project_id']].append(event)
+    for project in projects:
+        events = histories[project['id']]
+        events.settings = getattr(data['events'], 'settings', {})
+        yield project, dict(data, events=events)
+
+
 def _operations(project, data, runs, pid):
-    events = oversight._DisplayEvents(data['events'])
-    project['contextPolicy'] = agent_models.selection(events, pid, agent_models.CONTEXT)['context']
-    project['ops'] = operations.rows(data, runs, pid, file_status=lambda history: file_work(history)[0])
-    histories = defaultdict(list)
-    for event in events:
-        if event['project_id'] == pid:
-            histories[event['task_id']].append(event)
-    project['collaborationAdvice'] = team_insights.recommend(project['ops'])
-    for row in project['ops']:
-        view = context_view(histories[row['id']])
+    def monitoring(history):
         # Expose only the meter fields. Never copy transfer payloads to the dashboard.
         fields = ('at', 'observed_at', 'used', 'window', 'threshold', 'trigger', 'reason',
                   'action', 'detail', 'remaining', 'stage', 'owner')
-        row['monitoring'] = {key: {k: value[k] for k in fields if k in value}
-                             for key, value in view.items()}
+        return {key: {k: value[k] for k in fields if k in value}
+                for key, value in context_view(history).items()}
+
+    project['contextPolicy'] = agent_models.selection(data['events'], pid, agent_models.CONTEXT)['context']
+    project['ops'] = operations.rows(data, runs, pid, file_status=lambda h: file_work(h)[0], monitoring=monitoring)
+    project['collaborationAdvice'] = team_insights.recommend(project['ops'])
 
 
 def _session_models(path):
@@ -338,13 +344,13 @@ def operations_view(path):
     data['shared'] = operations.shared_owners(data)
     session_models = _session_models(path)
     projects, trash = [], []
-    for item in data['projects']:
+    for item, local in _project_views(data, data['projects']):
         if item['status'] == 'trashed':
             trash.append(item)
             continue
         projects.append(item)
         if not item.get('linked'):
-            _operations(item, data, runs, item['id'])
+            _operations(item, local, runs, item['id'])
             if session_models:
                 _attach_session_models(item, session_models)
             continue
@@ -361,12 +367,12 @@ def operations_view(path):
                 control=control, paused=control['paused'], roles=agent_models.ROLES, channels=oversight.CHANNELS,
                 initial=dict(models=contract.DEFAULTS, context=agent_models.DEFAULT_CONTEXT,
                              dispatch=agent_models.dispatch(data['events'], None),
-                             repair=retry_policy.preferences(oversight._DisplayEvents(data['events']), None)))
+                             repair=retry_policy.preferences(data['events'], None)))
 
 
 def read(path, pid=None, tid=None, *, home=False, agents=False):
     data, runs = snapshot(path, links=True, selected=None if home else (pid or ''), agents=agents)
-    events = oversight._DisplayEvents(data['events'])
+    events = data['events']
     projects, trash = [], []
     for item in data['projects']:
         (trash if item['status'] == 'trashed' else projects).append(item)
@@ -376,8 +382,8 @@ def read(path, pid=None, tid=None, *, home=False, agents=False):
                                dispatch=agent_models.dispatch(events, None),
                                repair=retry_policy.preferences(events, None))
     if home:
-        for project in projects:
-            view = _view(path, data, runs, response, project, None, summary=True)
+        for project, local in _project_views(data, projects):
+            view = _view(path, local, runs, response, project, None, summary=True)
             if view.get('linkError'):
                 project['unavailable'] = True
             else:

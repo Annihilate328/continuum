@@ -40,6 +40,30 @@ class Dispatch(unittest.TestCase):
         result = self.t.emit('agent.start', assignment_id=aid, thread_id=thread, title=aid, role='test', **kw)
         return dict(assignment_id=aid, thread_id=thread, expected_version=result['version'])
 
+    def test_finish_with_decision(self):
+        first = self.t.start('work', '/root/work')
+        done = dict(status='accepted', basis='v1', report='ok', evidence='checked')
+        plan = dict(action='agent.plan', assignment_id='check', capabilities=self.cap)
+        close = dict(action='task.transition', status='completed', expected_version=2, evidence='ok', basis='v1')
+        def finish(part, then, status='accepted'):
+            return dialogue.record_native(str(self.t.project), self.t.tid,
+                dict(done, **part, action='agent.finish', then=then, status=status), brief=True)
+        before = store.snapshot(self.t.db)
+        for bad in (None, {}, close, dict(plan, then=close), dict(plan, assignment_id=first['assignment_id'])):
+            self.assertRaises(store.StoreError, finish, first, bad)
+        self.assertRaises(store.StoreError, finish, first, plan, 'rejected')
+        self.assertEqual(store.snapshot(self.t.db), before)
+        result = finish(first, plan)
+        self.assertTrue(result['dispatch']['ready'])
+        self.assertEqual(result['team']['awaiting'], ['check'])
+        self.assertRaises(store.StoreError, finish, first, plan)
+        check = self.start('check', fork_turns='none')
+        for bad in (dict(close, basis='other'), dict(close, expected_version=1), dict(close, status='paused')):
+            self.assertRaises(store.StoreError, finish, check, bad)
+        final = finish(check, close)
+        self.assertEqual((final['completed'], final['task_version'], final['status']), (3, 3, 'accepted'))
+        self.assertEqual(store.snapshot(self.t.db)['tasks'][0]['status'], 'completed')
+
     def test_default_project_global_revisions(self):
         self.assertEqual(self.initial, self.view())
         first = dict(model='b', reasoning_effort='inherit')
