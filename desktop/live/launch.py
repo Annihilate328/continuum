@@ -132,10 +132,10 @@ def main():
     mode.add_argument('--doctor',action='store_true',help='核对版本、工作区、Skill 与服务')
     cli.add_argument('--skill',help='实际 Skill 入口文件，供 --doctor 核对')
     cli.add_argument('--workspace',help='实际包含 records 的文件夹，供 --doctor 核对')
-    mode.add_argument('--install',metavar='HOME',help='从独立一体包全新安装试用版')
-    mode.add_argument('--upgrade',metavar='HOME',help='只升级同版试用安装')
+    mode.add_argument('--install',metavar='HOME',help='从独立一体包全新安装')
+    mode.add_argument('--upgrade',metavar='HOME',help='升级正式安装，保留原记录')
     mode.add_argument('--migrate',nargs=3,metavar=('HOME','BACKUP_DIR','SHA256'),help='用已验证备份创建新安装')
-    mode.add_argument('--rollback',nargs=2,metavar=('HOME','SAVED'),help='恢复同版兼容程序，保留记录')
+    mode.add_argument('--rollback',nargs=2,metavar=('HOME','SAVED'),help='恢复同一安装的兼容程序，保留记录')
     mode.add_argument('--continuity',action='store_true',help='只读核对中断状态')
     mode.add_argument('--resume-native',nargs=3,metavar=('PROJECT','TASK','VERSION'),help='按原主控与任务版本恢复暂停登记')
     args=cli.parse_args()
@@ -165,7 +165,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False))
         return
     if args.isolated_port is not None:
-        if (args.isolated_port in (PORT, 18769, 18775) or not 1024 < args.isolated_port <= 65535
+        if (args.isolated_port in (PORT, 18775, 18776) or not 1024 < args.isolated_port <= 65535
                 or server.DB.with_name('access.json').exists()
                 or not (ws.ROOT / '.desktop-probe').is_file()
                 or (ws.ROOT / '.desktop-probe').read_text('utf8') != str(ws.ROOT)

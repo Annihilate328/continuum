@@ -59,7 +59,7 @@ def verify(tmp, archive, tag):
     real = socket.socket
     class Isolated(real):
         def bind(self, addr):
-            assert addr == ('127.0.0.1',18776)
+            assert addr == ('127.0.0.1',18769)
             return super().bind(('127.0.0.1',0))
     def deploy(*args, **kw):
         with patch.object(setup.socket, 'socket', Isolated):
@@ -77,17 +77,23 @@ def verify(tmp, archive, tag):
     blocked(lambda: deploy(fresh/'nested'))
     blocked(lambda: deploy(fresh/'records'/'nested'))
     assert call(fresh/setup.APP/LIVE/'launch.py',['--continuity'])['items']==[]
-    # Neither stable nor the previous trial owns this installation.
+    # A successful upgrade must leave a slot eligible for rollback.
+    extra = fresh/setup.APP/'untracked.txt'
+    extra.write_bytes(b'keep')
+    blocked(lambda: deploy(fresh, upgrade=True))
+    assert extra.read_bytes() == b'keep'
+    extra.rename(tmp/'untracked.txt')
+    # Neither trial owns a stable installation.
     initial = (fresh/'records/live/control.db').read_bytes()
-    for prefix in (b'', b'trial-1.5-'):
+    for prefix in (b'trial-1.5-r4-', b'trial-1.5-'):
         for slot in (fresh/setup.APP, fresh/'records'):
             (slot/'.binding').write_bytes(prefix + b'a'*32)
         blocked(lambda: deploy(fresh, upgrade=True))
         call(fresh/setup.APP/LIVE/'launch.py',['--continuity'],refuse=True)
     assert (fresh/'records/live/control.db').read_bytes() == initial
-    assert launch.PORT == setup.ws.PORT == 18776 and setup.VERSION == '1.5'
+    assert launch.PORT == setup.ws.PORT == 18769 and setup.VERSION == '1.5'
     with patch.object(launch.server, 'LocalServer') as listener:
-        for port in (18769, 18775):
+        for port in (18775, 18776):
             blocked(lambda: launch.server.make_server(tmp/'blocked.db',port))
         listener.assert_not_called()
     blocked(lambda: deploy(home,backup=(folder,'0'*64)))
@@ -185,7 +191,7 @@ print(json.dumps(True))'''
         finally:
             http.shutdown()
             thread.join()
-    print(tag, 'Fresh trial, stable binding refused, migration, hash mismatch, original request, slot failure, rollback, interruption, service conflicts OK')
+    print(tag, 'Fresh stable, trial bindings refused, migration, hash mismatch, original request, slot failure, rollback, interruption, service conflicts OK')
 
 
 if __name__ == '__main__':

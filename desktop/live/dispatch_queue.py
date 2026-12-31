@@ -3,7 +3,7 @@ import json
 import jobs
 import native_team
 import store
-from oversight import ACTIVE, requests
+from oversight import ACTIVE, pending_files, requests
 
 END = {'accepted','stopped'}
 
@@ -18,7 +18,7 @@ def data_in(db):
     return dict(store.read(db),flows=workflows(db),queue=read(db))
 
 
-def busy(db):
+def busy(db, *, switching=False):
     """Shared idle boundary for update, backup and shutdown. Never fetch job bodies."""
     if db.execute("SELECT 1 FROM assignments WHERE status IN ('issued','active','returned') LIMIT 1").fetchone():
         return True
@@ -27,7 +27,8 @@ def busy(db):
     if read(db, waiting=True) or any(f['phase'] not in END for f in workflows(db)):
         return True
     events = store.read_events(db)
-    return native_team.unsettled(events) or any(not r['reply'] for r in requests(events))
+    return (native_team.unsettled(events) or any(not r['reply'] for r in requests(events))
+            or (switching and pending_files(db, events)))
 
 
 def members(f):

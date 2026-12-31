@@ -405,8 +405,8 @@ class LocalServer(ThreadingHTTPServer):
 
 
 def make_server(db, port=0):
-    if port in (18769, 18775):
-        raise ValueError('不能绑定正式版或前一试用版端口。')
+    if port in (18775, 18776):
+        raise ValueError('不能绑定试用版端口。')
     server = LocalServer(('127.0.0.1', port), Handler)
     server.db = Path(db)
     server.native_monitor = None

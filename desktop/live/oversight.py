@@ -125,6 +125,24 @@ def task_rows(data, runs, pid, tid):
     return [j for j in runs if (j['project_id'],j['task_id'])==(pid,tid)]
 
 
+def pending_files(db, events, project=None, creating=()):
+    opened = set()
+    for e in events:
+        if e['kind'] in ('creation.start', 'creation.continued'):
+            uid = e['evidence']['uid']
+            if uid in creating:
+                return True
+            opened.add((e['project_id'], uid))
+        elif e['kind'] in ('creation.saved', 'creation.reject', 'creation.stop', 'creation.superseded'):
+            opened.discard((e['project_id'], e['evidence']['uid']))
+    if opened:
+        return True
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='publications'").fetchone():
+        return False
+    return bool(db.execute("SELECT 1 FROM publications WHERE state='held' AND (? IS NULL OR project_id=?) LIMIT 1",
+                           (project, project)).fetchone())
+
+
 def validate_closure(db, command):
     pid,tid=command['project_id'],command['task_id']
     events=[store._event(row) for row in db.execute(

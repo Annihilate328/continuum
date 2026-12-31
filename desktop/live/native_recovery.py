@@ -269,7 +269,7 @@ def command(server, cmd):
         try:
             ws.check_binding()
         except SystemExit:
-            return dict(state='blocked', reason='试用安装与本机记录不匹配。', history=[])
+            return dict(state='blocked', reason='安装与本机记录不匹配。', history=[])
         if not hasattr(server, 'recoveries'):
             server.recoveries = {}
         return dict(_execute(server, key, action, cmd), history=_history(server.db, key))

@@ -1,17 +1,17 @@
-Continuum 1.5 试用版  |  Windows x64 一体包
+Continuum 1.5  |  Windows x64 一体包
 
-1. 完整解压到新的可写文件夹，放在已有安装、项目和记录目录之外。保留 1.4 及其服务。
-2. 确认已安装 Python 3.11 或更高版本（含 SQLite，可通过 PATH 找到）、
-   .NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。
-3. 在解压目录的 PowerShell 中运行 .\start.cmd --install <全新的安装根绝对路径>。
-4. 进入安装根下的 Continuum.app，双击 Continuum.exe。确认窗口标题为 1.5 试用版。
-   点“我的项目”旁的 ＋ 添加独立试用项目。首次安装的项目列表为空。
-5. 在 Codex 打开该项目，指定安装根下 Continuum.app\skills\continuum\SKILL.md 的完整路径并描述目标。
-   保留全局 Skill 入口原样。直接输入 $continuum 可能仍会使用正式版。
+需要 Python 3.11+（含 SQLite，已加入 PATH）、.NET Framework 4.8 和 Microsoft Edge WebView2 Runtime。
+核对 SHA256SUMS.txt，完整解压到已有安装、项目和记录目录以外的可写文件夹。
+正式版沿用 18769。端口被占用时先核对原服务。R4 和上一试用版分别使用 18776、18775，不能交叉升级或共用库。
 
-进入项目的“运行监控 → Agent 协作”查看当前对话和下级关系。试用服务使用本机独立端口 18776。
-安装根下的 records 保留试用记录、备份和窗口缓存。请勿换用正式库或移动单独的程序目录。
+新装时在解压目录的 PowerShell 中运行 .\start.cmd --install <全新安装根绝对路径>。目标目录须不存在。
+升级 1.4 正式安装时先核对待办。执行状态未决时不要切换。空闲后停止查看服务并关窗，
+在原 Continuum.app 运行 .\start.cmd --backup-new，再从新版解压目录运行 .\start.cmd --upgrade <原安装根绝对路径>。
+保存返回的回退编号。升级和回退保留原库。回退和旧备份导入详见 README.md。
 
-在 Continuum.app 中运行 .\start.cmd --doctor 核对入口与端口，--check 检查环境，--continuity 查看中断状态。
-关闭窗口会保留查看服务。完全退出时请在试用版窗口空闲后点“停止查看服务”，再关闭窗口。
-升级或回退同版试用程序前，先备份试用记录和项目文件，再从新版解压目录按 README.md 操作。
+1. 双击安装根下的 Continuum.app\Continuum.exe，核对标题“Continuum 1.5 · 工作台”。
+2. 新装点“我的项目”旁的 ＋ 添加项目。升级后先核对已有项目与任务。
+3. 在 Codex 打开同一项目，指定安装根下 Continuum.app\skills\continuum\SKILL.md 的完整路径并描述目标。
+4. 进入“运行监控 → Agent 协作”查看进度。关窗保留服务，完全退出时先在空闲窗口点“停止查看服务”。
+
+在 Continuum.app 运行 .\start.cmd --doctor 核对入口与端口，--check 检查环境，--continuity 查看中断状态。

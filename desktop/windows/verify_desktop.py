@@ -117,7 +117,7 @@ def main(tmp, sdk):
                 assert run().wait(12)==0
                 assert wait_for(restored,proc,6)==handle
                 if metrics is cold:
-                    assert (root/'records/window/Trial-1.5-R4').is_dir()
+                    assert (root/'records/window/Stable-1.5').is_dir()
                     assert run(busy).wait(15)==1
                     assert '其他工作区' in (busy/'failed.txt').read_text('utf-8-sig')
                     assert not (busy/'records').exists()

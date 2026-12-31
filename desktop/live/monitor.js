@@ -648,7 +648,7 @@ function displaySection(force) {
   $('path').hidden = home || room;
   $('addHome').hidden = !home || state.readonly;
   $('addHome').disabled = $('add').disabled;
-  document.title = [pageNames[section],p?.name,'Continuum 1.5 试用版'].filter(Boolean).join(' · ');
+  document.title = [pageNames[section],p?.name,'Continuum 1.5'].filter(Boolean).join(' · ');
   $('title').textContent = pageNames[section];
   $('total').textContent = state.tasks.filter(t => !t.history_of).length;
   for (const b of $('pages').children) b.setAttribute('aria-current',String(b.dataset.page === section));

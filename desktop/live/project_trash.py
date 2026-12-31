@@ -85,18 +85,8 @@ def _inspect(server, db, cmd):
                 '正在处理提交、推送、目标或用量，请结束后再操作。')
         require(pid not in development.grants(server.db, server.access, data),
                 '项目仍有有效的文件授权，请先结束相关任务并核对授权。')
-        seen, opened = set(), set()
-        for e in events:
-            if e['kind'] in ('creation.start', 'creation.continued'):
-                seen.add(e['evidence']['uid'])
-                opened.add(e['evidence']['uid'])
-            elif e['kind'] in ('creation.saved', 'creation.reject', 'creation.stop', 'creation.superseded'):
-                opened.discard(e['evidence']['uid'])
-        require(not seen.intersection(server.creating) and not opened,
-                '还有文件正在生成、等待验收或待核对保存。请先回到任务处理。')
-        if _has(db, 'publications'):
-            require(not db.execute("SELECT 1 FROM publications WHERE project_id=? AND state='held'",
-                                   (pid,)).fetchone(), '仍有文件发布占位，请先核对。')
+        require(not oversight.pending_files(db, events, pid, server.creating),
+                '还有文件在生成、待验收、待保存或占用发布位置。请先核对原任务。')
     counts = dict(tasks=len(tasks), assignments=len(assignments), flows=len(flows), jobs=len(runs),
                   events=len(events), versions=sum(e['kind'] == 'creation.saved' for e in events))
     return dict(project_id=pid, name=p['name'], root=p['root'], version=p['version'], prior=prior,

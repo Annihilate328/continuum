@@ -1,14 +1,16 @@
 # <img src="docs/images/continuum-mark.svg" width="48" height="48" align="middle" alt=""> Continuum 1.5
 
-**Windows 独立试用版** · 在原 Codex 对话说明目标、边界和验收要求。主控判断哪些工作直接完成，哪些可以并行或复用。复杂任务固定版本后，由未参与制作的 Agent 独立核验。
+**Windows x64 正式版** · 在原 Codex 对话说明目标、边界和验收要求。主控判断哪些工作直接完成，哪些可以并行或复用。复杂任务固定版本后，由未参与制作的 Agent 独立核验。
 
-[开始使用](#开始使用) · [派发偏好](#给-agent-选模型) · [核对耗时和用量](#查看进度) · [试用与兼容](docs/release-1.5.md) · [本机手册](desktop/live/LOCAL.md)
+[开始使用](#开始使用) · [派发偏好](#给-agent-选模型) · [核对耗时和用量](#查看进度) · [版本与兼容](docs/release-1.5.md) · [本机手册](desktop/live/LOCAL.md)
 
 ## 开始使用
 
-1. 已安装时双击独立目录内的 **Continuum.app/Continuum.exe**。从本地包开始时，核对 SHA256SUMS.txt，完整解压 `Continuum-Windows-x64-1.5.zip`，用 `start.cmd --install <新安装根>` 安装到不存在的新目录。需要 Windows x64、.NET Framework 4.8、WebView2 Runtime 和 Python 3.11+（含 SQLite）。
-2. 首次试用是空库。点击 **我的项目** 旁的 **＋**，添加独立试验目录。在 Codex 打开同一目录，明确指定这份安装里的 `Continuum.app/skills/continuum/SKILL.md`。如果全局 `$continuum` 仍指向稳定版，请保留原设置。
-3. 交付物、问题和续改都回到原对话。关窗保留查看服务。彻底退出时先核对在途操作，在试用窗口底部点 **停止查看服务**，再关窗。R4 用 18776，上一试用版和正式版保留 18775、18769。
+1. 需要 Windows x64、.NET Framework 4.8、WebView2 Runtime 和 Python 3.11+（含 SQLite）。对照 `SHA256SUMS.txt` 核验并完整解压 `Continuum-Windows-x64-1.5.zip`。新装用 `start.cmd --install <新安装根>`，目标目录须不存在。已有 1.4 正式安装可按[升级步骤](desktop/live/LOCAL.md#分离安装和升级)保留原库。执行状态未决时不要切换。
+2. 双击安装根下的 **Continuum.app/Continuum.exe**，核对标题 **Continuum 1.5 · 工作台**。正式版沿用 18769。R4 和上一试用版分别保留 18776、18775，安装与记录互相独立。
+3. 新装从空库开始，点 **我的项目** 旁的 **＋** 添加项目。升级后先核对原项目与任务。在 Codex 打开同一目录，指定这份安装的 `Continuum.app/skills/continuum/SKILL.md`。交付和续改回到原对话。
+
+关窗保留查看服务。彻底退出时，确认没有在途操作，在窗口底部点 **停止查看服务**，再关窗。下方两张截图来自 1.5 试用版的隔离测试项目。
 
 ## 给 Agent 选模型
 
@@ -22,7 +24,7 @@
 
 在 **运行监控 → Agent 协作** 选择任务，按对话、依赖或时间线核对。实况页用于观察，登记及独立验收决定是否结案。点击分工查看偏好、请求、上下文和可核实的用量。调试时优先查看退回轮次与前置依据。
 
-![运行监控里的任务与分工，隔离测试数据](docs/images/monitor-team.png)
+![试用版运行监控里的任务与分工，隔离测试数据](docs/images/monitor-team.png)
 
 已结束的本版专用任务可点 **核对本任务用量**，确认后才读取宿主元数据。总量为输入加输出，缓存属于输入，推理属于输出。非缓存量为总量减缓存，不能换算费用。主控占比以全组总量为分母。覆盖不足时不推算，不把窗口读数当消耗。没有跨任务可靠归属前，保留任务内明细，暂不提供全库消费页。
 
@@ -38,7 +40,7 @@
 
 ## 项目记录
 
-试用程序、记录、窗口缓存和默认版本分开管理。日常工作全部使用原生协作。旧文件任务保留历史回执和版本核验，未交付稿在原版本按原编号收尾。试用无需切换旧版或迁移数据。参见[历史文件记录](desktop/live/LOCAL.md#历史文件记录)和[运行与备份](desktop/live/LOCAL.md#运行与备份)。
+日常工作使用原生协作。旧文件任务保留历史回执和版本核验，未交付稿先在原版本按原编号收尾。参见[历史文件记录](desktop/live/LOCAL.md#历史文件记录)和[运行与备份](desktop/live/LOCAL.md#运行与备份)。
 
 ## 在对话中使用
 
@@ -48,7 +50,7 @@
 
 - **只用 Skill**　把便携包中的 `continuum/` 完整解压到目标项目的 `.agents/skills/` 下，确认入口为 `.agents/skills/continuum/SKILL.md`。
 - **与 Windows 程序联用**　一体包已含同版本 Skill，完整解压一次即可。自行构建的独立桌面包需另外将 Skill 解压到该目录的 `skills/` 下。确认 `skills/continuum/SKILL.md` 与 `desktop/live/dialogue.py` 位于同一工作区。使用完整仓库时可直接用已有目录。
-- **联接入口**　将目标项目的 `.agents/skills/continuum` 联接到可信安装中的 `skills/continuum`。试用期间请保留全局入口。各工作区的记录不会自动合并。
+- **联接入口**　将目标项目的 `.agents/skills/continuum` 联接到可信安装中的 `skills/continuum`。各工作区的记录不会自动合并。
 
 安装不会打开监测、建聊或条件审批。需要跨会话继续时，先读[交接步骤](docs/skill-guide.md#跨会话交接)。需要自动换聊时，再看[配置与权限](docs/skill-guide.md#桌面自动换聊)。
 

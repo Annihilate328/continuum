@@ -20,7 +20,7 @@ LIVE = TESTS.parent
 ROOT = LIVE.parent.parent
 DATABASE = ROOT / "records" / "live" / "control.db"
 ADDRESS = "127.0.0.1"
-LIVE_PORT = 18776
+LIVE_PORT = 18769
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(LIVE))
@@ -45,7 +45,7 @@ def backup():
 def isolated_service(db):
     with server.make_server(db, port=0) as service:
         host, port = service.server_address
-        if host != ADDRESS or port in (18769, 18775, LIVE_PORT) or not db.samefile(service.db):
+        if host != ADDRESS or port in (18775, 18776, LIVE_PORT) or not db.samefile(service.db):
             raise RuntimeError("验收服务未绑定到独立回环端口")
         if service.access or service.metering or hasattr(service, 'dispatch'):
             raise RuntimeError("隔离验收不允许启用执行、派发或采样")
@@ -63,7 +63,7 @@ def request(port, command=None, **headers):
         if command is None:
             conn.request("GET", "/api/state", headers=headers)
         else:
-            if port in (18769, 18775, LIVE_PORT):
+            if port in (18775, 18776, LIVE_PORT):
                 raise RuntimeError("禁止向运行库写入")
             headers["Content-Type"] = "application/json"
             conn.request("POST", "/api/command", json.dumps(command).encode(), headers)
@@ -77,7 +77,7 @@ def origin(port):
 
 def rejected_run(port, *, nonce=None, source=None):
     """仅允许在隔离端口检查缺凭据或非同源的空请求。"""
-    if port in (18769, 18775, LIVE_PORT) or (nonce and source == origin(port)):
+    if port in (18775, 18776, LIVE_PORT) or (nonce and source == origin(port)):
         raise RuntimeError("禁止向运行服务或以完整同源凭据请求执行")
     headers = {"Content-Type": "application/json"}
     if source:

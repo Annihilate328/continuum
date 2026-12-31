@@ -37,7 +37,7 @@ class DesktopLaunchTests(unittest.TestCase):
         with patch.object(launch, 'inspect_endpoint', return_value=('free', False)), \
              patch.object(launch, 'check'), patch.object(launch.server, 'run_local') as serve:
             self.run_mode('--serve')
-        serve.assert_called_once_with(isolated=False, port=18776)
+        serve.assert_called_once_with(isolated=False, port=18769)
 
 
 if __name__ == '__main__':

@@ -46,13 +46,15 @@ def read(root, name):
     return path.read_bytes()
 
 
-def package(root):
+def package(root, *, installed=False):
     raw = read(root, INDEX)
     index = json.loads(raw)
     files = index['files']
     required = {SKILL, 'Continuum.exe', 'start.cmd', 'desktop/live/launch.py',
                 'WINDOWS-SHA256.json', 'CONTINUUM-MANIFEST.json', 'skills/continuum/scripts/workflow.py'}
-    if (not isinstance(files, dict) or index['version'] != VERSION or not required <= files.keys()
+    version = index['version']
+    if (not isinstance(files, dict) or (version != VERSION and not (installed and version == '1.4'))
+            or not required <= files.keys()
             or len({n.casefold() for n in files}) != len(files)):
         raise ValueError('请使用同一版完整 Windows 一体包。')
     result = {INDEX: raw}
@@ -66,7 +68,7 @@ def package(root):
         if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError('文件与一体包清单不同，请从可信原包重新解压。' + name)
         result[name] = data
-    if ('# Continuum ' + VERSION) not in result[SKILL].decode('utf8').splitlines():
+    if ('# Continuum ' + version) not in result[SKILL].decode('utf8').splitlines():
         raise ValueError('Skill 和控制台版本不一致，请恢复同版入口。')
     return result
 
@@ -89,7 +91,7 @@ def create(home, files, backup):
         records = base / 'records'
         live = records / 'live'
         live.mkdir(parents=True)
-        key = ws.BINDING + uuid4().hex.encode()
+        key = uuid4().hex.encode()
         (records / '.binding').write_bytes(key)
         stage(base / APP, files, key)
         target = live / 'control.db'
@@ -111,6 +113,18 @@ def create(home, files, backup):
         base.rename(home)
 
 
+def verified_slot(slot, records):
+    # Check both directions. Never leave an installation without a usable rollback.
+    key = ws.binding(slot, records)
+    expected = {slot / k for k in package(slot, installed=True)} | {slot / '.binding'}
+    parents = {p for file in expected for p in file.parents if p.is_relative_to(slot)}
+    for folder in parents:
+        ws.safe(folder, directory=True)
+        if any(item not in expected and item not in parents for item in folder.iterdir()):
+            raise ValueError('旧程序目录有未登记内容。保留原件，暂不切换。')
+    return key
+
+
 def update(home, previous=None):
     """Slot rename only. Preserve both slots on errors, including interrupted switches."""
     app, records = home / APP, home / 'records'
@@ -120,19 +134,11 @@ def update(home, previous=None):
         if not re.fullmatch('saved-[0-9a-f]{32}', previous):
             raise ValueError('请提供该安装的 saved- 回退编号。')
         candidate = home / previous
-        ws.binding(candidate, records)
-        verified = package(candidate)
-        # Only activate a retained program slot with an exact set of ordinary files.
-        expected = {candidate / k for k in verified} | {candidate / '.binding'}
-        parents = {p for file in expected for p in file.parents if p.is_relative_to(candidate)}
-        for folder in parents:
-            ws.safe(folder, directory=True)
-            if any(item not in expected and item not in parents for item in folder.iterdir()):
-                raise ValueError('旧程序目录有未登记内容。保留原件，暂不切换。')
-    if not previous or os.path.lexists(app):
-        key = ws.binding(app, records)
-        if not previous:
-            package(app)
+        verified_slot(candidate, records)
+        if os.path.lexists(app):
+            ws.binding(app, records)  # A damaged program can still be moved aside.
+    else:
+        key = verified_slot(app, records)
     ws.safe(ledger.parent, directory=True)
     maintenance._ordinary(ledger)
     for ext in ('-wal', '-shm', '-journal'):
@@ -141,7 +147,7 @@ def update(home, previous=None):
             ws.safe(side, limit=maintenance.MAX_DB)
     with jobs._transaction(ledger, write=True) as db:
         maintenance._check(db, thorough=True)
-        if dispatch_queue.busy(db):
+        if dispatch_queue.busy(db, switching=True):
             raise ValueError('仍有待办或工作流，请先核对回执。')
         if previous and not os.path.lexists(app):
             candidate.rename(app)
@@ -164,14 +170,14 @@ def deploy(directory, *, backup=None, previous=None, upgrade=False):
     if home.is_relative_to(ws.ROOT) or ws.ROOT.is_relative_to(home):
         raise ValueError('请从独立解压的一体包操作，目标目录不能包含安装介质。')
     if any(os.path.lexists(p / '.binding') or os.path.lexists(p / APP / '.binding') for p in home.parents):
-        raise ValueError('请在既有安装及记录目录之外新建试用安装。')
+        raise ValueError('请在既有安装及记录目录之外新建安装。')
     with socket.socket() as lock:
         if hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             lock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
             lock.bind(('127.0.0.1', ws.PORT))
         except OSError:
-            raise ValueError(f'试用端口 {ws.PORT} 已占用。请核对对应工作区后再安装。')
+            raise ValueError(f'本机端口 {ws.PORT} 已占用。请核对对应工作区后再安装。')
         saved = None
         if os.path.lexists(home):
             ws.safe(home, directory=True)

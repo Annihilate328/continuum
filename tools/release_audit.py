@@ -139,9 +139,8 @@ def unique(pairs):
 
 def check_packages(release, program, version, runtime, skill, guide):
     title = f'Continuum {version}'
-    desktop_title = title + (' 试用版' if version == '1.5' else '')
     require(f'# {title}' in skill['continuum/SKILL.md'].decode().splitlines() and
-            guide.decode('utf-8-sig').split('|')[0].strip() == desktop_title, '源码版本标识不符')
+            guide.decode('utf-8-sig').split('|')[0].strip() == title, '源码版本标识不符')
     names = [f'Continuum-{kind}-{version}.zip' for kind in ('Windows-x64', 'Skill')]
     bundles = {n: local(release / n).read_bytes() for n in names}
     checks = ''.join(f'{digest(raw)}  {name}\n' for name, raw in bundles.items())
@@ -156,7 +155,7 @@ def check_packages(release, program, version, runtime, skill, guide):
     require(all(windows[k] == v for k, v in runtime.items()), '桌面程序与源码不符')
     exe = windows['Continuum.exe']
     pe = int.from_bytes(exe[60:64], 'little')
-    caption = [desktop_title + ' · ', '工作台', '演示工作台'] if version == '1.5' else [desktop_title + ' · 工作台']
+    caption = [title + ' · ', '工作台', '演示工作台'] if version == '1.5' else [title + ' · 工作台']
     require(exe.startswith(b'MZ') and exe[pe:pe+6] == b'PE\0\0\x64\x86'
             and all(part.encode('utf-16-le') in exe for part in caption),
             '请核实桌面入口版本和 x64 架构')

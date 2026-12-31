@@ -12,6 +12,7 @@ import verify_native_team
 import agent_models
 import checkpoint
 import dialogue
+import dispatch_queue
 import local_folder
 import local_service
 import maintenance
@@ -231,6 +232,19 @@ class Dispatch(unittest.TestCase):
         other.mkdir()
         pid = local_folder.register(t.db, dict(action='add', name='', root=str(other)))['project']
         self.assertEqual(project_trash.command(server, dict(cmd, project_id=pid))['project_id'], pid)
+
+    def test_upgrade_checks_pending_file_receipts_per_project(self):
+        t = self.t
+        def event(kind, pid):
+            return dict(kind='creation.' + kind, project_id=pid, source='fixture', evidence=dict(uid='same'))
+        events = [event('start', 'one'), event('saved', 'two')]
+        with dispatch_queue.jobs._transaction(t.db) as db, patch.object(store, 'read_events', return_value=events):
+            self.assertFalse(dispatch_queue.busy(db))
+            self.assertTrue(dispatch_queue.busy(db, switching=True))
+            events.append(event('stop', 'one'))
+            self.assertFalse(dispatch_queue.busy(db, switching=True))
+            events.append(event('continued', 'one'))
+            self.assertTrue(dispatch_queue.busy(db, switching=True))
 
     def test_cancel_requires_dispatch_result(self):
         cancel = dict(status='cancelled', expected_version=2, evidence='stop')

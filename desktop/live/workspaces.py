@@ -12,8 +12,7 @@ from oversight import require
 
 ROOT=Path(__file__).resolve().parents[2]
 VERSION = '1.5'
-PORT = 18776
-BINDING = b'trial-1.5-r4-'
+PORT = 18769
 MANAGED = ROOT.name.casefold() == 'continuum.app'
 DATA = (ROOT.parent if MANAGED else ROOT) / 'records'
 SCRATCH = DATA / 'live/work'
@@ -39,15 +38,15 @@ def safe(path,*,directory=False,limit=MAX_BYTES):
 
 
 def binding(slot, records):
-    """A trial never adopts the unprefixed binding of a stable installation."""
+    """Stable 1.4 and 1.5 share the original fixed-width binding. Reject all trial slots."""
     safe(slot, directory=True)
     safe(records, directory=True)
     for part in (slot, records):
-        safe(part / '.binding', limit=len(BINDING)+32)
+        safe(part / '.binding', limit=32)
     key = (records / '.binding').read_bytes()
-    if (not re.fullmatch(re.escape(BINDING) + rb'[0-9a-f]{32}', key)
+    if (not re.fullmatch(rb'[0-9a-f]{32}', key)
             or (slot / '.binding').read_bytes() != key or os.path.lexists(slot / 'records')):
-        raise ValueError('程序与记录不属于同一试用安装。')
+        raise ValueError('程序与记录不属于同一正式安装。')
     return key
 
 

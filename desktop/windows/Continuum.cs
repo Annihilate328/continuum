@@ -16,18 +16,18 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
-[assembly: AssemblyTitle("Continuum 1.5 试用版")]
-[assembly: AssemblyProduct("Continuum Trial")]
-[assembly: AssemblyDescription("Continuum 1.5 试用版")]
+[assembly: AssemblyTitle("Continuum 1.5")]
+[assembly: AssemblyProduct("Continuum")]
+[assembly: AssemblyDescription("Continuum 1.5")]
 [assembly: AssemblyVersion("1.5.0.0")]
 [assembly: AssemblyFileVersion("1.5.0.0")]
-[assembly: AssemblyInformationalVersion("1.5.0-trial")]
+[assembly: AssemblyInformationalVersion("1.5.0")]
 
 internal static class Desktop
 {
     internal static readonly string Root = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\');
-    internal const int TrialPort = 18776;
-    internal static int Port = TrialPort;
+    internal const int DefaultPort = 18769;
+    internal static int Port = DefaultPort;
     internal static bool Demo;
     internal static string Address { get { return "http://127.0.0.1:" + Port + "/"; } }
     internal static string Workspace
@@ -48,7 +48,7 @@ internal static class Desktop
 
     internal static bool IsTestPort(int port)
     {
-        return port > 1024 && port <= 65535 && port != TrialPort && port != 18769 && port != 18775;
+        return port > 1024 && port <= 65535 && port != DefaultPort && port != 18776 && port != 18775;
     }
 
     [STAThread]
@@ -57,7 +57,7 @@ internal static class Desktop
         try
         {
             try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) {}
-            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID("Continuum.Trial.1.5.R4"));
+            Marshal.ThrowExceptionForHR(SetCurrentProcessExplicitAppUserModelID("Continuum.Desktop.1.5"));
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length != 0)
@@ -86,7 +86,7 @@ internal static class Desktop
                 if (!IsTestPort(Port)) throw new Exception("测试端口无效。");
             }
 #endif
-            string key = @"Local\Continuum-Trial-1.5-R4-" + Workspace + (Demo ? "-demo-" + Port : "");
+            string key = @"Local\Continuum-Desktop-" + Workspace + (Demo ? "-demo-" + Port : "");
             bool first;
             using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, key + "-show"))
             using (var mutex = new Mutex(false, key, out first))
@@ -212,7 +212,7 @@ internal sealed partial class Workbench : Form
 
     internal Workbench(EventWaitHandle signal)
     {
-        Text = "Continuum 1.5 试用版 · R4 · " + (Desktop.Demo ? "演示工作台" : "工作台");
+        Text = "Continuum 1.5 · " + (Desktop.Demo ? "演示工作台" : "工作台");
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font = new Font("Microsoft YaHei UI", 9);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -258,13 +258,13 @@ internal sealed partial class Workbench : Form
         if (String.IsNullOrEmpty(CoreWebView2Environment.GetAvailableBrowserVersionString()))
             throw new Exception("未检测到 WebView2 Runtime。");
         if (!String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER")))
-            throw new Exception("检测到外部窗口缓存设置，无法确认试用版缓存隔离。");
+            throw new Exception("检测到外部窗口缓存设置，无法确认缓存隔离。");
         // Validate the installed slot and its records before creating any cache.
         started = await Task.Run(() => Desktop.Start());
         if (IsDisposed) return;
         string profile = String.Equals(Path.GetFileName(Desktop.Root), "Continuum.app", StringComparison.OrdinalIgnoreCase)
             ? Path.GetDirectoryName(Desktop.Root) : Desktop.Root;
-        foreach (var name in new [] {"records", "window", "Trial-1.5-R4"}) {
+        foreach (var name in new [] {"records", "window", "Stable-1.5"}) {
             profile = Path.Combine(profile, name);
             if ((Directory.CreateDirectory(profile).Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new Exception("窗口缓存目录不能是链接，请核对工作区。");
